@@ -223,7 +223,10 @@ snapshots. In managed mode the resolved `enabledCollectors` list activates or st
 update collectors; legacy top-level `dockerEnabled`/`updatesEnabled` values in `agent.json` are
 only the local-mode baseline restored when ownership returns to local. An explicit
 `localRestrictions.allowedCollectors` list remains authoritative and can still block `docker` or
-`updates`, which is reported as `collector_blocked_by_local_restriction`.
+`updates`, which is reported as `collector_blocked_by_local_restriction`. Setting
+`localRestrictions.disableRemoteManagement: true` also treats remote self-uninstall as remote
+management: the agent stops advertising the `self-uninstall` capability, rejects the command
+locally and requires an operator to remove it manually or delete only the server-side record.
 
 To enable Docker collection from the dashboard, edit the desired `enabledCollectors` in the
 relevant profile, global defaults or machine overrides, use the **Enable Docker collection**
@@ -317,7 +320,9 @@ measurements; see `docs/benchmarks.md`.
   server (often after database restore). Review the discrepancy and renew the generation to
   reconcile; the server does not silently overwrite the agent.
 - `rejected` with `blocked_local`: local `disableRemoteManagement` is authoritative. Fix local
-  intent on the agent before retrying; the server cannot override it.
+  intent on the agent before retrying; the server cannot override it. The same restriction blocks
+  remote self-uninstall and hides the `self-uninstall` capability; delete only the local record or
+  remove the agent manually.
 - `limited`: the agent applied the revision subject to local restrictions; inspect applied
   limitations and effective configuration.
 - `pending-reconnect`: desired state is durable; the agent receives only the latest snapshot when it

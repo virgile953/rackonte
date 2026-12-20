@@ -82,7 +82,7 @@ bytes per second. CPU, memory and disk percentages are `0..100`.
 | `config`       | realtime hub     | agent    | Legacy live collector configuration update plus optional versioned `monitoringConfig` snapshot.                 |
 | `error`        | realtime hub     | agent    | Protocol or authentication error; `fatal` closes the session.                                                   |
 | `revoked`      | realtime hub     | agent    | Credential revoked; the agent stops.                                                                            |
-| `command`      | commands service | agent    | Refresh, latency or speedtest command with a deadline.                                                          |
+| `command`      | commands service | agent    | Refresh, latency, speedtest or self-uninstall command with a deadline.                                          |
 | `latency_plan` | latency service  | agent    | Directed probe targets and schedule.                                                                            |
 
 ### HTTP
@@ -230,6 +230,12 @@ cache restoration, duplicate delivery and new snapshots. The server sends the la
 snapshot on reconnect and never queues obsolete revision chains; repeated equivalent acks,
 synchronized reconnects and capability reports are no-ops with no state write. See
 [agent-configuration.md](agent-configuration.md) for the full lifecycle.
+
+The `command` union additionally includes `self_uninstall`. The server sends it only to agents
+advertising `commands` and `self-uninstall`; the Go agent writes the root-watched marker file and
+returns `{requested:true}`. Agents without the helper or with `disableRemoteManagement` neither
+advertise the capability nor execute the command. The server treats the acknowledgement as the
+point after which it revokes credentials and removes the machine record.
 
 ### Legacy partial `config` messages
 

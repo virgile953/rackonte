@@ -54,11 +54,26 @@ metadata for a machine identity and a new agent credential:
 
 - Administrative credential revocation marks active credentials revoked
   immediately; an agent must re-enroll with a new token to reconnect.
-- Deleting a machine (`DELETE /api/v1/machines/:id`) revokes credentials,
-  disconnects the live agent and removes the machine row. Dependent local
-  tables (telemetry, samples, incidents, credentials and operations) cascade
-  with the row; this is intentional data deletion, not credential recovery.
-  Backups created earlier still contain the deleted records.
+- Deleting a machine (`DELETE /api/v1/machines/:id`, fresh administrator
+  session) first asks the connected agent to remove itself with the
+  authenticated `self_uninstall` command. The agent must advertise both
+  `commands` and `self-uninstall`; the server policy, credential and all local
+  data stay intact if the agent rejects the command, times out or does not
+  support it. After the agent acknowledges, the server revokes credentials,
+  disconnects the live socket and deletes the machine row plus every
+  machine-scoped row: dependent telemetry, samples, incidents, credentials,
+  commands, provisioning jobs, latency rollups and enrollment tokens are
+  removed, and in-memory caches are cleared. The audit record
+  `machine.removed` retains the request outcome (`agentUninstalled`,
+  `localOnly`).
+- Local-only removal is explicit: `DELETE /api/v1/machines/:id` with JSON body
+  `{"force":true}` deletes the same local database state without contacting the
+  agent, leaving the installed agent on the host. Use this for offline, legacy
+  agents without the `self-uninstall` capability, or hosts where
+  `localRestrictions.disableRemoteManagement` blocks remote management. The
+  JSON response shape is `{removed, agentUninstalled, localOnly}`.
+- Backups created earlier still contain deleted records; deletion is
+  intentional data removal, not credential recovery.
 - Re-enrolling a **new** agent for the same host with a normal token creates a
   new machine id; historical telemetry remains attached to the old identity.
   To keep history for the same machine, use a recovery token bound to that

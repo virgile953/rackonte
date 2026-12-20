@@ -163,8 +163,10 @@ When `localRestrictions.disableRemoteManagement` is true, managed snapshots and 
 not applied: startup and offline runs use the complete local monitoring configuration, and a valid
 managed cache is retained only as inactive metadata (`inactive: true`). Re-enabling remote
 management does not silently reactivate that cache; an explicit server snapshot is required. The
-local `agent.json` file, identity and credentials are never rewritten by this process. See
-[`agent-configuration.md`](agent-configuration.md) for inheritance, bounds, cache behavior,
+local `agent.json` file, identity and credentials are never rewritten by this process. The same
+`disableRemoteManagement` flag also disables remote self-uninstall (the agent does not advertise
+`self-uninstall` and rejects the command); remove the agent manually or use local-only deletion.
+See [`agent-configuration.md`](agent-configuration.md) for inheritance, bounds, cache behavior,
 delivery states, permissions, preview expiry/concurrency and upgrade notes.
 
 ## Operating mode and SSH management (optional)

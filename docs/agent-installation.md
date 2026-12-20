@@ -35,7 +35,12 @@ The installer:
 - verifies the SHA-256 checksum advertised by the download endpoint;
 - creates the `monitoring-agent` service account and `/var/lib/monitoring-agent`;
 - writes `/etc/monitoring-agent/agent.json` with mode `0600`;
-- installs `/etc/systemd/system/monitoring-agent.service` and starts it.
+- installs `/etc/systemd/system/monitoring-agent.service` and starts it;
+- installs the root self-uninstall helper at
+  `/usr/local/lib/rackonte-agent/uninstall-agent` and its
+  `rackonte-agent-uninstall.path`/`.service` units. The path unit watches
+  `/var/lib/monitoring-agent/uninstall-request`; the agent itself remains
+  unprivileged and can only write that marker.
 
 The token is consumed on enrollment and cannot be reused. If the machine requires approval, it
 appears as **Pending** until an administrator approves it in the dashboard. No agent data is
@@ -129,7 +134,29 @@ The old credential stops working immediately. Never copy a credential between ma
 
 ## Uninstall
 
-Remove the service and binary but keep identity and buffered data:
+### Delete from the dashboard
+
+An administrator with a fresh session can delete a machine from its detail page. The default
+action sends an authenticated `self_uninstall` command to the agent only when it advertises the
+`commands` and `self-uninstall` capabilities. The agent writes `/var/lib/monitoring-agent/uninstall-request`;
+the root path unit invokes the uninstall helper after a short delay so the command acknowledgement
+can be delivered. The helper stops and disables the service, removes the service/alias/path units,
+binary, symlinks and helper directory, then purges `/etc/monitoring-agent` and
+`/var/lib/monitoring-agent` and deletes the `monitoring-agent` service account. After the
+acknowledgement the server revokes the credential, disconnects the socket and deletes the machine
+and all local machine data. See [machine-identity.md](machine-identity.md#revocation-removal-and-re-enrollment).
+
+If the agent is offline, runs an older release without `self-uninstall`, or has
+`localRestrictions.disableRemoteManagement: true` in `agent.json`, the server refuses remote
+uninstall. The dialog then offers **Delete locally only** (`DELETE /api/v1/machines/:id` with
+`{"force":true}`), which removes all server-side data but leaves the installed agent on the host
+for manual removal. `disableRemoteManagement` also prevents the agent from advertising the
+capability and rejects remote uninstall locally.
+
+### Manual uninstall
+
+The script removes the service, binary, symlinks, helper and path units. Keep identity and buffered
+data:
 
 ```bash
 sudo deploy/scripts/uninstall-agent.sh
@@ -141,8 +168,8 @@ Remove everything, including the service account and local state:
 sudo deploy/scripts/uninstall-agent.sh --purge
 ```
 
-Purging is irreversible. The server-side machine history remains until it is deleted separately.
-To re-enroll after a purge, create a new token.
+Purging is irreversible. The server-side machine history remains until it is deleted from the
+dashboard or API. To re-enroll after a purge, create a new token.
 
 ## Troubleshooting
 

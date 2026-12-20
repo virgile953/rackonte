@@ -191,6 +191,10 @@ every Go runtime path (startup cache, reconnect, duplicate and new snapshots). S
 - Re-enrollment with a recovery token rotates the machine credential while keeping the identity.
 - A duplicate persistent identity connecting with a different credential is rejected explicitly
   instead of silently merging machines.
+- Deleting a machine asks an agent advertising `commands` and `self-uninstall` to remove itself
+  through the installer-provided root path unit, then revokes credentials and deletes all
+  machine-scoped rows in one local transaction (including non-cascading rollups, jobs and tokens).
+  Local-only deletion is explicit (`force: true`) and leaves the host agent untouched.
 
 ## Database
 

@@ -106,6 +106,13 @@ ignore the unknown revision while current servers surface `out-of-sync`/agent-ah
 generation renewal. Previous agents continue receiving only the legacy empty config and are never
 marked synchronized or sent versioned snapshot fields.
 
+Remote machine deletion uses the optional `self-uninstall` capability. Only agents that advertise it
+(and have the installer-provided root helper, with local `disableRemoteManagement` not set) receive
+the `self_uninstall` command; older agents and locally restricted agents never receive it and the
+server keeps the machine until an administrator explicitly chooses local-only deletion. Adding the
+command kind is wire-compatible because it is a method value under the existing `command` message
+schema, not a new message type.
+
 ## Upgrade and rollback
 
 1. Enroll and run an agent only from the signed release manifest (see [release-signing.md](release-signing.md)).

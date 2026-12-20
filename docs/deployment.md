@@ -318,11 +318,22 @@ monitoring container. For Dokploy/Traefik labels, adapt
 
 ## Agent operations
 
+Deleting a machine from its dashboard page (fresh administrator session) asks the agent to
+uninstall itself, removes the host service/config/data/service account through the installed
+`rackonte-agent-uninstall.path` helper, and then deletes the machine and all its local data. Agents
+that are offline, too old to advertise `self-uninstall`, or have
+`localRestrictions.disableRemoteManagement: true` require explicit **Delete locally only**
+(`DELETE /api/v1/machines/:id` with `{"force":true}`), which leaves the agent installed for manual
+removal. See [agent-installation.md](agent-installation.md#uninstall).
+
 Uninstall but keep identity/data:
 
 ```bash
-sudo systemctl disable --now monitoring-agent
-sudo rm /etc/systemd/system/monitoring-agent.service /usr/local/bin/monitoring-agent
+sudo systemctl disable --now rackonte-agent-uninstall.path monitoring-agent.service
+sudo rm -f /etc/systemd/system/monitoring-agent.service /etc/systemd/system/rackonte-agent.service \
+  /etc/systemd/system/rackonte-agent-uninstall.path /etc/systemd/system/rackonte-agent-uninstall.service \
+  /usr/local/bin/monitoring-agent /usr/local/bin/rackonte-agent
+sudo rm -rf /usr/local/lib/rackonte-agent
 sudo systemctl daemon-reload
 ```
 

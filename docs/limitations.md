@@ -38,6 +38,12 @@ enabled or presented as complete.
 - **Agent updates and rollouts require SSH management.** Signed releases, per-machine update/
   reinstall/rollback and canary-first sequential rollouts are available in the UI. Machines without
   SSH require a manual reinstall, and only one operation per machine runs at a time.
+- **Remote agent self-uninstall requires the installer-provided root helper.** Manual installations
+  that did not install `/usr/local/lib/rackonte-agent/uninstall-agent` and the
+  `rackonte-agent-uninstall.path` unit, older agents without the `self-uninstall` capability,
+  offline agents and agents with `localRestrictions.disableRemoteManagement` cannot self-remove.
+  Deleting such a machine removes only the server record and local data; remove the agent manually
+  if needed.
 - **S3-compatible offsite backups are not implemented.** Local verified backups meet the core
   requirement; offsite storage is an enhancement.
 - **Docker Compose provisioning worker** is an optional profile. It needs a bind-mounted dedicated key
