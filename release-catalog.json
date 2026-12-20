@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1797801627383,
+    "generatedAt": 1797804611039,
     "releases": [
       {
         "component": "agent",
@@ -287,12 +287,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.3.3",
+        "channel": "stable",
+        "releaseId": "server-0.3.3-b412f85d806b",
+        "publishedAt": 1797804410000,
+        "sourceRevision": "b412f85d806b5dc9010b4510cae7c7a62cab7383",
+        "notes": "# Rackonte Server 0.3.3\n\nServer 0.3.3 adds opt-in automatic database migrations to the independent native update coordinator and preserves the existing unchanged-schema default. Database migration `0012_provisioning_keys` and agent version `0.8.0` are unchanged from 0.3.2.\n\n## Added\n\n- Opt-in native coordinator database migration support through the operator-owned policy field `\"allowDatabaseMigrations\": true`. The default remains `false`, so migration-changing releases continue to require manual upgrade unless explicitly enabled.\n- `RACKONTE_ALLOW_DATABASE_MIGRATIONS=true` support when initializing coordinator policy with `deploy/scripts/setup-coordinator.sh`. Existing policy files are still preserved and must be updated explicitly.\n- Manual approval recovery mode `\"manual-restore\"` for migration-changing releases when using legacy `approval.json` workflows.\n- Forward-only migration validation: existing migration journal entries and SQL files must remain byte-identical, and new migrations must only be appended in order. Edited, renumbered or removed migrations are rejected before the server is stopped.\n- Post-upgrade verification of the complete target migration ledger (migration hashes and timestamps) after the new server starts. If verification fails after a migration commits, automatic rollback is refused and the update enters `intervention`; the verified pre-upgrade SQLite backup must be restored manually with the previous release.\n- Dashboard plan review now explains when a database migration will run automatically and when automatic rollback will no longer be available after it commits.\n\n## Compatibility\n\n- Channel: stable\n- Database migration: `0012_provisioning_keys` (unchanged from 0.3.2)\n- Agent protocol: 1 (unchanged); agent version remains `0.8.0`\n- API: `v1` (unchanged)\n- Native coordinator policy absent `allowDatabaseMigrations` defaults to `false`; existing policies remain valid and preserve unchanged-schema update behavior.\n\n## Upgrade instructions\n\n1. Create and verify a SQLite backup before upgrading, as with every server release.\n2. Native Rackonte installations: 0.3.2 → 0.3.3 keeps the same database migration, so the existing dashboard-approved coordinator can install it normally with one backup and restart. After upgrading, add `\"allowDatabaseMigrations\": true` to `/etc/rackonte/updater/policy.json` only if you want future additive migration releases to install through the coordinator. Keep the policy file root-owned and readable only by `rackonte-control`; never make it writable by the application.\n3. Docker Compose and Dokploy installations: pin the `0.3.3` server image tag, preserve persistent data volumes and SSH key configuration, and redeploy normally. Migrations run automatically at startup.\n4. Manual native archive upgrades remain supported: verify the release archive/checksums, stop `rackonte-provisioner.service` and `rackonte.service`, replace only application files under `/opt/rackonte/releases/0.3.3` and update `/opt/rackonte/current`, then start `rackonte.service` and verify `/api/v1/ready`, `/api/v1/health` version `0.3.3`, login and telemetry before starting the provisioner and updater services.\n5. If updating a future release with a changed migration, leave `allowDatabaseMigrations` disabled to review and perform the manual upgrade, or enable it to let the coordinator validate the forward-only migration set, create the verified backup and apply the migration at startup.\n\n## Rollback considerations\n\n- 0.3.3 does not add a database migration, so rolling back to 0.3.2 keeps the same schema; still preserve the pre-upgrade backup.\n- For future releases that commit newer migrations, automatic rollback is available only before the migration commits. Once a migration has committed, an older release must not be started automatically against the newer schema: stop the server, restore the verified pre-upgrade SQLite backup, restore the previous release and start it, then verify readiness.\n- Preserve `/etc/rackonte/rackonte.env`, `/var/lib/rackonte/`, `/var/lib/rackonte-updater/` backups and `/etc/rackonte/ssh-keys/` across upgrades and rollbacks. Database backups do not include private SSH keys.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "c784b395e83bd2326a6511bb46a436bab0d6efde1586079769dffc4a5d79799b",
+            "sizeBytes": 1652849,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.3/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "8805fb346649d4d73cf4c1a65080f55bf7c0c8878bcabe6f3acea237ef4f989b",
+            "sizeBytes": 1652858,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.3/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.3.3",
+        "protocolRange": null,
+        "databaseMigration": "0012_provisioning_keys",
+        "upgradeNotes": "# Rackonte Server 0.3.3\n\nServer 0.3.3 adds opt-in automatic database migrations to the independent native update coordinator and preserves the existing unchanged-schema default. Database migration `0012_provisioning_keys` and agent version `0.8.0` are unchanged from 0.3.2.\n\n## Added\n\n- Opt-in native coordinator database migration support through the operator-owned policy field `\"allowDatabaseMigrations\": true`. The default remains `false`, so migration-changing releases continue to require manual upgrade unless explicitly enabled.\n- `RACKONTE_ALLOW_DATABASE_MIGRATIONS=true` support when initializing coordinator policy with `deploy/scripts/setup-coordinator.sh`. Existing policy files are still preserved and must be updated explicitly.\n- Manual approval recovery mode `\"manual-restore\"` for migration-changing releases when using legacy `approval.json` workflows.\n- Forward-only migration validation: existing migration journal entries and SQL files must remain byte-identical, and new migrations must only be appended in order. Edited, renumbered or removed migrations are rejected before the server is stopped.\n- Post-upgrade verification of the complete target migration ledger (migration hashes and timestamps) after the new server starts. If verification fails after a migration commits, automatic rollback is refused and the update enters `intervention`; the verified pre-upgrade SQLite backup must be restored manually with the previous release.\n- Dashboard plan review now explains when a database migration will run automatically and when automatic rollback will no longer be available after it commits.\n\n## Compatibility\n\n- Channel: stable\n- Database migration: `0012_provisioning_keys` (unchanged from 0.3.2)\n- Agent protocol: 1 (unchanged); agent version remains `0.8.0`\n- API: `v1` (unchanged)\n- Native coordinator policy absent `allowDatabaseMigrations` defaults to `false`; existing policies remain valid and preserve unchanged-schema update behavior.\n\n## Upgrade instructions\n\n1. Create and verify a SQLite backup before upgrading, as with every server release.\n2. Native Rackonte installations: 0.3.2 → 0.3.3 keeps the same database migration, so the existing dashboard-approved coordinator can install it normally with one backup and restart. After upgrading, add `\"allowDatabaseMigrations\": true` to `/etc/rackonte/updater/policy.json` only if you want future additive migration releases to install through the coordinator. Keep the policy file root-owned and readable only by `rackonte-control`; never make it writable by the application.\n3. Docker Compose and Dokploy installations: pin the `0.3.3` server image tag, preserve persistent data volumes and SSH key configuration, and redeploy normally. Migrations run automatically at startup.\n4. Manual native archive upgrades remain supported: verify the release archive/checksums, stop `rackonte-provisioner.service` and `rackonte.service`, replace only application files under `/opt/rackonte/releases/0.3.3` and update `/opt/rackonte/current`, then start `rackonte.service` and verify `/api/v1/ready`, `/api/v1/health` version `0.3.3`, login and telemetry before starting the provisioner and updater services.\n5. If updating a future release with a changed migration, leave `allowDatabaseMigrations` disabled to review and perform the manual upgrade, or enable it to let the coordinator validate the forward-only migration set, create the verified backup and apply the migration at startup.\n\n## Rollback considerations\n\n- 0.3.3 does not add a database migration, so rolling back to 0.3.2 keeps the same schema; still preserve the pre-upgrade backup.\n- For future releases that commit newer migrations, automatic rollback is available only before the migration commits. Once a migration has committed, an older release must not be started automatically against the newer schema: stop the server, restore the verified pre-upgrade SQLite backup, restore the previous release and start it, then verify readiness.\n- Preserve `/etc/rackonte/rackonte.env`, `/var/lib/rackonte/`, `/var/lib/rackonte-updater/` backups and `/etc/rackonte/ssh-keys/` across upgrades and rollbacks. Database backups do not include private SSH keys.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3.3",
+            "digest": "sha256:89923162b69be927542b13bd45be36792127296bb9900006ce1f91f8529cd1c6",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3",
+            "digest": "sha256:89923162b69be927542b13bd45be36792127296bb9900006ce1f91f8529cd1c6",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:89923162b69be927542b13bd45be36792127296bb9900006ce1f91f8529cd1c6",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 4,
+    "generation": 5,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "80902c4da5903312e446bfda019d01c4c47b5202bb0785ebaaafd10280afd387"
+    "previousGenerationSha256": "149708d2e7c97a1579d18023223fb4ca7239a21d36fa9a34154c8e095402d42c"
   },
-  "signature": "2jzbkgXcLiDgVaXE/XqyU4DAKVvG4GtgVKR6z23MpNhvKmsAvaBAFpFPZGX7SOHTzmo0JPZ+bNjR9y9lcI/RAw==",
+  "signature": "tLZFKckn/8UQiSONQLQaAhT2N9lSC1wQ+sKQAnWk2B6lcfF8ZE9lkFRepChxPxCDT/D33o+aFmY1dziCFn08Ag==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
