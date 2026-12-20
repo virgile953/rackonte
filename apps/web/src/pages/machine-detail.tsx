@@ -1,14 +1,26 @@
 import type { MachineDetail } from '@monitoring/protocol'
 import { formatBytes, formatPercent, formatRelativeTime, TIME_RANGES } from '@monitoring/shared'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createRoute } from '@tanstack/react-router'
-import { useMemo } from 'react'
+import { createRoute, useNavigate } from '@tanstack/react-router'
+import { AlertTriangleIcon } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { MetricChart } from '@/components/charts/metric-chart'
 import { EmptyState, ErrorState, LoadingState } from '@/components/page'
 import { SpeedtestPanel } from '@/components/speedtest-panel'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { MachineConfigurationPanel } from '@/features/agent-configuration/machine-configuration'
 import {
@@ -47,6 +59,10 @@ export const machineDetailRoute = createRoute({
 function MachineDetailPage() {
   const { machineId } = machineDetailRoute.useParams()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleteConfirm, setDeleteConfirm] = useState('')
+  const [deleting, setDeleting] = useState(false)
   const session = useSessionQuery()
   const isAdmin = session.data?.user.role === 'admin'
   const { preference, globalScope, updatePreference, setGlobalScope } =
@@ -166,6 +182,45 @@ function MachineDetailPage() {
     await queryClient.invalidateQueries({ queryKey: queryKeys.machines })
   }
 
+  const canSelfUninstall =
+    (machine.capabilities ?? []).includes('commands') &&
+    (machine.capabilities ?? []).includes('self-uninstall')
+
+  async function deleteMachine(force: boolean) {
+    setDeleting(true)
+    try {
+      const result = await api.delete<{
+        removed: true
+        agentUninstalled: boolean
+        localOnly: boolean
+      }>(`/machines/${machine.id}`, force ? { force: true } : undefined)
+      toast.success(
+        result.agentUninstalled
+          ? 'Machine deleted and agent uninstalled'
+          : 'Machine and local data deleted; agent left on host',
+      )
+      setDeleteOpen(false)
+      setDeleteConfirm('')
+      queryClient.removeQueries({ queryKey: queryKeys.machine(machine.id) })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.machines }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.overview }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.audit }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.incidents() }),
+      ])
+      await navigate({ to: '/machines' })
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to delete machine')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  function openDelete() {
+    setDeleteConfirm('')
+    setDeleteOpen(true)
+  }
+
   return (
     <div>
       <MachineDetailHeader
@@ -174,6 +229,7 @@ function MachineDetailPage() {
         statusStale={statusStale}
         onApprove={approve}
         onToggleMaintenance={toggleMaintenance}
+        onDelete={openDelete}
         onRefresh={() => {
           detail.refetch()
           history.refetch()
@@ -549,6 +605,95 @@ function MachineDetailPage() {
           )}
         </TabsContent>
       </Tabs>
+
+      <Dialog
+        open={deleteOpen}
+        onOpenChange={(open) => {
+          if (deleting) return
+          setDeleteOpen(open)
+          if (!open) setDeleteConfirm('')
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <AlertTriangleIcon className="size-4" />
+              Delete machine
+            </DialogTitle>
+            <DialogDescription>
+              This permanently deletes {machine.displayName} ({machine.hostname}) and all of its
+              telemetry, history, incidents, credentials, operations, and configuration from this
+              server. This cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            {canSelfUninstall ? (
+              <p className="text-xs text-muted-foreground">
+                The agent will be asked to uninstall itself from the host, including its systemd
+                service, binary, helper, configuration, and local data.
+              </p>
+            ) : (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]">
+                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                <span>
+                  This agent has not reported self-uninstall support. It may be offline, older, or
+                  locally restricted. Removing it locally deletes the database record and history
+                  but leaves the agent installed on the host.
+                </span>
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label htmlFor="confirm-delete-machine">
+                Type <code>DELETE</code> to confirm
+              </Label>
+              <Input
+                id="confirm-delete-machine"
+                value={deleteConfirm}
+                onChange={(event) => setDeleteConfirm(event.target.value)}
+                autoComplete="off"
+                disabled={deleting}
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2 sm:justify-between">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setDeleteOpen(false)
+                setDeleteConfirm('')
+              }}
+              disabled={deleting}
+            >
+              Cancel
+            </Button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {canSelfUninstall ? (
+                <Button
+                  variant="outline"
+                  className="text-destructive hover:text-destructive"
+                  disabled={deleting || deleteConfirm !== 'DELETE'}
+                  onClick={() => void deleteMachine(true)}
+                >
+                  Delete locally only
+                </Button>
+              ) : null}
+              <Button
+                variant="destructive"
+                disabled={deleting || deleteConfirm !== 'DELETE'}
+                onClick={() => void deleteMachine(!canSelfUninstall)}
+              >
+                {deleting
+                  ? canSelfUninstall
+                    ? 'Uninstalling agent…'
+                    : 'Deleting…'
+                  : canSelfUninstall
+                    ? 'Uninstall agent & delete'
+                    : 'Delete local record only'}
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -22,6 +22,7 @@ import {
   RefreshCwIcon,
   ServerIcon,
   ThermometerIcon,
+  Trash2Icon,
 } from 'lucide-react'
 import { PageHeader } from '@/components/page'
 import { MachineStatusBadge } from '@/components/status'
@@ -52,6 +53,7 @@ export function MachineDetailHeader({
   statusStale,
   onApprove,
   onToggleMaintenance,
+  onDelete,
   onRefresh,
 }: {
   machine: MachineDetail
@@ -59,6 +61,7 @@ export function MachineDetailHeader({
   statusStale: boolean
   onApprove: () => void
   onToggleMaintenance: () => void
+  onDelete: () => void
   onRefresh: () => void
 }) {
   return (
@@ -85,6 +88,11 @@ export function MachineDetailHeader({
                 {machine.availabilityPolicy === 'maintenance'
                   ? 'End maintenance'
                   : 'Maintenance 1h'}
+              </Button>
+            ) : null}
+            {isAdmin ? (
+              <Button variant="destructive" size="sm" onClick={onDelete}>
+                <Trash2Icon /> Delete
               </Button>
             ) : null}
             <Button variant="outline" size="icon-sm" onClick={onRefresh} aria-label="Refresh">
