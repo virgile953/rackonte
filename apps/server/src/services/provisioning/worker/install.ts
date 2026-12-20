@@ -2,7 +2,15 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { agentReleases, machines, provisioningJobs, telemetrySnapshots } from '@monitoring/database'
 import { and, desc, eq, sql } from 'drizzle-orm'
-import { systemdUnit } from '../../../modules/provisioning/agent-install.ts'
+import {
+  AGENT_UNINSTALL_HELPER_PATH,
+  AGENT_UNINSTALL_PATH_UNIT_PATH,
+  AGENT_UNINSTALL_SERVICE_PATH,
+  systemdUnit,
+  uninstallHelperScript,
+  uninstallPathUnit,
+  uninstallServiceUnit,
+} from '../../../modules/provisioning/agent-install.ts'
 import { ProvisionError } from '../../../modules/provisioning/errors.ts'
 import type { Step } from '../../../modules/provisioning/lifecycle.ts'
 import {
@@ -183,8 +191,31 @@ export async function runInstall(
     )
     if (writeUnit.code !== 0)
       throw new ProvisionError('unit_failed', 'Unable to write systemd unit')
+    const helperDir = await ssh.run(
+      `${sudoPrefix}install -d -o root -g root -m 0755 /usr/local/lib/rackonte-agent`,
+    )
+    if (helperDir.code !== 0)
+      throw new ProvisionError('unit_failed', 'Unable to prepare uninstall helper directory')
+    const writeHelper = await ssh.run(
+      `${sudoPrefix}tee ${AGENT_UNINSTALL_HELPER_PATH} >/dev/null && ${sudoPrefix}chmod 0755 ${AGENT_UNINSTALL_HELPER_PATH}`,
+      Buffer.from(uninstallHelperScript()),
+    )
+    if (writeHelper.code !== 0)
+      throw new ProvisionError('unit_failed', 'Unable to write agent uninstall helper')
+    const writeUninstallService = await ssh.run(
+      `${sudoPrefix}tee ${AGENT_UNINSTALL_SERVICE_PATH} >/dev/null`,
+      Buffer.from(uninstallServiceUnit()),
+    )
+    if (writeUninstallService.code !== 0)
+      throw new ProvisionError('unit_failed', 'Unable to write uninstall service unit')
+    const writeUninstallPath = await ssh.run(
+      `${sudoPrefix}tee ${AGENT_UNINSTALL_PATH_UNIT_PATH} >/dev/null`,
+      Buffer.from(uninstallPathUnit()),
+    )
+    if (writeUninstallPath.code !== 0)
+      throw new ProvisionError('unit_failed', 'Unable to write uninstall path unit')
     const enable = await ssh.run(
-      `${sudoPrefix}systemctl daemon-reload && ${sudoPrefix}systemctl enable --now monitoring-agent.service`,
+      `${sudoPrefix}systemctl daemon-reload && ${sudoPrefix}systemctl enable --now monitoring-agent.service rackonte-agent-uninstall.path`,
     )
     if (enable.code !== 0)
       throw new ProvisionError('start_failed', 'Unable to start agent service', enable.stderr)

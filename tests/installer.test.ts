@@ -1,5 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { installScript } from '../apps/server/src/app.ts'
+import {
+  uninstallHelperScript,
+  uninstallPathUnit,
+  uninstallServiceUnit,
+} from '../apps/server/src/modules/provisioning/agent-install.ts'
 
 describe('agent installer', () => {
   const script = installScript(
@@ -28,5 +33,29 @@ describe('agent installer', () => {
   test('quotes the enrollment token and rejects unsupported architectures', () => {
     expect(script).toContain("TOKEN='enr_example'")
     expect(script).toContain('Unsupported architecture')
+  })
+
+  test('installs the root self-uninstall helper and path unit', () => {
+    expect(script).toContain('/usr/local/lib/rackonte-agent/uninstall-agent')
+    expect(script).toContain('/etc/systemd/system/rackonte-agent-uninstall.path')
+    expect(script).toContain('/etc/systemd/system/rackonte-agent-uninstall.service')
+    expect(script).toContain('PathExists=/var/lib/monitoring-agent/uninstall-request')
+    expect(script).toContain(
+      'systemctl enable --now monitoring-agent.service rackonte-agent-uninstall.path',
+    )
+  })
+
+  test('helper removes the installed agent only after the acknowledgement delay', () => {
+    const helper = uninstallHelperScript()
+    expect(helper).toContain('if [ "$(id -u)" -ne 0 ]')
+    expect(helper).toContain('sleep 2')
+    expect(helper).toContain('rackonte-agent-uninstall.path')
+    expect(helper).toContain('/var/lib/monitoring-agent/uninstall-request')
+    expect(helper).toContain('/etc/monitoring-agent')
+    expect(helper).toContain('userdel monitoring-agent')
+    expect(uninstallServiceUnit()).toContain(
+      'ExecStart=/usr/local/lib/rackonte-agent/uninstall-agent',
+    )
+    expect(uninstallPathUnit()).toContain('Unit=rackonte-agent-uninstall.service')
   })
 })

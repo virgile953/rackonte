@@ -141,7 +141,7 @@ export function registerEnrollmentRoutes(app: Hono<AppEnv>, deps: AppDependencie
       arches: ['amd64', 'arm64'],
       installCommand: `curl -fsSL '${base}/install.sh?token=<ENROLLMENT_TOKEN>' | sudo sh`,
       uninstallCommand:
-        'sudo systemctl disable --now monitoring-agent && sudo rm -f /etc/systemd/system/monitoring-agent.service /usr/local/bin/monitoring-agent && sudo rm -rf /etc/monitoring-agent /var/lib/monitoring-agent && sudo userdel monitoring-agent',
+        'sudo systemctl disable --now monitoring-agent.service rackonte-agent-uninstall.path && sudo rm -f /etc/systemd/system/monitoring-agent.service /etc/systemd/system/rackonte-agent.service /etc/systemd/system/rackonte-agent-uninstall.service /etc/systemd/system/rackonte-agent-uninstall.path /usr/local/bin/monitoring-agent /usr/local/bin/rackonte-agent && sudo rm -rf /etc/monitoring-agent /var/lib/monitoring-agent /usr/local/lib/rackonte-agent && sudo systemctl daemon-reload && sudo userdel monitoring-agent',
       rotateCommand: 'Create a recovery token for the machine, then run the install command again.',
     })
   })

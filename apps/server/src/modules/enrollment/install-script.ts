@@ -1,3 +1,12 @@
+import {
+  AGENT_UNINSTALL_HELPER_PATH,
+  AGENT_UNINSTALL_PATH_UNIT_PATH,
+  AGENT_UNINSTALL_SERVICE_PATH,
+  uninstallHelperScript,
+  uninstallPathUnit,
+  uninstallServiceUnit,
+} from '../provisioning/agent-install.ts'
+
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
@@ -101,8 +110,16 @@ chown monitoring-agent:monitoring-agent /etc/monitoring-agent/agent.json
 chmod 0600 /etc/monitoring-agent/agent.json
 cat > /etc/systemd/system/monitoring-agent.service <<'UNIT'
 ${service}UNIT
+install -d -o root -g root -m 0755 /usr/local/lib/rackonte-agent
+cat > ${AGENT_UNINSTALL_HELPER_PATH} <<'UNINSTALL_HELPER'
+${uninstallHelperScript()}UNINSTALL_HELPER
+chmod 0755 ${AGENT_UNINSTALL_HELPER_PATH}
+cat > ${AGENT_UNINSTALL_SERVICE_PATH} <<'UNINSTALL_SERVICE'
+${uninstallServiceUnit()}UNINSTALL_SERVICE
+cat > ${AGENT_UNINSTALL_PATH_UNIT_PATH} <<'UNINSTALL_PATH'
+${uninstallPathUnit()}UNINSTALL_PATH
 systemctl daemon-reload
-systemctl enable --now monitoring-agent
+systemctl enable --now monitoring-agent.service rackonte-agent-uninstall.path
 echo "Rackonte Agent installed. Verify the machine appears in the dashboard."
 `
 }
