@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1797796437544,
+    "generatedAt": 1797797886731,
     "releases": [
       {
         "component": "agent",
@@ -129,12 +129,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.3.1",
+        "channel": "stable",
+        "releaseId": "server-0.3.1-764c93fbc63b",
+        "publishedAt": 1797797558000,
+        "sourceRevision": "764c93fbc63ba7c423bbc01d26010e8aa1ade071",
+        "notes": "# Rackonte Server 0.3.1\n\n## Improved\n\n- Release quality checks derive current server and agent versions from `version.json` instead of\n  hardcoded release versions, so preparing a new server or agent release does not break test\n  fixtures before publication.\n\n## Fixed\n\n- Native server updates no longer remain blocked by stale completed agent rollouts. Provisioning\n  workers now record a rollout as completed when its final job succeeds (and keep failed rollouts\n  paused for retry or cancellation), startup and polling reconciliation repair legacy terminal\n  rollouts, and coordinator preflight blocks only rollouts that still have unfinished jobs.\n- Retrying a failed rollout now requeues paused continuation jobs so multi-machine rollouts can\n  finish instead of leaving unfinished work behind.\n\n## Compatibility\n\n- Server version `0.3.1` on the stable channel.\n- Compatible with Rackonte Agent `0.8.0` and existing enrolled machine identities, credentials,\n  local configuration and local restrictions. Agent protocol `1` and API `v1` are unchanged.\n- Database migration remains `0011_software_updates`; there is no new schema migration. Native,\n  Docker and Dokploy deployments are supported.\n- Includes the machine deletion and agent self-uninstall changes introduced in `0.3.0`.\n\n## Upgrade instructions\n\n- Back up and verify SQLite before upgrading, preserve existing environment configuration,\n  secrets, trust keys and persistent volumes, and keep the previous server archive/image and\n  coordinator backup for rollback.\n- Native coordinator installations can stage, review and approve the signed `0.3.1` release through\n  the existing approved-update workflow. If an older coordinator reports an active rollout, open\n  **Agent versions → Rollouts** to reconcile or cancel it before retrying preflight. Docker and\n  Dokploy deployments should pin the new server image version and verify `/api/v1/ready`,\n  authentication, machine telemetry and release inventory after replacement.\n- After upgrading the server, update agents to `0.8.0` and install the updated helper on hosts that\n  should support remote self-uninstall.\n\n## Rollback considerations\n\n- This release adds no database migration, but retain a verified pre-upgrade SQLite backup as with\n  any upgrade. If a rollback is required, stop the server, restore the backup when needed and\n  start the retained `0.3.0` or `0.2.1` archive/image.\n- Agent rollback is independent: retain the previous verified agent artifact and use the existing\n  agent rollout rollback workflow, which preserves machine identity, local configuration and\n  buffered data. Rolling back the server does not remove agents' installed uninstall helpers.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "10bf0d1184cad2b90e9b86ee05eda3cb95fe3249e83f7bba349415d63e619b20",
+            "sizeBytes": 1627722,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.1/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "6f9794b489559265b7dc5bc898eebfb37a1253a604e6e7308f7f86323d33889c",
+            "sizeBytes": 1627725,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.1/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.3.1",
+        "protocolRange": null,
+        "databaseMigration": "0011_software_updates",
+        "upgradeNotes": "# Rackonte Server 0.3.1\n\n## Improved\n\n- Release quality checks derive current server and agent versions from `version.json` instead of\n  hardcoded release versions, so preparing a new server or agent release does not break test\n  fixtures before publication.\n\n## Fixed\n\n- Native server updates no longer remain blocked by stale completed agent rollouts. Provisioning\n  workers now record a rollout as completed when its final job succeeds (and keep failed rollouts\n  paused for retry or cancellation), startup and polling reconciliation repair legacy terminal\n  rollouts, and coordinator preflight blocks only rollouts that still have unfinished jobs.\n- Retrying a failed rollout now requeues paused continuation jobs so multi-machine rollouts can\n  finish instead of leaving unfinished work behind.\n\n## Compatibility\n\n- Server version `0.3.1` on the stable channel.\n- Compatible with Rackonte Agent `0.8.0` and existing enrolled machine identities, credentials,\n  local configuration and local restrictions. Agent protocol `1` and API `v1` are unchanged.\n- Database migration remains `0011_software_updates`; there is no new schema migration. Native,\n  Docker and Dokploy deployments are supported.\n- Includes the machine deletion and agent self-uninstall changes introduced in `0.3.0`.\n\n## Upgrade instructions\n\n- Back up and verify SQLite before upgrading, preserve existing environment configuration,\n  secrets, trust keys and persistent volumes, and keep the previous server archive/image and\n  coordinator backup for rollback.\n- Native coordinator installations can stage, review and approve the signed `0.3.1` release through\n  the existing approved-update workflow. If an older coordinator reports an active rollout, open\n  **Agent versions → Rollouts** to reconcile or cancel it before retrying preflight. Docker and\n  Dokploy deployments should pin the new server image version and verify `/api/v1/ready`,\n  authentication, machine telemetry and release inventory after replacement.\n- After upgrading the server, update agents to `0.8.0` and install the updated helper on hosts that\n  should support remote self-uninstall.\n\n## Rollback considerations\n\n- This release adds no database migration, but retain a verified pre-upgrade SQLite backup as with\n  any upgrade. If a rollback is required, stop the server, restore the backup when needed and\n  start the retained `0.3.0` or `0.2.1` archive/image.\n- Agent rollback is independent: retain the previous verified agent artifact and use the existing\n  agent rollout rollback workflow, which preserves machine identity, local configuration and\n  buffered data. Rolling back the server does not remove agents' installed uninstall helpers.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3.1",
+            "digest": "sha256:6071a7b0e825d10b7164e22c1e670993566af0ff8eb9f0b1136b25424d26f3b0",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3",
+            "digest": "sha256:6071a7b0e825d10b7164e22c1e670993566af0ff8eb9f0b1136b25424d26f3b0",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:6071a7b0e825d10b7164e22c1e670993566af0ff8eb9f0b1136b25424d26f3b0",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 2,
+    "generation": 3,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "70df35274f8366569d30e9fa65a863e52af18322ad9c0c577c7c8e5379ff1d59"
+    "previousGenerationSha256": "24f42c1926970d93672cb926ff3eac352bd04fbb13ca36e3e37bf271099a9e01"
   },
-  "signature": "I3HdD1Clhst+sZ7tcvqgS4ANoTBNOF5tQ2Qyqp2WQDspVGL8gIKlwwQ9VZPlkygA9BUwckvxIeoISkUM1OOmAA==",
+  "signature": "w5/rPfe/GwikCCpC/mI5VVpStqNspQDFOiNnOYpjqAKwHIyzrnvdpQPoHp0fS6fPFbqKKPFmzFpmy5Kpn8waAQ==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
