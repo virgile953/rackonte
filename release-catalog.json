@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1797804611039,
+    "generatedAt": 1797807918860,
     "releases": [
       {
         "component": "agent",
@@ -366,12 +366,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.3.4",
+        "channel": "stable",
+        "releaseId": "server-0.3.4-d767c6155073",
+        "publishedAt": 1797807781000,
+        "sourceRevision": "d767c6155073255b51e415d1f0adc3eded79f0fb",
+        "notes": "# Rackonte Server 0.3.4\n\nServer 0.3.4 adds opt-in automatic SSH target discovery from Tailscale, refreshes the host selector in the dashboard, and replaces the remaining hardcoded example hostname. Database migration `0012_provisioning_keys` and agent version `0.8.0` are unchanged from 0.3.3.\n\n## Added\n\n- Optional Tailscale peer discovery for SSH provisioning, enabled with `PROVISIONING_TAILSCALE_DISCOVERY=true` (default `false`). The server and provisioner run the fixed read-only command `tailscale status --json` without a shell, parse peer hostnames, MagicDNS names and IPv4 addresses, and exclude the local node. `PROVISIONING_TAILSCALE_BIN` overrides the CLI path when the service `PATH` is minimal.\n- Discovered peers are accepted only while the discovery snapshot is fresh. Command failures, a stopped Tailscale backend or stale status fail closed and fall back to `PROVISIONING_ALLOWED_HOSTS`; approved SSH host-key fingerprints are still mandatory for every target. The provisioner refreshes discovery before claiming jobs and revalidates hosts at execution time.\n- `GET /api/v1/provisioning/options` returns discovered hosts with source/online metadata and a Tailscale status summary, and supports `?refresh=1` to force a refresh. The server refreshes discovery in the background while enabled.\n- The SSH provisioning form and machine SSH management form poll the host list automatically (15 seconds) and provide a **Refresh hosts** action. Online/offline discovered hosts are merged with the explicit allowlist without duplicating already configured entries.\n- Replaced the hardcoded example hostname in both forms with the generic placeholder `host.example.com`.\n- Updated configuration examples, deployment/security/operations/docker/native installation documentation, and added unit, route and Playwright coverage for discovery parsing, caching, fail-closed staleness, validation and UI refresh.\n\n## Compatibility\n\n- Channel: stable\n- Database migration: `0012_provisioning_keys` (unchanged from 0.3.3)\n- Agent protocol: 1 (unchanged); agent version remains `0.8.0`\n- API: `v1` (unchanged)\n- `PROVISIONING_TAILSCALE_DISCOVERY` defaults to `false`, so existing installations keep their current `PROVISIONING_ALLOWED_HOSTS` behavior until explicitly enabled.\n\n## Upgrade instructions\n\n1. Create and verify a SQLite backup before upgrading, as with every server release.\n2. Native Rackonte installations: 0.3.3 → 0.3.4 keeps the same database migration, so the existing coordinator can install it normally. To enable discovery, add `PROVISIONING_TAILSCALE_DISCOVERY=true` (and optionally `PROVISIONING_TAILSCALE_BIN=/usr/bin/tailscale`) to `/etc/rackonte/rackonte.env`, ensure the `rackonte` and `rackonte-provisioner` accounts can execute `tailscale status --json`, then restart both services. Consider removing `*.tailnet.ts.net` wildcards from `PROVISIONING_ALLOWED_HOSTS` in favor of explicit hosts plus discovered peers.\n3. Docker Compose and Dokploy installations: pin the `0.3.4` server image tag, preserve persistent data volumes and SSH key configuration, and redeploy normally. The container users need access to the `tailscale` CLI and tailnet socket to use discovery.\n4. Manual native archive upgrades remain supported: verify the release archive/checksums, stop `rackonte-provisioner.service` and `rackonte.service`, replace only application files under `/opt/rackonte/releases/0.3.4` and update `/opt/rackonte/current`, then start `rackonte.service` and verify `/api/v1/health` version `0.3.4`, `/api/v1/ready`, login and telemetry before starting the provisioner and updater services.\n\n## Rollback considerations\n\n- 0.3.4 does not add a database migration, so rolling back to 0.3.3 keeps the same schema; still preserve the pre-upgrade backup.\n- Removing the new environment variables disables discovery without affecting the static `PROVISIONING_ALLOWED_HOSTS` behavior.\n- Preserve `/etc/rackonte/rackonte.env`, `/var/lib/rackonte/`, `/var/lib/rackonte-updater/` backups and `/etc/rackonte/ssh-keys/` across upgrades and rollbacks. Database backups do not include private SSH keys.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "e4b087648dfe814f1e107acffe87dd2104635bc15bfb40b3893bda9d33c35f02",
+            "sizeBytes": 1656561,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.4/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "4f71ed496a2fb2e72687e8ca546cb06d25ff3f3e869a5a5d8147f5e78e82e736",
+            "sizeBytes": 1656573,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.4/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.3.4",
+        "protocolRange": null,
+        "databaseMigration": "0012_provisioning_keys",
+        "upgradeNotes": "# Rackonte Server 0.3.4\n\nServer 0.3.4 adds opt-in automatic SSH target discovery from Tailscale, refreshes the host selector in the dashboard, and replaces the remaining hardcoded example hostname. Database migration `0012_provisioning_keys` and agent version `0.8.0` are unchanged from 0.3.3.\n\n## Added\n\n- Optional Tailscale peer discovery for SSH provisioning, enabled with `PROVISIONING_TAILSCALE_DISCOVERY=true` (default `false`). The server and provisioner run the fixed read-only command `tailscale status --json` without a shell, parse peer hostnames, MagicDNS names and IPv4 addresses, and exclude the local node. `PROVISIONING_TAILSCALE_BIN` overrides the CLI path when the service `PATH` is minimal.\n- Discovered peers are accepted only while the discovery snapshot is fresh. Command failures, a stopped Tailscale backend or stale status fail closed and fall back to `PROVISIONING_ALLOWED_HOSTS`; approved SSH host-key fingerprints are still mandatory for every target. The provisioner refreshes discovery before claiming jobs and revalidates hosts at execution time.\n- `GET /api/v1/provisioning/options` returns discovered hosts with source/online metadata and a Tailscale status summary, and supports `?refresh=1` to force a refresh. The server refreshes discovery in the background while enabled.\n- The SSH provisioning form and machine SSH management form poll the host list automatically (15 seconds) and provide a **Refresh hosts** action. Online/offline discovered hosts are merged with the explicit allowlist without duplicating already configured entries.\n- Replaced the hardcoded example hostname in both forms with the generic placeholder `host.example.com`.\n- Updated configuration examples, deployment/security/operations/docker/native installation documentation, and added unit, route and Playwright coverage for discovery parsing, caching, fail-closed staleness, validation and UI refresh.\n\n## Compatibility\n\n- Channel: stable\n- Database migration: `0012_provisioning_keys` (unchanged from 0.3.3)\n- Agent protocol: 1 (unchanged); agent version remains `0.8.0`\n- API: `v1` (unchanged)\n- `PROVISIONING_TAILSCALE_DISCOVERY` defaults to `false`, so existing installations keep their current `PROVISIONING_ALLOWED_HOSTS` behavior until explicitly enabled.\n\n## Upgrade instructions\n\n1. Create and verify a SQLite backup before upgrading, as with every server release.\n2. Native Rackonte installations: 0.3.3 → 0.3.4 keeps the same database migration, so the existing coordinator can install it normally. To enable discovery, add `PROVISIONING_TAILSCALE_DISCOVERY=true` (and optionally `PROVISIONING_TAILSCALE_BIN=/usr/bin/tailscale`) to `/etc/rackonte/rackonte.env`, ensure the `rackonte` and `rackonte-provisioner` accounts can execute `tailscale status --json`, then restart both services. Consider removing `*.tailnet.ts.net` wildcards from `PROVISIONING_ALLOWED_HOSTS` in favor of explicit hosts plus discovered peers.\n3. Docker Compose and Dokploy installations: pin the `0.3.4` server image tag, preserve persistent data volumes and SSH key configuration, and redeploy normally. The container users need access to the `tailscale` CLI and tailnet socket to use discovery.\n4. Manual native archive upgrades remain supported: verify the release archive/checksums, stop `rackonte-provisioner.service` and `rackonte.service`, replace only application files under `/opt/rackonte/releases/0.3.4` and update `/opt/rackonte/current`, then start `rackonte.service` and verify `/api/v1/health` version `0.3.4`, `/api/v1/ready`, login and telemetry before starting the provisioner and updater services.\n\n## Rollback considerations\n\n- 0.3.4 does not add a database migration, so rolling back to 0.3.3 keeps the same schema; still preserve the pre-upgrade backup.\n- Removing the new environment variables disables discovery without affecting the static `PROVISIONING_ALLOWED_HOSTS` behavior.\n- Preserve `/etc/rackonte/rackonte.env`, `/var/lib/rackonte/`, `/var/lib/rackonte-updater/` backups and `/etc/rackonte/ssh-keys/` across upgrades and rollbacks. Database backups do not include private SSH keys.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3.4",
+            "digest": "sha256:3434f7a802789bee65a2bdcd87b47c546eecfea3044663a070b64b34958e9e32",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3",
+            "digest": "sha256:3434f7a802789bee65a2bdcd87b47c546eecfea3044663a070b64b34958e9e32",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:3434f7a802789bee65a2bdcd87b47c546eecfea3044663a070b64b34958e9e32",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 5,
+    "generation": 6,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "149708d2e7c97a1579d18023223fb4ca7239a21d36fa9a34154c8e095402d42c"
+    "previousGenerationSha256": "d54f07937d7f2c40156eb37e26cb5ba81a9ee9099dae3bc7ff3876e484c5a79f"
   },
-  "signature": "tLZFKckn/8UQiSONQLQaAhT2N9lSC1wQ+sKQAnWk2B6lcfF8ZE9lkFRepChxPxCDT/D33o+aFmY1dziCFn08Ag==",
+  "signature": "se9BA2L45AVl5eUqB6ApS1GJCmG7AIQGztgc7Pejhb6KWr5jYu9lXqP+YCF+DKbvnhzSDAECxBr7zk9eNMuPAg==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
