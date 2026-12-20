@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1797797886731,
+    "generatedAt": 1797801627383,
     "releases": [
       {
         "component": "agent",
@@ -208,12 +208,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.3.2",
+        "channel": "stable",
+        "releaseId": "server-0.3.2-aa89e32dec02",
+        "publishedAt": 1797801046000,
+        "sourceRevision": "aa89e32dec021f1187d1e1101b8a226f3f062cdd",
+        "notes": "# Rackonte Server 0.3.2\n\n## Added\n\n- SSH deployment key management under **Deployments → SSH provisioning**. Administrators can\n  generate an unencrypted Ed25519 deployment key in the provisioning worker or upload an existing\n  unencrypted OpenSSH private key through the dashboard. Uploaded keys transit a one-way shared\n  inbox (`PROVISIONING_KEY_INBOX_DIR`), are validated and installed by the provisioning worker with\n  mode `0600` under `PROVISIONING_KEY_DIR`, and the handoff file is deleted afterward. SQLite stores\n  only key metadata (filename, public key, fingerprint, type, source and timestamps); private key\n  material is never logged, audited, stored in the database or returned by the API. Operator-managed\n  drop-in key files remain supported.\n- Native server-update maintenance progress page. While the native coordinator stops the\n  application to update it, the coordinator serves an HTML progress page on the application\n  listener with a progress bar, stage details, elapsed time and automatic reload once the new\n  release is ready. API clients receive retryable `503 server_updating` responses with\n  `Retry-After: 2`, and the progress feed is available at `GET /api/v1/update-progress`.\n\n## Improved\n\n- Native update SQLite backups, integrity checks and schema verification run in a low-priority\n  child process so the coordinator remains responsive and can serve the maintenance page while\n  large databases are backed up.\n- The dashboard's native server-update controls and reconnect screen display the same maintenance\n  progress bar and stage information instead of only a generic reconnecting message.\n- Operations, configuration, Docker, systemd and secret documentation covers generated/uploaded\n  SSH keys, the writable provisioner key directory, the upload inbox and separate key backups.\n\n## Compatibility\n\n- Server version `0.3.2` on the stable channel.\n- Compatible with Rackonte Agent `0.8.0` and existing enrolled machine identities, credentials,\n  local configuration and local restrictions. Agent protocol `1` and API `v1` are unchanged; no\n  agent release is required.\n- Database migration advances from `0011_software_updates` to `0012_provisioning_keys`, adding the\n  metadata-only `provisioning_keys` table. Native, Docker and Dokploy deployments are supported.\n- Native coordinator automatic activation is limited to releases with unchanged database\n  migrations. Upgrading an existing `0.3.1` native installation from migration `0011` to `0012`\n  therefore requires the manual native upgrade procedure; Docker Compose and Dokploy deployments\n  can pin and redeploy the new version normally.\n\n## Upgrade instructions\n\n- Back up and verify SQLite before upgrading. Preserve existing environment configuration, secrets,\n  trust keys, persistent volumes and the provisioner SSH key directory, and retain the previous\n  `0.3.1` archive/image and coordinator backup for rollback. Private SSH keys are not part of SQLite\n  backups; back up the key directory separately.\n- Native installations upgrading from `0.3.1`: stop the provisioner and application units, retain\n  the configuration and key directories, replace only the application files with the verified\n  `0.3.2` release, start the application (which applies migration `0012_provisioning_keys` at\n  startup), verify `/api/v1/ready`, health version `0.3.2`, login and telemetry, then start the\n  matching provisioner. The native coordinator rejects migration-changing releases for automatic\n  activation; follow the documented manual native upgrade procedure for this transition.\n- Docker Compose and Dokploy installations should pin the verified `0.3.2` image and redeploy,\n  preserving volumes and worker profiles, then verify readiness, version, telemetry and release\n  inventory. On native and Docker deployments using SSH provisioning, ensure the provisioner key\n  directory is writable by the provisioner user and that the shared upload inbox directory is\n  accessible to the server and provisioner.\n- After upgrading, generated or uploaded deployment keys must have their public key added to target\n  `authorized_keys` with only the sudo rights required for provisioning actions.\n\n## Rollback considerations\n\n- This release applies database migration `0012_provisioning_keys`. Keep the verified pre-upgrade\n  SQLite backup and previous `0.3.1` archive/image. To roll back after migration `0012` has been\n  applied, stop the server, restore the pre-upgrade `0011` database backup, then start the retained\n  `0.3.1` release. Never start an older application against the newer schema.\n- Provisioning key files under `PROVISIONING_KEY_DIR` are independent of the SQLite backup. Retain\n  them across upgrades and rollbacks; lost or replaced keys must be reissued and reauthorized on\n  target machines.\n- Agent rollback is independent: retain the previous verified agent artifact and use the existing\n  agent rollout rollback workflow, which preserves machine identity, local configuration and\n  buffered data.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "c0c28e1d7640731a66133de6ebbf563364b26772a362a38ef6eba12cec401fa7",
+            "sizeBytes": 1651587,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.2/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "4ba81af535982e28189509634c0d53f1108809150920d60fd179bd5b0fbc4958",
+            "sizeBytes": 1651579,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.2/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.3.2",
+        "protocolRange": null,
+        "databaseMigration": "0012_provisioning_keys",
+        "upgradeNotes": "# Rackonte Server 0.3.2\n\n## Added\n\n- SSH deployment key management under **Deployments → SSH provisioning**. Administrators can\n  generate an unencrypted Ed25519 deployment key in the provisioning worker or upload an existing\n  unencrypted OpenSSH private key through the dashboard. Uploaded keys transit a one-way shared\n  inbox (`PROVISIONING_KEY_INBOX_DIR`), are validated and installed by the provisioning worker with\n  mode `0600` under `PROVISIONING_KEY_DIR`, and the handoff file is deleted afterward. SQLite stores\n  only key metadata (filename, public key, fingerprint, type, source and timestamps); private key\n  material is never logged, audited, stored in the database or returned by the API. Operator-managed\n  drop-in key files remain supported.\n- Native server-update maintenance progress page. While the native coordinator stops the\n  application to update it, the coordinator serves an HTML progress page on the application\n  listener with a progress bar, stage details, elapsed time and automatic reload once the new\n  release is ready. API clients receive retryable `503 server_updating` responses with\n  `Retry-After: 2`, and the progress feed is available at `GET /api/v1/update-progress`.\n\n## Improved\n\n- Native update SQLite backups, integrity checks and schema verification run in a low-priority\n  child process so the coordinator remains responsive and can serve the maintenance page while\n  large databases are backed up.\n- The dashboard's native server-update controls and reconnect screen display the same maintenance\n  progress bar and stage information instead of only a generic reconnecting message.\n- Operations, configuration, Docker, systemd and secret documentation covers generated/uploaded\n  SSH keys, the writable provisioner key directory, the upload inbox and separate key backups.\n\n## Compatibility\n\n- Server version `0.3.2` on the stable channel.\n- Compatible with Rackonte Agent `0.8.0` and existing enrolled machine identities, credentials,\n  local configuration and local restrictions. Agent protocol `1` and API `v1` are unchanged; no\n  agent release is required.\n- Database migration advances from `0011_software_updates` to `0012_provisioning_keys`, adding the\n  metadata-only `provisioning_keys` table. Native, Docker and Dokploy deployments are supported.\n- Native coordinator automatic activation is limited to releases with unchanged database\n  migrations. Upgrading an existing `0.3.1` native installation from migration `0011` to `0012`\n  therefore requires the manual native upgrade procedure; Docker Compose and Dokploy deployments\n  can pin and redeploy the new version normally.\n\n## Upgrade instructions\n\n- Back up and verify SQLite before upgrading. Preserve existing environment configuration, secrets,\n  trust keys, persistent volumes and the provisioner SSH key directory, and retain the previous\n  `0.3.1` archive/image and coordinator backup for rollback. Private SSH keys are not part of SQLite\n  backups; back up the key directory separately.\n- Native installations upgrading from `0.3.1`: stop the provisioner and application units, retain\n  the configuration and key directories, replace only the application files with the verified\n  `0.3.2` release, start the application (which applies migration `0012_provisioning_keys` at\n  startup), verify `/api/v1/ready`, health version `0.3.2`, login and telemetry, then start the\n  matching provisioner. The native coordinator rejects migration-changing releases for automatic\n  activation; follow the documented manual native upgrade procedure for this transition.\n- Docker Compose and Dokploy installations should pin the verified `0.3.2` image and redeploy,\n  preserving volumes and worker profiles, then verify readiness, version, telemetry and release\n  inventory. On native and Docker deployments using SSH provisioning, ensure the provisioner key\n  directory is writable by the provisioner user and that the shared upload inbox directory is\n  accessible to the server and provisioner.\n- After upgrading, generated or uploaded deployment keys must have their public key added to target\n  `authorized_keys` with only the sudo rights required for provisioning actions.\n\n## Rollback considerations\n\n- This release applies database migration `0012_provisioning_keys`. Keep the verified pre-upgrade\n  SQLite backup and previous `0.3.1` archive/image. To roll back after migration `0012` has been\n  applied, stop the server, restore the pre-upgrade `0011` database backup, then start the retained\n  `0.3.1` release. Never start an older application against the newer schema.\n- Provisioning key files under `PROVISIONING_KEY_DIR` are independent of the SQLite backup. Retain\n  them across upgrades and rollbacks; lost or replaced keys must be reissued and reauthorized on\n  target machines.\n- Agent rollback is independent: retain the previous verified agent artifact and use the existing\n  agent rollout rollback workflow, which preserves machine identity, local configuration and\n  buffered data.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3.2",
+            "digest": "sha256:5a319a5722954eada9b292821ba22696c4cb673dad7bff3ea3f9c8008c74ab3c",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3",
+            "digest": "sha256:5a319a5722954eada9b292821ba22696c4cb673dad7bff3ea3f9c8008c74ab3c",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:5a319a5722954eada9b292821ba22696c4cb673dad7bff3ea3f9c8008c74ab3c",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 3,
+    "generation": 4,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "24f42c1926970d93672cb926ff3eac352bd04fbb13ca36e3e37bf271099a9e01"
+    "previousGenerationSha256": "80902c4da5903312e446bfda019d01c4c47b5202bb0785ebaaafd10280afd387"
   },
-  "signature": "w5/rPfe/GwikCCpC/mI5VVpStqNspQDFOiNnOYpjqAKwHIyzrnvdpQPoHp0fS6fPFbqKKPFmzFpmy5Kpn8waAQ==",
+  "signature": "2jzbkgXcLiDgVaXE/XqyU4DAKVvG4GtgVKR6z23MpNhvKmsAvaBAFpFPZGX7SOHTzmo0JPZ+bNjR9y9lcI/RAw==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
