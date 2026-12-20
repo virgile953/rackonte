@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "server": "0.3.2",
+  "server": "0.3.3",
   "agent": "0.8.0",
   "api": "v1",
   "agentProtocol": 1,
