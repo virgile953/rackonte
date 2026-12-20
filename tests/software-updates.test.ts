@@ -13,6 +13,7 @@ import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import { createApp } from '../apps/server/src/app.ts'
 import type { Auth } from '../apps/server/src/auth/config.ts'
+import { loadVersionManifest } from '../apps/server/src/build-info.ts'
 import type { AppConfig } from '../apps/server/src/config.ts'
 import { createLogger } from '../apps/server/src/logger.ts'
 import { ProvisioningJobStore } from '../apps/server/src/services/provisioning/worker/job-store.ts'
@@ -397,6 +398,10 @@ describe('release discovery, verified cache and existing deployment integration'
     context.services.config.artifactsDir = path.join(context.dir, 'artifacts')
     const agentAmd = Buffer.from('synthetic-agent-binary-amd64-content-'.repeat(10))
     const serverAmd = Buffer.from('synthetic-server-archive-amd64-content-'.repeat(10))
+    const [serverMajor, serverMinor, serverPatch] = loadVersionManifest()
+      .server.split('.')
+      .map(Number)
+    const serverFixtureVersion = `${serverMajor}.${serverMinor}.${(serverPatch ?? 0) + 1}`
     const repo = MockReleaseRepository.create({
       privateKey: identity.privateKey,
       releases: [
@@ -406,7 +411,7 @@ describe('release discovery, verified cache and existing deployment integration'
           artifacts: { amd64: agentAmd, arm64: Buffer.from('arm64') },
         }),
         makeServerEntry({
-          version: '0.2.2',
+          version: serverFixtureVersion,
           channel: 'stable',
           artifacts: { amd64: serverAmd, arm64: Buffer.from('server-arm64') },
         }),
@@ -414,7 +419,7 @@ describe('release discovery, verified cache and existing deployment integration'
       artifacts: {
         'monitoring-agent-0.7.0-linux-amd64': agentAmd,
         'monitoring-agent-0.7.0-linux-arm64': Buffer.from('arm64'),
-        'monitoring-server-0.2.2-linux-amd64.tar.gz': serverAmd,
+        [`monitoring-server-${serverFixtureVersion}-linux-amd64.tar.gz`]: serverAmd,
       },
     })
     await repo.start()
@@ -441,7 +446,7 @@ describe('release discovery, verified cache and existing deployment integration'
     expect(context.services.db.select().from(releaseCatalogEntries).all()).toHaveLength(2)
     let overview = context.services.softwareUpdates.overview()
     expect(overview.serverUpdate.state).toBe('update_available')
-    expect(overview.serverUpdate.availableVersion).toBe('0.2.2')
+    expect(overview.serverUpdate.availableVersion).toBe(serverFixtureVersion)
     expect(overview.agents.rows[0]?.updateState).toBe('artifact_not_downloaded')
     expect(overview.agents.rows[0]?.deploymentEligible).toBe(false)
 

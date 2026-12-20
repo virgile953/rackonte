@@ -63,7 +63,7 @@ describe('authoritative version manifest', () => {
   test('exposes independent component versions and release schema versions', () => {
     const manifest = loadVersionManifest()
     expect(manifest.server).toMatch(/^\d+\.\d+\.\d+(?:-|$)/)
-    expect(manifest.agent).toBe('0.7.0')
+    expect(manifest.agent).toMatch(/^\d+\.\d+\.\d+(?:-|$)/)
     expect(manifest.agentProtocol).toBe(1)
     expect(manifest.api).toBe('v1')
     expect(manifest.releaseCatalogSchema).toBe(1)

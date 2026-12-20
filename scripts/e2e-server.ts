@@ -1,9 +1,14 @@
 import { Database } from 'bun:sqlite'
 import { createHash, sign } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = '/tmp/monitoring-playwright'
+const currentServerVersion = (
+  JSON.parse(readFileSync(join(process.cwd(), 'version.json'), 'utf8')) as { server: string }
+).server
+const [serverMajor, serverMinor, serverPatch] = currentServerVersion.split('.').map(Number)
+const fixtureServerVersion = `${serverMajor}.${serverMinor}.${(serverPatch ?? 0) + 1}`
 rmSync(root, { recursive: true, force: true })
 mkdirSync(root, { recursive: true })
 mkdirSync(join(root, 'data'), { recursive: true })
@@ -57,8 +62,14 @@ const agent070Amd = artifact('monitoring-agent-0.7.0-linux-amd64', 'agent 0.7.0 
 const agent070Arm = artifact('monitoring-agent-0.7.0-linux-arm64', 'agent 0.7.0 arm64')
 const agentBetaAmd = artifact('monitoring-agent-0.8.0-beta.1-linux-amd64', 'agent beta amd64')
 const agentBetaArm = artifact('monitoring-agent-0.8.0-beta.1-linux-arm64', 'agent beta arm64')
-const server013Amd = artifact('monitoring-server-0.2.2-linux-amd64.tar.gz', 'server 0.2.2 amd64')
-const server013Arm = artifact('monitoring-server-0.2.2-linux-arm64.tar.gz', 'server 0.2.2 arm64')
+const server013Amd = artifact(
+  `monitoring-server-${fixtureServerVersion}-linux-amd64.tar.gz`,
+  `server ${fixtureServerVersion} amd64`,
+)
+const server013Arm = artifact(
+  `monitoring-server-${fixtureServerVersion}-linux-arm64.tar.gz`,
+  `server ${fixtureServerVersion} arm64`,
+)
 const localReleases = [
   {
     version: '0.6.3',
@@ -95,24 +106,24 @@ const absolute = (item: { name: string }) => `${mockRepo.url}artifacts/${item.na
 const mockReleases = [
   {
     component: 'server' as const,
-    version: '0.2.2',
+    version: fixtureServerVersion,
     channel: 'stable' as const,
-    releaseId: 'server-0.2.2',
+    releaseId: `server-${fixtureServerVersion}`,
     publishedAt,
     sourceRevision: 'eeee2e0000000000000000000000000000000001',
-    notes: 'Server 0.2.2 improves release verification and update discovery.',
+    notes: `Server ${fixtureServerVersion} improves release verification and update discovery.`,
     platforms: ['linux'],
     architectures: ['amd64' as const, 'arm64' as const],
     artifacts: [
       {
-        id: 'server-0.2.2-amd64',
+        id: `server-${fixtureServerVersion}-amd64`,
         ...server013Amd,
         platform: 'linux' as const,
         architecture: 'amd64' as const,
         url: absolute(server013Amd),
       },
       {
-        id: 'server-0.2.2-arm64',
+        id: `server-${fixtureServerVersion}-arm64`,
         ...server013Arm,
         platform: 'linux' as const,
         architecture: 'arm64' as const,

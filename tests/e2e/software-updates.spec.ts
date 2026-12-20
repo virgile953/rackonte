@@ -10,6 +10,11 @@ const screenshotDir = '/tmp/opencode/phase8-screenshots'
 const DATABASE_PATH = '/tmp/monitoring-playwright/monitoring.sqlite'
 const fixturePath = '/tmp/monitoring-playwright/mock-release.json'
 const repoRoot = process.cwd()
+const serverVersion = (
+  JSON.parse(readFileSync(path.join(repoRoot, 'version.json'), 'utf8')) as { server: string }
+).server
+const [serverMajor, serverMinor, serverPatch] = serverVersion.split('.').map(Number)
+const fixtureServerVersion = `${serverMajor}.${serverMinor}.${(serverPatch ?? 0) + 1}`
 const staticDir = path.join(repoRoot, 'apps/web/dist')
 
 test.describe.configure({ mode: 'serial' })
@@ -131,7 +136,7 @@ test('discover signed releases, inspect notes, download verify, configure channe
   await openSoftwareUpdates(page)
   await expect(page.getByText('Installed server').first()).toBeVisible()
   const initial = await overview(page)
-  expect(initial.serverUpdate.installedVersion).toBe('0.2.1')
+  expect(initial.serverUpdate.installedVersion).toBe(serverVersion)
   expect(initial.serverUpdate.installationMethod).toBe('docker-compose')
   await page.screenshot({
     path: `${screenshotDir}/updates-overview-initial-1280x720.png`,
@@ -149,11 +154,13 @@ test('discover signed releases, inspect notes, download verify, configure channe
   await page.getByRole('tab', { name: 'Overview' }).click()
   await page.getByRole('button', { name: 'Check for updates' }).first().click()
   await expect(page.getByText('Update check completed (4 releases)').first()).toBeVisible()
-  await expect.poll(async () => (await overview(page)).serverUpdate.availableVersion).toBe('0.2.2')
+  await expect
+    .poll(async () => (await overview(page)).serverUpdate.availableVersion)
+    .toBe(fixtureServerVersion)
   const discovered = await overview(page)
   expect(discovered.serverUpdate.state).toBe('update_available')
   expect(discovered.releases.length).toBeGreaterThanOrEqual(4)
-  await expect(page.getByText('0.2.2', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(fixtureServerVersion, { exact: true }).first()).toBeVisible()
   await page.screenshot({
     path: `${screenshotDir}/updates-overview-update-available-1280x720.png`,
     fullPage: true,
@@ -182,11 +189,13 @@ test('discover signed releases, inspect notes, download verify, configure channe
   // Server tab renders release notes and Docker Compose upgrade instructions.
   await page.getByRole('tab', { name: 'Server' }).click()
   await expect(page.getByText('Docker Compose upgrade procedure')).toBeVisible()
-  await expect(page.getByText('Server 0.2.2 improves release verification')).toBeVisible()
+  await expect(
+    page.getByText(`Server ${fixtureServerVersion} improves release verification`),
+  ).toBeVisible()
   await expect(page.getByText('Backup recommended before upgrading')).toBeVisible()
   await expect(page.getByText('0011_software_updates').first()).toBeVisible()
   const commands = await page.locator('pre').first().textContent()
-  expect(commands).toContain('MONITORING_VERSION="0.2.2"')
+  expect(commands).toContain(`MONITORING_VERSION="${fixtureServerVersion}"`)
   expect(commands).toContain('docker compose pull')
   await page.screenshot({
     path: `${screenshotDir}/updates-server-docker-1280x720.png`,
@@ -336,7 +345,7 @@ test('viewer has read-only software update access and fresh-session boundary is 
     await viewer.getByRole('button', { name: 'Sign in' }).click()
     await expect(viewer).toHaveURL(/\/$/)
     await openSoftwareUpdates(viewer)
-    await expect(viewer.getByText('0.2.1').first()).toBeVisible()
+    await expect(viewer.getByText(serverVersion).first()).toBeVisible()
     await expect(viewer.getByRole('button', { name: 'Check for updates' }).first()).toBeDisabled()
     await viewer.getByRole('tab', { name: 'Agents' }).click()
     await expect(viewer.getByText('You have read-only access.', { exact: false })).toBeVisible()
@@ -581,7 +590,12 @@ test('native approval review, scheduled cancellation and recovery history use co
   let stage = ''
   let id = ''
   const digest = 'a'.repeat(64)
-  const plan = { from: '0.2.1', target: '0.2.2', digest, migration: '0011_software_updates' }
+  const plan = {
+    from: serverVersion,
+    target: fixtureServerVersion,
+    digest,
+    migration: '0011_software_updates',
+  }
   await page.route('**/api/v1/software-updates/overview', async (route) => {
     const response = await route.fetch()
     const json = await response.json()
@@ -637,13 +651,13 @@ test('native approval review, scheduled cancellation and recovery history use co
   await page.locator('#server-start').fill('2099-01-02T03:04')
   await page.getByText('Confirm schedule').click()
   await page.getByText('Cancel scheduled update').click()
-  await expect(page.getByText(/0.2.1 → 0.2.2 · cancelled/)).toBeVisible()
+  await expect(page.getByText(`${plan.from} → ${plan.target} · cancelled`)).toBeVisible()
   await page.getByText('Review approved update').click()
   await page.locator('#server-start').fill('')
   await page.getByText('Confirm update now').click()
-  await expect(page.getByText(/0.2.1 → 0.2.2 · checking/)).toBeVisible()
+  await expect(page.getByText(`${plan.from} → ${plan.target} · checking`)).toBeVisible()
   stage = 'recovered'
   await page.reload()
-  await expect(page.getByText(/0.2.1 → 0.2.2 · recovered/)).toBeVisible()
+  await expect(page.getByText(`${plan.from} → ${plan.target} · recovered`)).toBeVisible()
   await page.screenshot({ path: `${screenshotDir}/rackonte-recovery.png`, fullPage: true })
 })
