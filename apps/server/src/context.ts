@@ -14,6 +14,7 @@ import { BackupService } from './services/backups.ts'
 import { EnrollmentService } from './services/enrollment.ts'
 import { IncidentService } from './services/incidents.ts'
 import { LatencyService } from './services/latency.ts'
+import { MachineDeletionService } from './services/machines/deletion.ts'
 import { MachineService } from './services/machines.ts'
 import { MonitorService } from './services/monitors.ts'
 import { NotificationService } from './services/notifications.ts'
@@ -36,6 +37,7 @@ export interface ServiceContainer {
   bus: EventBus
   audit: AuditService
   machines: MachineService
+  machineDeletion: MachineDeletionService
   agentConfiguration: AgentConfigurationService
   enrollment: EnrollmentService
   telemetry: TelemetryService
@@ -82,6 +84,7 @@ export function createServices(input: {
   const enrollment = new EnrollmentService(db, config, bus, logger)
   const telemetry = new TelemetryService(db, machines, bus, logger)
   const commands = new AgentCommandService(db, bus, logger, config)
+  const machineDeletion = new MachineDeletionService(config, machines, enrollment, commands)
   const notifications = new NotificationService(db, config, logger)
   const incidents = new IncidentService(db, notifications, bus, logger)
   const quotas = new QuotaService(db)
@@ -125,6 +128,7 @@ export function createServices(input: {
     bus,
     audit,
     machines,
+    machineDeletion,
     agentConfiguration,
     enrollment,
     telemetry,

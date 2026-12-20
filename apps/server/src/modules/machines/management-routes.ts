@@ -3,6 +3,7 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAdmin, requireFreshSession } from '../../auth/middleware.ts'
 import type { AppEnv } from '../../auth/types.ts'
+import { ApiError } from '../../http/errors.ts'
 import { actorOf } from '../../http/identity.ts'
 import type { AppDependencies } from '../../http/types.ts'
 import { parseBody } from '../../http/validation.ts'
@@ -42,6 +43,10 @@ const actionSchema = z.object({
 const authorizationSchema = z.object({
   kind: z.enum(['service', 'container', 'backup']),
   target: z.string().trim().min(1).max(200),
+})
+
+const deleteMachineSchema = z.object({
+  force: z.boolean().optional(),
 })
 
 const wolSchema = z.object({
@@ -158,14 +163,29 @@ export function registerMachineManagementRoutes(app: Hono<AppEnv>, deps: AppDepe
     return c.json(services.machines.getSummary(id))
   })
 
-  app.delete('/api/v1/machines/:id', requireAdmin(), requireFreshSession(), (c) => {
+  app.delete('/api/v1/machines/:id', requireAdmin(), requireFreshSession(), async (c) => {
     const id = c.req.param('id')
-    services.enrollment.revokeMachineCredentials(id)
-    services.machines.remove(id)
-    services.audit.log({ type: 'user', id: actorOf(c), ip: c.get('clientIp') }, 'machine.removed', {
-      type: 'machine',
-      id,
+    const raw = await c.req.text()
+    let force = false
+    if (raw.trim().length > 0) {
+      let value: unknown
+      try {
+        value = JSON.parse(raw)
+      } catch {
+        throw new ApiError(400, 'validation_error', 'Request body must be valid JSON')
+      }
+      force = parseBody(deleteMachineSchema, value).force ?? false
+    }
+    const result = await services.machineDeletion.deleteMachine(id, {
+      requestedBy: actorOf(c),
+      force,
     })
-    return c.json({ removed: true })
+    services.audit.log(
+      { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+      'machine.removed',
+      { type: 'machine', id },
+      { agentUninstalled: result.agentUninstalled, localOnly: result.localOnly },
+    )
+    return c.json(result)
   })
 }

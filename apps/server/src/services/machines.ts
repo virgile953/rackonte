@@ -2,11 +2,14 @@ import type { AppDatabase } from '@monitoring/database'
 import {
   availabilityEvents,
   containers,
+  enrollmentTokens,
   incidents,
+  latencyRollups,
   machineInventory,
   machines,
   machineUpdates,
   networkInterfaces,
+  provisioningJobs,
   services,
 } from '@monitoring/database'
 import type {
@@ -20,7 +23,7 @@ import type {
   TailscaleInfo,
   UpdatesDTO,
 } from '@monitoring/protocol'
-import { and, count, desc, eq, inArray } from 'drizzle-orm'
+import { and, count, desc, eq, inArray, or } from 'drizzle-orm'
 import type { EventBus } from '../events.ts'
 import type { Logger } from '../logger.ts'
 import { getSettings } from '../settings.ts'
@@ -321,7 +324,19 @@ export class MachineService {
 
   remove(id: string): void {
     this.requireRow(id)
-    this.db.delete(machines).where(eq(machines.id, id)).run()
+    this.db.transaction((tx) => {
+      // These tables do not cascade on machine deletion (or intentionally keep
+      // orphan-prone text references), so remove their machine-scoped rows
+      // explicitly before the machine row cascades everything else.
+      tx.delete(latencyRollups)
+        .where(or(eq(latencyRollups.sourceMachineId, id), eq(latencyRollups.targetMachineId, id)))
+        .run()
+      tx.delete(provisioningJobs).where(eq(provisioningJobs.machineId, id)).run()
+      tx.delete(enrollmentTokens)
+        .where(or(eq(enrollmentTokens.machineId, id), eq(enrollmentTokens.usedByMachineId, id)))
+        .run()
+      tx.delete(machines).where(eq(machines.id, id)).run()
+    })
     this.bus.emit('machine.removed', { machineId: id })
   }
 

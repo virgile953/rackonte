@@ -25,6 +25,10 @@ export interface AgentCommandCompletion {
   error: string | null
 }
 type CompletionListener = (completion: AgentCommandCompletion) => void
+type CommandWaiter = {
+  resolve: (completion: AgentCommandCompletion) => void
+  timer: ReturnType<typeof setTimeout>
+}
 type Step = {
   key: string
   label: string
@@ -40,6 +44,7 @@ const SENT_RETRY_MS = 15_000
 export class AgentCommandService {
   private sender: Sender | null = null
   private completionListener: CompletionListener | null = null
+  private readonly waiters = new Map<string, CommandWaiter>()
   private timer: ReturnType<typeof setInterval> | null = null
   private busy = false
 
@@ -99,6 +104,43 @@ export class AgentCommandService {
     return id
   }
 
+  /**
+   * Enqueues a command, sends it immediately when possible and resolves with
+   * its terminal outcome. The command row remains durable for audit/retry.
+   */
+  async execute(input: {
+    machineId: string
+    kind: AgentCommandKind
+    payload?: Record<string, unknown>
+    jobId?: string | null
+    timeoutMs?: number
+  }): Promise<AgentCommandCompletion> {
+    const timeoutMs = Math.max(1_000, input.timeoutMs ?? COMMAND_DEADLINE_MS)
+    const id = this.enqueue({
+      machineId: input.machineId,
+      kind: input.kind,
+      payload: input.payload,
+      jobId: input.jobId,
+      expiresAt: Date.now() + timeoutMs,
+    })
+    const promise = new Promise<AgentCommandCompletion>((resolve) => {
+      const timer = setTimeout(() => {
+        this.finish(id, false, null, 'Agent did not acknowledge the command before its deadline')
+      }, timeoutMs)
+      this.waiters.set(id, { resolve, timer })
+    })
+    await this.dispatch()
+    const row = this.db
+      .select({ status: agentCommands.status })
+      .from(agentCommands)
+      .where(eq(agentCommands.id, id))
+      .get()
+    if (row?.status === 'pending') {
+      this.finish(id, false, null, 'Agent is not connected')
+    }
+    return promise
+  }
+
   async dispatch(): Promise<void> {
     if (!externalExecutionAllowed(this.config)) return
     if (this.busy) return
@@ -154,7 +196,7 @@ export class AgentCommandService {
           this.db
             .update(agentCommands)
             .set({ status: 'sent', sentAt: now })
-            .where(eq(agentCommands.id, command.id))
+            .where(and(eq(agentCommands.id, command.id), eq(agentCommands.status, 'pending')))
             .run()
         }
       }
@@ -213,7 +255,7 @@ export class AgentCommandService {
       .from(agentCommands)
       .where(eq(agentCommands.id, commandId))
       .get()
-    if (!command) return
+    if (!command || !['pending', 'sent'].includes(command.status)) return
     this.db
       .update(agentCommands)
       .set({
@@ -266,17 +308,24 @@ export class AgentCommandService {
       }
     }
     this.logger.info('agent_command.finished', { commandId, ok, error })
+    const completion: AgentCommandCompletion = {
+      machineId: command.machineId,
+      requestId: command.id,
+      kind: command.kind,
+      payload: (command.payload ?? {}) as Record<string, unknown>,
+      ok,
+      result,
+      error,
+    }
+    const waiter = this.waiters.get(commandId)
+    if (waiter) {
+      clearTimeout(waiter.timer)
+      this.waiters.delete(commandId)
+      waiter.resolve(completion)
+    }
     if (this.completionListener) {
       try {
-        this.completionListener({
-          machineId: command.machineId,
-          requestId: command.id,
-          kind: command.kind,
-          payload: (command.payload ?? {}) as Record<string, unknown>,
-          ok,
-          result,
-          error,
-        })
+        this.completionListener(completion)
       } catch (listenerError) {
         this.logger.error('agent_command.completion_listener_failed', {
           commandId,

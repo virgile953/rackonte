@@ -68,6 +68,9 @@ export class TelemetryService {
     private readonly logger: Logger,
   ) {
     void this.logger
+    this.bus.on('machine.removed', ({ machineId }) => {
+      this.latestProcessState.delete(machineId)
+    })
   }
 
   latestProcesses(machineId: string): LatestProcessSnapshot | null {

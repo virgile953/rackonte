@@ -29,6 +29,7 @@ const DOMAIN_ERROR_NAMES = new Set([
   'ProvisioningError',
   'OperationsError',
   'LatencyError',
+  'MachineDeletionError',
   'SpeedtestError',
   'RolloutError',
   'DemoModeError',
