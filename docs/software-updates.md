@@ -137,9 +137,10 @@ recalculates the fingerprint with installed version, release identity, artifact 
 architecture, eligibility and active work. A change requires a new preview. Each job persists
 its architecture-specific inventory ID. The rollout has one canary across all architectures.
 With stop-on-failure enabled, workers cannot lease a second target before canary success.
-A failed job pauses continuation. Review agent health before retrying failed jobs. Cancellation
-leaves completed work intact. If assembly is interrupted, cancel incomplete work before
-re-previewing. Per-machine job results remain in Agent versions.
+A failed job pauses continuation. Review agent health before retrying failed jobs. Workers record a
+rollout as completed when its final job succeeds; a failed final job leaves the rollout paused for
+retry or cancellation. Cancellation leaves completed work intact. If assembly is interrupted,
+cancel incomplete work before re-previewing. Per-machine job results remain in Agent versions.
 
 The compatible recommendation can be older than the newest channel release. Review its server
 and protocol blockers. A cached older file is inventory only. Machine rollback requires a

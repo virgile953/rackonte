@@ -186,6 +186,7 @@ services.latency.start()
 services.speedtests.startWorker()
 services.backups.start()
 services.notifications.recoverInterrupted()
+services.rollouts.reconcileTerminal()
 void services.alerts.evaluate()
 
 // Provisioning jobs execute in another process, so their progress is mirrored
@@ -202,6 +203,7 @@ const provisioningPoll = setInterval(() => {
       .limit(50)
       .all()
     for (const row of rows) services.bus.emit('provisioning.changed', { jobId: row.id })
+    services.rollouts.reconcileTerminal()
   } catch (error) {
     logger.warn('provisioning.poll_failed', { error: String(error) })
   }

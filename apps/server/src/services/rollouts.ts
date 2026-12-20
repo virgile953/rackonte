@@ -11,6 +11,7 @@ import type { AuditService } from './audit.ts'
 import { assertExternalExecutionAllowed } from './execution.ts'
 import type { ProvisioningService } from './provisioning.ts'
 import type { AgentReleaseService } from './releases.ts'
+import { finalizeTerminalRollout } from './rollout-lifecycle.ts'
 
 export class RolloutError extends Error {
   constructor(
@@ -210,6 +211,20 @@ export class RolloutService {
       .map((row) => this.dto(row))
   }
 
+  /** Repairs terminal rollout rows left behind before automatic finalization existed. */
+  reconcileTerminal(): number {
+    const rows = this.db
+      .select({ id: rollouts.id })
+      .from(rollouts)
+      .where(inArray(rollouts.status, ['running', 'paused']))
+      .all()
+    let reconciled = 0
+    for (const row of rows) {
+      if (finalizeTerminalRollout(this.db, row.id)) reconciled += 1
+    }
+    return reconciled
+  }
+
   get(id: string): RolloutDTO {
     const row = this.db.select().from(rollouts).where(eq(rollouts.id, id)).get()
     if (!row) throw new RolloutError('rollout_not_found', 'Rollout not found', 404)
@@ -313,17 +328,17 @@ export class RolloutService {
         .run()
     }
     if (failed.length) {
-      if (this.require(id).options.grouped)
-        this.db
-          .update(provisioningJobs)
-          .set({ status: 'queued' })
+      const now = Date.now()
+      this.db.transaction((tx) => {
+        tx.update(provisioningJobs)
+          .set({ status: 'queued', updatedAt: now })
           .where(and(eq(provisioningJobs.rolloutId, id), eq(provisioningJobs.status, 'paused')))
           .run()
-      this.db
-        .update(rollouts)
-        .set({ status: 'running', finishedAt: null, updatedAt: Date.now() })
-        .where(eq(rollouts.id, id))
-        .run()
+        tx.update(rollouts)
+          .set({ status: 'running', finishedAt: null, updatedAt: now })
+          .where(eq(rollouts.id, id))
+          .run()
+      })
       this.audit.log({ type: 'user', id: actor }, 'rollout.retry_failed', { type: 'rollout', id })
     }
     return this.get(id)
@@ -359,6 +374,12 @@ export class RolloutService {
   }
 
   private dto(row: typeof rollouts.$inferSelect): RolloutDTO {
+    const finalized = finalizeTerminalRollout(this.db, row.id)
+    if (finalized) {
+      row.status = finalized.status
+      row.finishedAt = finalized.finishedAt
+      row.updatedAt = finalized.updatedAt
+    }
     const release = row.releaseId
       ? this.db.select().from(agentReleases).where(eq(agentReleases.id, row.releaseId)).get()
       : null
@@ -381,20 +402,6 @@ export class RolloutService {
       if (job.status === 'queued' && job.deferredUntil && job.deferredUntil > Date.now()) {
         job.status = 'deferred'
       }
-    }
-    const terminal = jobs.every((job) => ['completed', 'failed', 'cancelled'].includes(job.status))
-    if (terminal && jobs.length && row.status === 'running') {
-      const failed = jobs.some((job) => job.status === 'failed')
-      this.db
-        .update(rollouts)
-        .set({
-          status: failed ? 'paused' : 'completed',
-          finishedAt: failed ? null : Date.now(),
-          updatedAt: Date.now(),
-        })
-        .where(eq(rollouts.id, row.id))
-        .run()
-      row.status = failed ? 'paused' : 'completed'
     }
     const artifacts = (row.options.artifacts ?? []) as Array<{ id: string; architecture: string }>
     return {

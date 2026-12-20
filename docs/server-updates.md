@@ -93,7 +93,8 @@ handling in staging. Supported installations use Linux AMD64 or ARM64, Bun 1.3 o
 diff, systemd, one application process, one SQLite database, identical migrations, protocol 1 and
 stable forward releases with no manual actions. An optional `rackonte-provisioner.service` may run
 for SSH provisioning; the coordinator stops it before the application, restarts it only after the
-new version passes readiness, and rejects active provisioning jobs/rollouts during preflight. Use
+new version passes readiness, and rejects unfinished provisioning jobs or rollout work during
+preflight. Use
 `workers: true` in approval metadata when the worker is enabled. Treat every migration, credential
 transition and uncertain downgrade path as manual. Unattended automatic installation is not supported; automatic checks remain separate from administrator-approved installation.
 

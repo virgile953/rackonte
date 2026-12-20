@@ -221,7 +221,18 @@ function inspectCurrentState(source: string, current: string, actor?: string) {
       'Active provisioning jobs block update',
     )
     check(
-      !db.query("select 1 from rollouts where status in ('running','paused') limit 1").get(),
+      !db
+        .query(
+          `select 1 from rollouts r
+           where r.status in ('running','paused')
+             and exists (
+               select 1 from provisioning_jobs j
+               where j.rollout_id=r.id
+                 and j.status in ('queued','running','retrying','paused')
+             )
+           limit 1`,
+        )
+        .get(),
       'Active rollouts block update',
     )
     const migrations = db.query('select created_at from __drizzle_migrations order by id').all()

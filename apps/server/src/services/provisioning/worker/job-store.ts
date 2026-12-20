@@ -9,6 +9,7 @@ import { ProvisionError } from '../../../modules/provisioning/errors.ts'
 import type { Step } from '../../../modules/provisioning/lifecycle.ts'
 import { redact } from '../../../modules/provisioning/ssh.ts'
 import { AuditService } from '../../audit.ts'
+import { finalizeTerminalRollout } from '../../rollout-lifecycle.ts'
 
 export type ProvisioningJobRow = typeof provisioningJobs.$inferSelect
 
@@ -150,23 +151,34 @@ export class ProvisioningJobStore {
   }
 
   succeed(jobId: string, steps: Step[]): void {
-    const updated = this.db
-      .update(provisioningJobs)
-      .set({
-        status: 'completed',
-        steps,
-        leaseUntil: null,
-        finishedAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-      .where(
-        and(
-          eq(provisioningJobs.id, jobId),
-          inArray(provisioningJobs.status, ['queued', 'running', 'retrying']),
-        ),
-      )
-      .run()
-    if (changesOf(updated) === 0) return
+    const now = Date.now()
+    const changed = this.db.transaction((tx) => {
+      const updated = tx
+        .update(provisioningJobs)
+        .set({
+          status: 'completed',
+          steps,
+          leaseUntil: null,
+          finishedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(provisioningJobs.id, jobId),
+            inArray(provisioningJobs.status, ['queued', 'running', 'retrying']),
+          ),
+        )
+        .run()
+      if (changesOf(updated) === 0) return false
+      const job = tx
+        .select({ rolloutId: provisioningJobs.rolloutId })
+        .from(provisioningJobs)
+        .where(eq(provisioningJobs.id, jobId))
+        .get()
+      if (job?.rolloutId) finalizeTerminalRollout(tx, job.rolloutId, now)
+      return true
+    })
+    if (!changed) return
     this.releaseSuppression(jobId)
     this.audit.log({ type: 'provisioner' }, 'provisioning.job.completed', {
       type: 'provisioning_job',
@@ -186,24 +198,52 @@ export class ProvisioningJobStore {
       }
     }
     const cancelled = message.toLowerCase().includes('cancelled')
-    const updated = this.db
-      .update(provisioningJobs)
-      .set({
-        status: cancelled ? 'cancelled' : 'failed',
-        ...(steps ? { steps } : {}),
-        error: redact(message).slice(0, 1000),
-        leaseUntil: null,
-        finishedAt: Date.now(),
-        updatedAt: Date.now(),
-      })
-      .where(
-        and(
-          eq(provisioningJobs.id, jobId),
-          inArray(provisioningJobs.status, ['queued', 'running', 'retrying']),
-        ),
-      )
-      .run()
-    if (changesOf(updated) === 0) return
+    const now = Date.now()
+    const changed = this.db.transaction((tx) => {
+      const updated = tx
+        .update(provisioningJobs)
+        .set({
+          status: cancelled ? 'cancelled' : 'failed',
+          ...(steps ? { steps } : {}),
+          error: redact(message).slice(0, 1000),
+          leaseUntil: null,
+          finishedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(provisioningJobs.id, jobId),
+            inArray(provisioningJobs.status, ['queued', 'running', 'retrying']),
+          ),
+        )
+        .run()
+      if (changesOf(updated) === 0) return false
+      const job = tx
+        .select({ rolloutId: provisioningJobs.rolloutId })
+        .from(provisioningJobs)
+        .where(eq(provisioningJobs.id, jobId))
+        .get()
+      if (!job?.rolloutId) return true
+      const rollout = tx.select().from(rollouts).where(eq(rollouts.id, job.rolloutId)).get()
+      if (rollout?.status !== 'running') return true
+      const options = (rollout.options ?? {}) as { stopOnFailure?: boolean }
+      if (options.stopOnFailure !== false) {
+        tx.update(rollouts)
+          .set({ status: 'paused', updatedAt: now })
+          .where(eq(rollouts.id, rollout.id))
+          .run()
+        tx.update(provisioningJobs)
+          .set({ status: 'paused', updatedAt: now })
+          .where(
+            and(eq(provisioningJobs.rolloutId, rollout.id), eq(provisioningJobs.status, 'queued')),
+          )
+          .run()
+      } else {
+        finalizeTerminalRollout(tx, rollout.id, now)
+      }
+      return true
+    })
+    if (!changed) return
     this.releaseSuppression(jobId)
     this.audit.log(
       { type: 'provisioner' },
@@ -211,28 +251,6 @@ export class ProvisioningJobStore {
       { type: 'provisioning_job', id: jobId },
       { cancelled, error: redact(message).slice(0, 500) },
     )
-    const failed = this.get(jobId)
-    if (failed?.rolloutId) {
-      const rollout = this.db.select().from(rollouts).where(eq(rollouts.id, failed.rolloutId)).get()
-      const options = (rollout?.options ?? {}) as { stopOnFailure?: boolean }
-      if (rollout && options.stopOnFailure !== false) {
-        this.db.transaction((tx) => {
-          tx.update(rollouts)
-            .set({ status: 'paused', updatedAt: Date.now() })
-            .where(eq(rollouts.id, rollout.id))
-            .run()
-          tx.update(provisioningJobs)
-            .set({ status: 'paused', updatedAt: Date.now() })
-            .where(
-              and(
-                eq(provisioningJobs.rolloutId, rollout.id),
-                eq(provisioningJobs.status, 'queued'),
-              ),
-            )
-            .run()
-        })
-      }
-    }
     this.bus.emit('provisioning.changed', { jobId })
     this.logger.warn('provisioning.job.failed', { jobId, error: redact(message) })
   }

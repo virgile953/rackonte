@@ -28,6 +28,11 @@ native installation. Both are read-only and never print private key or secret va
   public key file. Errors are returned with specific causes (catalog/signature/architecture/
   migration/storage/active jobs). Migration-changing upgrades intentionally require manual
   handling while unchanged-schema automatic activation is supported.
+- Coordinator preflight blocks only while provisioning jobs or rollout work is unfinished. Workers
+  record terminal rollout state when the final job succeeds or fails, and a stale completed rollout
+  no longer blocks server updates. If a paused or failed rollout with unfinished jobs blocks
+  staging, open **Agent versions → Rollouts** and retry or cancel it; opening that list also
+  reconciles stale completed rollouts on older servers.
 - Expired/stale plans require preparing and reviewing again. Only one update may run; duplicate
   ids are idempotent. A missed scheduled window fails closed. If health verification fails, one
   compatible rollback is attempted and reported as `recovered`, not success; failures of recovery

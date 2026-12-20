@@ -208,11 +208,17 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
   const db = new Database(databasePath)
   db.exec(`
     CREATE TABLE user (id TEXT PRIMARY KEY, role TEXT, banned INTEGER DEFAULT 0);
-    CREATE TABLE provisioning_jobs (status TEXT);
-    CREATE TABLE rollouts (status TEXT);
+    CREATE TABLE provisioning_jobs (id TEXT, status TEXT, rollout_id TEXT);
+    CREATE TABLE rollouts (id TEXT, status TEXT);
     CREATE TABLE __drizzle_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, hash TEXT, created_at INTEGER);
   `)
   db.query('INSERT INTO user (id, role) VALUES (?, ?)').run('admin', 'admin')
+  db.query('INSERT INTO rollouts (id, status) VALUES (?, ?)').run('stale-rollout', 'running')
+  db.query('INSERT INTO provisioning_jobs (id, status, rollout_id) VALUES (?, ?, ?)').run(
+    'stale-job',
+    'paused',
+    'stale-rollout',
+  )
   for (const entry of journal.entries) {
     db.query('INSERT INTO __drizzle_migrations (hash, created_at) VALUES (?, ?)').run(
       'h',
@@ -321,19 +327,26 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     }),
   )
   expect(loadCoordinatorPolicy(inbox)?.mode).toBe('dashboard-approved')
+  const request = {
+    operation: 'prepare' as const,
+    releaseId: entry.releaseId,
+    version: '0.2.1',
+    digest: checksum,
+    architecture: arch,
+    actor: 'admin',
+  }
+  await expect(
+    prepareCoordinatorRelease({ root, state, source: databasePath, inbox, request }),
+  ).rejects.toThrow(/Active rollouts block update/)
+  const staleDb = new Database(databasePath)
+  staleDb.query("UPDATE provisioning_jobs SET status='completed' WHERE id='stale-job'").run()
+  staleDb.close()
   const plan = await prepareCoordinatorRelease({
     root,
     state,
     source: databasePath,
     inbox,
-    request: {
-      operation: 'prepare',
-      releaseId: entry.releaseId,
-      version: '0.2.1',
-      digest: checksum,
-      architecture: arch,
-      actor: 'admin',
-    },
+    request,
   })
   expect(plan.from).toBe('0.2.0')
   expect(plan.target).toBe('0.2.1')

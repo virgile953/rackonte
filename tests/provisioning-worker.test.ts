@@ -6,7 +6,7 @@ import type { ProvisioningWorkerContext } from '../apps/server/src/services/prov
 import { runInstall } from '../apps/server/src/services/provisioning/worker/install.ts'
 import { ProvisioningJobStore } from '../apps/server/src/services/provisioning/worker/job-store.ts'
 import { runOperation } from '../apps/server/src/services/provisioning/worker/operation.ts'
-import { machines, provisioningJobs } from '../packages/database/src/index.ts'
+import { machines, provisioningJobs, rollouts } from '../packages/database/src/index.ts'
 import { createTestContext, enrollMachine, type TestContext } from './helpers.ts'
 
 const steps = (): Step[] => [
@@ -173,6 +173,151 @@ describe('provisioning job store', () => {
       store.fail(id, list, 'late failure')
       expect(jobRow(context, id).status).toBe('completed')
       expect(jobRow(context, id).error).toBeNull()
+    } finally {
+      context.close()
+    }
+  })
+
+  test('finalizes a rollout when its last job succeeds', () => {
+    const context = createTestContext({ operatingMode: 'provisioning' })
+    try {
+      const rolloutId = randomUUID()
+      const now = Date.now()
+      context.services.db
+        .insert(rollouts)
+        .values({
+          id: rolloutId,
+          name: 'completion test',
+          status: 'running',
+          options: { stopOnFailure: false },
+          createdAt: now,
+          startedAt: now,
+          updatedAt: now,
+        })
+        .run()
+      const first = addJob(context, { rolloutId })
+      const second = addJob(context, { rolloutId })
+      const store = new ProvisioningJobStore(
+        context.services.db,
+        context.services.bus,
+        context.services.logger,
+      )
+      const claimed = [store.claim(now)!, store.claim(now)!]
+      expect(new Set(claimed.map((job) => job.id))).toEqual(new Set([first, second]))
+      const rolloutRow = () =>
+        context.services.db.select().from(rollouts).where(eq(rollouts.id, rolloutId)).get()
+
+      store.succeed(claimed[0]!.id, steps())
+      expect(rolloutRow()).toMatchObject({ status: 'running', finishedAt: null })
+      store.succeed(claimed[1]!.id, steps())
+      expect(rolloutRow()).toMatchObject({ status: 'completed' })
+      expect(rolloutRow()?.finishedAt).toEqual(expect.any(Number))
+    } finally {
+      context.close()
+    }
+  })
+
+  test('keeps a rollout paused when its last job fails without stop-on-failure', () => {
+    const context = createTestContext({ operatingMode: 'provisioning' })
+    try {
+      const rolloutId = randomUUID()
+      const now = Date.now()
+      context.services.db
+        .insert(rollouts)
+        .values({
+          id: rolloutId,
+          name: 'failure test',
+          status: 'running',
+          options: { stopOnFailure: false },
+          createdAt: now,
+          startedAt: now,
+          updatedAt: now,
+        })
+        .run()
+      const id = addJob(context, { rolloutId, status: 'running' })
+      const store = new ProvisioningJobStore(
+        context.services.db,
+        context.services.bus,
+        context.services.logger,
+      )
+      store.fail(id, null, 'simulated failure')
+      expect(
+        context.services.db.select().from(rollouts).where(eq(rollouts.id, rolloutId)).get(),
+      ).toMatchObject({ status: 'paused', finishedAt: null })
+    } finally {
+      context.close()
+    }
+  })
+
+  test('reconciles stale terminal rollouts without touching active work', () => {
+    const context = createTestContext({ operatingMode: 'provisioning' })
+    try {
+      const now = Date.now()
+      const staleId = randomUUID()
+      const activeId = randomUUID()
+      context.services.db
+        .insert(rollouts)
+        .values([
+          {
+            id: staleId,
+            name: 'stale rollout',
+            status: 'running',
+            options: {},
+            createdAt: now,
+            startedAt: now,
+            updatedAt: now,
+          },
+          {
+            id: activeId,
+            name: 'active rollout',
+            status: 'running',
+            options: {},
+            createdAt: now,
+            startedAt: now,
+            updatedAt: now,
+          },
+        ])
+        .run()
+      addJob(context, { rolloutId: staleId, status: 'completed' })
+      addJob(context, { rolloutId: activeId, status: 'queued' })
+      expect(context.services.rollouts.reconcileTerminal()).toBe(1)
+      const rows = context.services.db.select().from(rollouts).all()
+      expect(rows.find((row) => row.id === staleId)).toMatchObject({
+        status: 'completed',
+      })
+      expect(rows.find((row) => row.id === staleId)?.finishedAt).toEqual(expect.any(Number))
+      expect(rows.find((row) => row.id === activeId)).toMatchObject({
+        status: 'running',
+        finishedAt: null,
+      })
+    } finally {
+      context.close()
+    }
+  })
+
+  test('requeues paused continuation jobs when retrying a failed rollout', () => {
+    const context = createTestContext({ operatingMode: 'provisioning' })
+    try {
+      const now = Date.now()
+      const rolloutId = randomUUID()
+      context.services.db
+        .insert(rollouts)
+        .values({
+          id: rolloutId,
+          name: 'retry rollout',
+          status: 'paused',
+          options: {},
+          createdAt: now,
+          startedAt: now,
+          updatedAt: now,
+        })
+        .run()
+      const failed = addJob(context, { rolloutId, status: 'failed' })
+      const paused = addJob(context, { rolloutId, status: 'paused' })
+      const retried = context.services.rollouts.retryFailed(rolloutId, 'admin')
+      expect(retried.status).toBe('running')
+      expect(jobRow(context, failed).status).toBe('retrying')
+      expect(jobRow(context, paused).status).toBe('queued')
     } finally {
       context.close()
     }
