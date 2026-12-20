@@ -16,6 +16,7 @@ export class ProvisioningHostKeys {
     private readonly config: AppConfig,
     private readonly bus: EventBus,
     private readonly logger: Logger,
+    private readonly discoveredHost?: (host: string) => boolean,
   ) {}
 
   async scanHost(
@@ -24,7 +25,7 @@ export class ProvisioningHostKeys {
   ): Promise<Array<{ keyType: string; fingerprint: string; publicKey: string }>> {
     assertProvisioningEnabled(this.config)
     if (!isValidHost(host)) throw new ProvisioningError('invalid_host', 'Invalid SSH host')
-    if (!isAllowedHost(this.config, host)) {
+    if (!isAllowedHost(this.config, host, this.discoveredHost)) {
       throw new ProvisioningError(
         'host_not_allowed',
         'SSH host is not in PROVISIONING_ALLOWED_HOSTS',

@@ -134,6 +134,87 @@ test('generates and uploads provisioning SSH keys through the dashboard', async 
   expect(state.uploadRequests).toEqual([{ name: 'deploy-uploaded', privateKey }])
 })
 
+test('refreshes and lists Tailscale-discovered hosts in the SSH provisioning form', async ({
+  page,
+}) => {
+  let refreshRequests = 0
+  let discovered = false
+  const options = (): ProvisioningOptionsDTO => ({
+    enabled: true,
+    keyManagementEnabled: true,
+    hosts: [
+      {
+        value: 'static.example.com',
+        label: 'static.example.com',
+        kind: 'hostname',
+        source: 'allowlist',
+      },
+      ...(discovered
+        ? [
+            {
+              value: 'omarchy.tail5fdf84.ts.net',
+              label: 'omarchy — omarchy.tail5fdf84.ts.net',
+              kind: 'tailscale' as const,
+              source: 'tailscale' as const,
+              online: true,
+            },
+          ]
+        : []),
+    ],
+    wildcards: [],
+    credentials: [],
+    keys: [],
+    tailscale: {
+      enabled: true,
+      available: true,
+      refreshedAt: discovered ? Date.now() : null,
+      error: null,
+      stale: false,
+      hostCount: discovered ? 1 : 0,
+    },
+  })
+  await page.route(
+    /\/api\/v1\/provisioning\/(?:options|jobs|host-keys)(?:\?.*)?$/,
+    async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/options')) {
+        if (url.searchParams.get('refresh') === '1') {
+          refreshRequests += 1
+          discovered = true
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(options()),
+        })
+        return
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([]),
+      })
+    },
+  )
+  await openKeysPanel(page)
+  const form = page
+    .locator('[data-slot="card"]')
+    .filter({ hasText: 'Provision a machine over SSH' })
+  await expect(form.getByText('Tailscale discovery active · 0 peers')).toBeVisible()
+  await form.getByRole('button', { name: 'Refresh hosts' }).click()
+  await expect(form.getByText('Tailscale discovery active · 1 peer')).toBeVisible()
+  expect(refreshRequests).toBe(1)
+  await form.getByRole('combobox').first().click()
+  await expect(
+    page.getByRole('option', { name: 'omarchy — omarchy.tail5fdf84.ts.net' }),
+  ).toBeVisible()
+  await page.getByRole('option', { name: 'Other hostname or IP…' }).click()
+  await expect(form.getByLabel('Custom SSH host')).toHaveAttribute(
+    'placeholder',
+    'host.example.com',
+  )
+})
+
 test('disables key creation outside managed or provisioning mode', async ({ page }) => {
   const state = initialState(false)
   state.options.keys = [

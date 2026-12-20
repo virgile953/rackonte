@@ -44,6 +44,8 @@ export interface AppConfig {
   /** Derived compatibility flag: true only when the SSH provisioning worker is enabled. */
   provisioningEnabled: boolean
   provisioningAllowedHosts: string[]
+  provisioningTailscaleDiscovery: boolean
+  provisioningTailscaleBin: string
   provisioningKeyDir: string
   provisioningKeyInboxDir: string
   provisioningArtifactsDir: string
@@ -314,6 +316,8 @@ export function createConfig(
     managementEnabled: operatingMode !== 'monitoring',
     provisioningEnabled: operatingMode === 'provisioning',
     provisioningAllowedHosts: parseCommaList(optionalEnv('PROVISIONING_ALLOWED_HOSTS')),
+    provisioningTailscaleDiscovery: envBool('PROVISIONING_TAILSCALE_DISCOVERY', false),
+    provisioningTailscaleBin: optionalEnv('PROVISIONING_TAILSCALE_BIN')?.trim() || 'tailscale',
     provisioningKeyDir: path.resolve(
       optionalEnv('PROVISIONING_KEY_DIR') ?? '/etc/monitoring/ssh-keys',
     ),

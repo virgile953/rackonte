@@ -1,4 +1,4 @@
-import type { ProvisioningJobDTO, ProvisioningOptionsDTO } from '@monitoring/protocol'
+import type { ProvisioningJobDTO } from '@monitoring/protocol'
 import { AVAILABILITY_POLICIES, CATEGORY_LABELS, MACHINE_CATEGORIES } from '@monitoring/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2Icon, ScanLineIcon, ServerIcon, TerminalIcon } from 'lucide-react'
@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { api, type HostKey, queryKeys, type ScannedHostKey } from '@/lib/api'
+import { HostDiscoveryStatus, useProvisioningOptions } from './host-discovery'
 import { JobDetail } from './jobs-panel'
 import { ProvisioningKeysPanel } from './keys-panel'
 
@@ -52,10 +53,7 @@ export function SshProvisioning() {
   const [selected, setSelected] = useState<HostKey | null>(null)
   const [dialog, setDialog] = useState(false)
   const [jobId, setJobId] = useState<string | null>(null)
-  const options = useQuery({
-    queryKey: queryKeys.provisioningOptions,
-    queryFn: () => api.get<ProvisioningOptionsDTO>('/provisioning/options'),
-  })
+  const { options, refresh: refreshHosts } = useProvisioningOptions()
   const configuredHosts = options.data?.hosts ?? []
   const hostOptions =
     form.host && !configuredHosts.some((item) => item.value === form.host)
@@ -227,7 +225,7 @@ export function SshProvisioning() {
                         setHostKeys([])
                         setSelected(null)
                       }}
-                      placeholder="new-machine.tail5fdf84.ts.net"
+                      placeholder="host.example.com"
                       aria-label="Custom SSH host"
                     />
                   ) : null}
@@ -239,9 +237,10 @@ export function SshProvisioning() {
                   ) : null}
                   {options.data && !hostOptions.length ? (
                     <p className="text-[10px] text-destructive">
-                      No SSH targets are allowlisted on the server.
+                      No SSH targets are available on the server.
                     </p>
                   ) : null}
+                  <HostDiscoveryStatus options={options} refresh={refreshHosts} />
                 </div>
                 <div className="grid gap-1">
                   <Label>Port</Label>

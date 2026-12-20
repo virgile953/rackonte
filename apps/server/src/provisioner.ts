@@ -55,6 +55,7 @@ worker.start()
 logger.info('provisioner.started', {
   operatingMode: config.operatingMode,
   allowedHosts: config.provisioningAllowedHosts.length,
+  tailscaleDiscovery: config.provisioningTailscaleDiscovery,
   keyDir: config.provisioningKeyDir,
 })
 

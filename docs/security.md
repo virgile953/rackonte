@@ -82,7 +82,10 @@ capabilities to the agent.
 ## SSH provisioning
 
 - A separate process and Unix service account, no inbound listener.
-- Explicit `PROVISIONING_ALLOWED_HOSTS` allowlist (exact names or `*.suffix`).
+- Explicit `PROVISIONING_ALLOWED_HOSTS` allowlist (exact names or `*.suffix`), optionally extended
+  by opt-in `PROVISIONING_TAILSCALE_DISCOVERY` peers from a fresh read-only `tailscale status --json`
+  snapshot; discovery fails closed when the command fails, the backend stops, or the cache is stale.
+  Host-key fingerprint approval remains mandatory.
 - Dedicated credential references resolve only to files below `PROVISIONING_KEY_DIR`; path traversal
   is rejected. Generated and uploaded keys are validated and materialized there only by the
   provisioning worker.
@@ -149,8 +152,9 @@ public internet; bind them to loopback and let Caddy/Traefik terminate TLS.
 - The dashboard process has no SSH client path and receives no private keys. Only the isolated
   provisioning worker opens SSH connections, using a dedicated credential directory and strict host
   key checking with an ephemeral known-hosts file pinned to the approved fingerprint.
-- Every target must be in `PROVISIONING_ALLOWED_HOSTS`; every operation must exist in the typed
-  action registry; service/container/backup targets require a second exact authorization record.
+- Every target must be in `PROVISIONING_ALLOWED_HOSTS` or a fresh opt-in Tailscale discovery peer;
+  every operation must exist in the typed action registry; service/container/backup targets require
+  a second exact authorization record.
 - Commands are fixed templates with validated arguments (unit names, immutable container ids,
   UUIDs). There is no arbitrary command, shell, SCP path or interactive terminal endpoint.
 - Reboot/shutdown/stop actions require typed confirmation and create maintenance suppression.

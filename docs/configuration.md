@@ -195,17 +195,24 @@ SSH provisioning runs in a separate worker with no HTTP listener; the dashboard 
 SSH connections, reads the final key directory, or persists private keys. It only writes transient
 browser upload handoff files to the shared key inbox.
 
-| Variable                       | Type | Default                    | Notes                                                                                                                                 |
-| ------------------------------ | ---- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `PROVISIONING_ALLOWED_HOSTS`   | list | empty (deny all)           | Exact hosts or `*.suffix` wildcards.                                                                                                  |
-| `PROVISIONING_KEY_DIR`         | path | `/etc/monitoring/ssh-keys` | Worker-owned writable SSH key directory (generated, uploaded and operator drop-in keys).                                              |
-| `PROVISIONING_KEY_INBOX_DIR`   | path | `<data>/key-inbox`         | One-way handoff for browser-uploaded keys; `0640` files in a `0770` directory consumed/deleted by the worker, never stored in SQLite. |
-| `PROVISIONING_KNOWN_HOSTS_DIR` | path | `<data>/known-hosts`       | Approved host keys.                                                                                                                   |
-| `PROVISIONING_ARTIFACTS_DIR`   | path | `<repo>/artifacts/agent`   | Agent artifacts to install.                                                                                                           |
+| Variable                           | Type | Default                    | Notes                                                                                                                                 |
+| ---------------------------------- | ---- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `PROVISIONING_ALLOWED_HOSTS`       | list | empty (deny all)           | Static exact hosts or `*.suffix` wildcards. Kept separate from discovered hosts.                                                      |
+| `PROVISIONING_TAILSCALE_DISCOVERY` | bool | false                      | Opt-in automatic discovery from fixed `tailscale status --json`; discovered peers are accepted only while the snapshot is fresh.      |
+| `PROVISIONING_TAILSCALE_BIN`       | path | `tailscale`                | Tailscale CLI binary used for read-only discovery. Set an absolute path when the service `PATH` is minimal.                           |
+| `PROVISIONING_KEY_DIR`             | path | `/etc/monitoring/ssh-keys` | Worker-owned writable SSH key directory (generated, uploaded and operator drop-in keys).                                              |
+| `PROVISIONING_KEY_INBOX_DIR`       | path | `<data>/key-inbox`         | One-way handoff for browser-uploaded keys; `0640` files in a `0770` directory consumed/deleted by the worker, never stored in SQLite. |
+| `PROVISIONING_KNOWN_HOSTS_DIR`     | path | `<data>/known-hosts`       | Approved host keys.                                                                                                                   |
+| `PROVISIONING_ARTIFACTS_DIR`       | path | `<repo>/artifacts/agent`   | Agent artifacts to install.                                                                                                           |
 
 Host keys must be approved explicitly before a job can run. Keep the key directory readable only by
-the worker account. `managed` mode enables SSH machine operations and Wake-on-LAN but not installing
-or updating agents; `provisioning` mode additionally enables agent install/update/rollback jobs.
+the worker account. When `PROVISIONING_TAILSCALE_DISCOVERY=true`, both server and provisioner refresh
+`tailscale status --json` in the background (the worker also refreshes before each job), list peers
+in the SSH host selector, and accept peer DNS names, hostnames and IPv4 addresses while the cached
+snapshot is fresh (10 s refresh interval, 2 min fail-closed stale limit). Failed or stopped Tailscale
+status falls back to `PROVISIONING_ALLOWED_HOSTS` only; host-key fingerprint approval is still
+required. `managed` mode enables SSH machine operations and Wake-on-LAN but not installing or
+updating agents; `provisioning` mode additionally enables agent install/update/rollback jobs.
 
 ## Agent release signing
 

@@ -161,8 +161,10 @@ Wake-on-LAN and agent commands).
    OpenSSH private key, or place a dedicated drop-in key in `PROVISIONING_KEY_DIR`. Authorize its
    public key on target machines for an account with only the sudo rights required by the enabled
    actions.
-4. Add target hostnames to `PROVISIONING_ALLOWED_HOSTS` (exact names or `*.suffix`) and approve each
-   observed SSH host key fingerprint in the UI after comparing it with an independent source.
+4. Add target hostnames to `PROVISIONING_ALLOWED_HOSTS` (exact names or `*.suffix`), or set
+   `PROVISIONING_TAILSCALE_DISCOVERY=true` to discover peers from `tailscale status --json`, and
+   approve each observed SSH host key fingerprint in the UI after comparing it with an independent
+   source.
 5. On each machine, explicitly enable remote management with host, port, username and credential
    reference. Enabling management does not grant actions by itself: service, container and backup
    targets must be explicitly authorized per machine. Container actions use immutable container ids,
@@ -197,8 +199,9 @@ updates and rollbacks remain disabled until `OPERATING_MODE=provisioning`.
   job history. Pending jobs fail closed with `management_disabled` or `provisioning_disabled` when
   the worker next evaluates them.
 - **Revoke a target:** remove the machine's service/container/backup authorization, disable remote
-  management for the machine, or remove its host from `PROVISIONING_ALLOWED_HOSTS`. Pending jobs
-  fail closed with `target_revoked`, `management_disabled` or `host_not_allowed`.
+  management for the machine, or remove its host from `PROVISIONING_ALLOWED_HOSTS` (or remove the
+  peer from the tailnet when using Tailscale discovery). Pending jobs fail closed with
+  `target_revoked`, `management_disabled` or `host_not_allowed`.
 - **Revoke a host key:** remove the fingerprint approval; pending jobs fail with
   `host_key_not_approved` and the host must be rescanned and approved.
 - **Revoke SSH credentials:** remove the key file from `PROVISIONING_KEY_DIR` (the worker removes
@@ -220,8 +223,8 @@ of the following are true:
 3. A generated, uploaded or drop-in deployment SSH private key exists under `PROVISIONING_KEY_DIR`
    and its public key is authorized on the target for a deployment account with narrowly scoped sudo
    rights.
-4. The target hostname is present in `PROVISIONING_ALLOWED_HOSTS`, and its observed host key has been
-   explicitly approved in the UI.
+4. The target hostname is present in `PROVISIONING_ALLOWED_HOSTS` or discovered from a fresh
+   Tailscale status snapshot, and its observed host key has been explicitly approved in the UI.
 
 Do not enable provisioning by copying a personal SSH key or by using a password login. Generate a
 deployment-only key, authorize it on the target, then enable the worker. Enable it only on hosts that
@@ -233,7 +236,9 @@ worker:
 
 ```dotenv
 OPERATING_MODE=provisioning
-PROVISIONING_ALLOWED_HOSTS=server1.example.com,*.internal.example.com
+PROVISIONING_ALLOWED_HOSTS=server1.example.com
+PROVISIONING_TAILSCALE_DISCOVERY=false
+# PROVISIONING_TAILSCALE_BIN=/usr/bin/tailscale
 PROVISIONING_KEY_DIR=/etc/monitoring/ssh-keys
 PROVISIONING_KEY_INBOX_DIR=/var/lib/monitoring/key-inbox
 PROVISIONING_ARTIFACTS_DIR=/opt/monitoring/artifacts/agent

@@ -540,7 +540,9 @@ export class OperationsService {
     return {
       managementEnabled: this.config.managementEnabled,
       provisioningEnabled: this.config.provisioningEnabled,
-      provisioningHostsAllowed: this.config.provisioningAllowedHosts.length > 0,
+      provisioningHostsAllowed:
+        this.config.provisioningAllowedHosts.length > 0 ||
+        this.config.provisioningTailscaleDiscovery,
       hostKeyApproved: this.isHostKeyApproved(machine),
       authorized: (kind) => this.isAuthorized(machine.id, kind),
     }

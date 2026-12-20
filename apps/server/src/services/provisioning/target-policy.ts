@@ -38,10 +38,16 @@ export function assertManagementEnabled(config: AppConfig): void {
   assertExternalExecutionAllowed(config, 'provisioning')
 }
 
-export function isAllowedHost(config: AppConfig, host: string): boolean {
+export function isAllowedHost(
+  config: AppConfig,
+  host: string,
+  discoveredHost?: (host: string) => boolean,
+): boolean {
+  const normalized = host.trim().toLowerCase()
+  if (!normalized) return false
+  if (discoveredHost?.(normalized)) return true
   const allowed = config.provisioningAllowedHosts
   if (allowed.length === 0) return false
-  const normalized = host.toLowerCase()
   return allowed.some((entry) => {
     const candidate = entry.trim().toLowerCase()
     if (!candidate) return false
@@ -54,10 +60,11 @@ export function validateProvisioningTarget(
   config: AppConfig,
   target: ProvisioningTarget,
   keyAvailable?: (name: string) => boolean,
+  discoveredHost?: (host: string) => boolean,
 ): void {
   assertProvisioningEnabled(config)
   if (!isValidHost(target.host)) throw new ProvisioningError('invalid_host', 'Invalid SSH host')
-  if (!isAllowedHost(config, target.host)) {
+  if (!isAllowedHost(config, target.host, discoveredHost)) {
     throw new ProvisioningError(
       'host_not_allowed',
       'SSH host is not in PROVISIONING_ALLOWED_HOSTS',

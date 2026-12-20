@@ -1,4 +1,4 @@
-import type { MachineDetail, MachineSummary, ProvisioningOptionsDTO } from '@monitoring/protocol'
+import type { MachineDetail, MachineSummary } from '@monitoring/protocol'
 import { formatRelativeTime } from '@monitoring/shared'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import {
@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { HostDiscoveryStatus, useProvisioningOptions } from '@/features/provisioning/host-discovery'
 import { api, type MachineListResponse, queryKeys, type ScannedHostKey } from '@/lib/api'
 
 const CUSTOM_HOST = '__custom_host__'
@@ -175,10 +176,7 @@ function ManagementForm({
   const [credentialRef, setCredentialRef] = useState(machine.management.credentialRef ?? '')
   const [network, setNetwork] = useState(machine.management.network ?? 'tailscale')
   const [hostKeys, setHostKeys] = useState<ScannedHostKey[]>([])
-  const options = useQuery({
-    queryKey: queryKeys.provisioningOptions,
-    queryFn: () => api.get<ProvisioningOptionsDTO>('/provisioning/options'),
-  })
+  const { options, refresh: refreshHosts } = useProvisioningOptions()
   const configuredHosts = options.data?.hosts ?? []
   const hostOptions =
     host && !configuredHosts.some((item) => item.value === host)
@@ -298,7 +296,7 @@ function ManagementForm({
                 setHost(event.target.value)
                 setHostKeys([])
               }}
-              placeholder="new-machine.tail5fdf84.ts.net"
+              placeholder="host.example.com"
               aria-label="Custom SSH host"
               disabled={!isAdmin}
             />
@@ -311,9 +309,11 @@ function ManagementForm({
           ) : null}
           {!options.isLoading && !hostOptions.length ? (
             <p className="text-[10px] text-destructive">
-              No targets are allowlisted. Add them to PROVISIONING_ALLOWED_HOSTS.
+              No SSH targets are available. Add them to PROVISIONING_ALLOWED_HOSTS or enable
+              PROVISIONING_TAILSCALE_DISCOVERY.
             </p>
           ) : null}
+          <HostDiscoveryStatus options={options} refresh={refreshHosts} />
         </div>
         <div className="space-y-1">
           <Label>Port</Label>

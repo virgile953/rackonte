@@ -48,6 +48,7 @@ export class ProvisioningWorker {
         this.logger.warn('provisioning.keys.sync_failed', { error: String(error) })
       }
     }
+    void this.context.service.refreshDiscoveredHosts(true)
     this.timer = setInterval(() => void this.tick(), 5_000)
     this.logger.info('provisioning.worker.started')
   }
@@ -66,6 +67,11 @@ export class ProvisioningWorker {
     if (this.busy || !this.context.config.managementEnabled || this.context.config.demoMode) return
     this.busy = true
     try {
+      try {
+        await this.context.service.refreshDiscoveredHosts()
+      } catch (error) {
+        this.logger.warn('provisioning.tailscale.refresh_failed', { error: String(error) })
+      }
       try {
         syncProvisioningKeys(this.context.db, this.context.config)
       } catch (error) {

@@ -111,7 +111,8 @@ a personal SSH key. Also set in `.env`:
 
 ```dotenv
 OPERATING_MODE=provisioning
-PROVISIONING_ALLOWED_HOSTS=server1.example.com,*.internal.example.com
+PROVISIONING_ALLOWED_HOSTS=server1.example.com
+PROVISIONING_TAILSCALE_DISCOVERY=false
 PROVISIONING_ARTIFACTS_DIR=/opt/monitoring/artifacts/agent
 ```
 

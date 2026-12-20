@@ -209,6 +209,15 @@ const provisioningPoll = setInterval(() => {
   }
 }, 3_000)
 provisioningPoll.unref?.()
+let provisioningDiscoveryPoll: ReturnType<typeof setInterval> | null = null
+if (config.provisioningTailscaleDiscovery && !config.demoMode) {
+  void services.provisioning.refreshDiscoveredHosts(true)
+  provisioningDiscoveryPoll = setInterval(
+    () => void services.provisioning.refreshDiscoveredHosts(),
+    15_000,
+  )
+  provisioningDiscoveryPoll.unref?.()
+}
 const sessionRevalidation = setInterval(() => hub.revalidateDashboardSessions(), 5_000)
 sessionRevalidation.unref?.()
 
@@ -229,6 +238,7 @@ async function shutdown(signal: string) {
   shuttingDown = true
   logger.info('server.shutting_down', { signal })
   clearInterval(provisioningPoll)
+  if (provisioningDiscoveryPoll) clearInterval(provisioningDiscoveryPoll)
   clearInterval(sessionRevalidation)
   services.availability.stop()
   services.aggregation.stop()

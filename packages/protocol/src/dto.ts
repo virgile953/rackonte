@@ -382,6 +382,17 @@ export interface ProvisioningHostOptionDTO {
   value: string
   label: string
   kind: 'hostname' | 'tailscale' | 'ip'
+  source?: 'allowlist' | 'tailscale'
+  online?: boolean
+}
+
+export interface ProvisioningTailscaleStatusDTO {
+  enabled: boolean
+  available: boolean
+  refreshedAt: number | null
+  error: string | null
+  stale: boolean
+  hostCount: number
 }
 
 export interface ProvisioningCredentialDTO {
@@ -401,6 +412,7 @@ export interface ProvisioningOptionsDTO {
   wildcards: string[]
   credentials: string[]
   keys: ProvisioningCredentialDTO[]
+  tailscale?: ProvisioningTailscaleStatusDTO
 }
 
 export interface ProvisioningJobDTO {

@@ -1,3 +1,4 @@
+import type { ProvisioningHostOptionDTO } from '@monitoring/protocol'
 import { AVAILABILITY_POLICIES, MACHINE_CATEGORIES } from '@monitoring/shared'
 import type { Hono } from 'hono'
 import { z } from 'zod'
@@ -64,11 +65,30 @@ const uploadKeySchema = z.object({
 export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependencies): void {
   const { services } = deps
 
-  app.get('/api/v1/provisioning/options', requireAdmin(), (c) => {
+  app.get('/api/v1/provisioning/options', requireAdmin(), async (c) => {
+    const refresh = c.req.query('refresh')
+    await services.provisioning.refreshDiscoveredHosts(refresh === '1' || refresh === 'true')
     const known = services.machines.listSummaries()
     const allowed = services.provisioning.listAllowedHosts()
     const seen = new Set<string>()
-    const hosts = allowed
+    const kindOf = (value: string): ProvisioningHostOptionDTO['kind'] =>
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value) || value.includes(':')
+        ? 'ip'
+        : value.toLowerCase().endsWith('.ts.net')
+          ? 'tailscale'
+          : 'hostname'
+    const knownMachine = (aliases: string[]) =>
+      known.find((item) => {
+        const aliasesLower = aliases.map((alias) => alias.toLowerCase())
+        return (
+          aliasesLower.includes(item.hostname.toLowerCase()) ||
+          (item.tailscaleDnsName
+            ? aliasesLower.includes(item.tailscaleDnsName.toLowerCase())
+            : false) ||
+          item.ipAddresses.some((address) => aliasesLower.includes(address.toLowerCase()))
+        )
+      })
+    const hosts: ProvisioningHostOptionDTO[] = allowed
       .filter((value) => !value.startsWith('*.'))
       .filter((value) => {
         const key = value.toLowerCase()
@@ -77,24 +97,31 @@ export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependenc
         return true
       })
       .map((value) => {
-        const machine = known.find(
-          (item) =>
-            item.hostname.toLowerCase() === value.toLowerCase() ||
-            item.tailscaleDnsName?.toLowerCase() === value.toLowerCase() ||
-            item.ipAddresses.includes(value),
-        )
-        const kind =
-          /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value) || value.includes(':')
-            ? 'ip'
-            : value.toLowerCase().endsWith('.ts.net')
-              ? 'tailscale'
-              : 'hostname'
+        const machine = knownMachine([value])
         return {
           value,
           label: machine ? `${machine.displayName} — ${value}` : value,
-          kind,
-        } as const
+          kind: kindOf(value),
+          source: 'allowlist',
+        }
       })
+    for (const peer of services.provisioning.listDiscoveredHosts()) {
+      if (peer.aliases.some((alias) => seen.has(alias.toLowerCase()))) continue
+      const machine = knownMachine(peer.aliases)
+      const baseLabel = machine
+        ? `${machine.displayName} — ${peer.value}`
+        : peer.label === peer.value
+          ? peer.value
+          : `${peer.label} — ${peer.value}`
+      hosts.push({
+        value: peer.value,
+        label: peer.online ? baseLabel : `${baseLabel} (offline)`,
+        kind: kindOf(peer.value),
+        source: 'tailscale',
+        online: peer.online,
+      })
+      for (const alias of peer.aliases) seen.add(alias.toLowerCase())
+    }
     return c.json({
       enabled: services.config.provisioningEnabled,
       keyManagementEnabled: services.provisioning.keyManagementEnabled(),
@@ -102,6 +129,7 @@ export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependenc
       wildcards: allowed.filter((value) => value.startsWith('*.')),
       credentials: services.provisioning.listCredentialRefs(),
       keys: services.provisioning.listKeys(),
+      tailscale: services.provisioning.tailscaleStatus(),
     })
   })
 

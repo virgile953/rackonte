@@ -159,7 +159,9 @@ default. Follow [deployment.md](deployment.md#3-restricted-ssh-provisioning-work
 accounts, key permissions, host-key approval, the database-sharing drop-in and the unit
 installation. Set `OPERATING_MODE=managed` (SSH operations) or `OPERATING_MODE=provisioning`
 (installs, agent updates and rollbacks) in `monitoring.env`/`provisioner.env`, with
-`PROVISIONING_ALLOWED_HOSTS` configured; legacy `PROVISIONING_ENABLED=true` maps to `provisioning`.
+`PROVISIONING_ALLOWED_HOSTS` configured (or opt-in `PROVISIONING_TAILSCALE_DISCOVERY=true` with the
+`tailscale` CLI executable by both server and provisioner accounts); legacy
+`PROVISIONING_ENABLED=true` maps to `provisioning`.
 Do not start the worker in `monitoring` mode.
 
 ## 9. Upgrade and rollback

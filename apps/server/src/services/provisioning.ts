@@ -26,6 +26,11 @@ import { ProvisioningError } from './provisioning/errors.ts'
 import { ProvisioningHostKeys } from './provisioning/host-keys.ts'
 import { initialKeySteps, isValidKeyName } from './provisioning/keys.ts'
 import {
+  TailscaleDiscovery,
+  type TailscalePeer,
+  type TailscaleStatusSummary,
+} from './provisioning/tailscale.ts'
+import {
   assertManagementEnabled,
   assertProvisioningEnabled,
   isAllowedHost,
@@ -39,6 +44,7 @@ export type { ProvisioningTarget } from './provisioning/target-policy.ts'
 
 export class ProvisioningService {
   private readonly hostKeys: ProvisioningHostKeys
+  private readonly discovery: TailscaleDiscovery
 
   constructor(
     private readonly db: AppDatabase,
@@ -48,7 +54,27 @@ export class ProvisioningService {
     private readonly logger: Logger,
   ) {
     void this.enrollment
-    this.hostKeys = new ProvisioningHostKeys(db, config, bus, logger)
+    this.discovery = new TailscaleDiscovery({
+      enabled: config.provisioningTailscaleDiscovery,
+      bin: config.provisioningTailscaleBin,
+      logger,
+    })
+    this.hostKeys = new ProvisioningHostKeys(db, config, bus, logger, (host) =>
+      this.discovery.isAllowedHost(host),
+    )
+  }
+
+  async refreshDiscoveredHosts(force = false): Promise<void> {
+    if (this.config.demoMode) return
+    await this.discovery.refresh(force)
+  }
+
+  listDiscoveredHosts(): TailscalePeer[] {
+    return this.discovery.listPeers()
+  }
+
+  tailscaleStatus(): TailscaleStatusSummary {
+    return this.discovery.status()
   }
 
   assertEnabled(): void {
@@ -56,14 +82,18 @@ export class ProvisioningService {
   }
 
   validateTarget(target: ProvisioningTarget): void {
-    validateProvisioningTarget(this.config, target, (name) =>
-      Boolean(
-        this.db
-          .select({ name: provisioningKeys.name })
-          .from(provisioningKeys)
-          .where(eq(provisioningKeys.name, name))
-          .get(),
-      ),
+    validateProvisioningTarget(
+      this.config,
+      target,
+      (name) =>
+        Boolean(
+          this.db
+            .select({ name: provisioningKeys.name })
+            .from(provisioningKeys)
+            .where(eq(provisioningKeys.name, name))
+            .get(),
+        ),
+      (host) => this.discovery.isAllowedHost(host),
     )
   }
 
@@ -224,11 +254,12 @@ export class ProvisioningService {
   }
 
   isAllowedHost(host: string): boolean {
-    return isAllowedHost(this.config, host)
+    return isAllowedHost(this.config, host, (candidate) => this.discovery.isAllowedHost(candidate))
   }
 
-  scanHost(host: string, port: number) {
+  async scanHost(host: string, port: number) {
     this.assertEnabled()
+    await this.refreshDiscoveredHosts()
     return this.hostKeys.scanHost(host, port)
   }
 
@@ -248,6 +279,7 @@ export class ProvisioningService {
     target: ProvisioningTarget,
     requestedBy: string,
   ): Promise<ProvisioningJobDTO> {
+    await this.refreshDiscoveredHosts()
     this.validateTarget(target)
     if (!this.isFingerprintApproved(target.host, target.port, target.hostKeyFingerprint)) {
       throw new ProvisioningError(
@@ -374,6 +406,14 @@ export class ProvisioningService {
         'ssh_not_configured',
         'SSH is not configured for this machine',
         422,
+      )
+    }
+    await this.refreshDiscoveredHosts()
+    if (!this.isAllowedHost(machine.sshHost)) {
+      throw new ProvisioningError(
+        'host_not_allowed',
+        'SSH host is not in PROVISIONING_ALLOWED_HOSTS',
+        403,
       )
     }
     const normalizedArch =
