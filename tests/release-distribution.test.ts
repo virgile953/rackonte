@@ -370,6 +370,18 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     JSON.parse(readFileSync(join(root, 'releases', '0.2.1', 'version.json'), 'utf8')).server,
   ).toBe('0.2.1')
   expect(existsSync(join(state, 'prepared', `${plan.id}.json`))).toBe(false)
+  await adapter.backup('backup-test')
+  const backupPath = join(state, 'backup-test.sqlite')
+  expect(existsSync(backupPath)).toBe(true)
+  const backupDb = new Database(backupPath, { readonly: true })
+  try {
+    expect(backupDb.query('pragma integrity_check').get()).toEqual({ integrity_check: 'ok' })
+    expect(backupDb.query('select id from user where id = ?').get('admin')).toEqual({
+      id: 'admin',
+    })
+  } finally {
+    backupDb.close()
+  }
   await expect(
     prepareCoordinatorRelease({
       root,

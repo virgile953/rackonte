@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import { Lifecycle, request } from './services/server-updates/lifecycle.ts'
+import { startMaintenanceServer } from './services/server-updates/maintenance.ts'
 import {
   coordinatorPolicySummary,
   nativeAdapter,
@@ -52,6 +53,47 @@ async function serviceActive(unit: string): Promise<boolean> {
   return (await child.exited) === 0
 }
 
+const health = new URL(healthUrl)
+const maintenanceHost = health.hostname.replace(/^\[|\]$/g, '')
+const maintenancePort = Number(health.port || (health.protocol === 'https:' ? 443 : 80))
+
+let maintenance: ReturnType<typeof startMaintenanceServer> | null = null
+function stopMaintenance(): void {
+  if (!maintenance) return
+  try {
+    maintenance.stop(true)
+  } catch {}
+  maintenance = null
+}
+
+function startMaintenance(): void {
+  if (maintenance) return
+  try {
+    maintenance = startMaintenanceServer({
+      hostname: maintenanceHost,
+      port: maintenancePort,
+      progress: () => manager.progress(),
+      onError(error) {
+        console.error(
+          JSON.stringify({
+            msg: 'rackonte.maintenance.error',
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        )
+      },
+    })
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        msg: 'rackonte.maintenance.bind_failed',
+        host: maintenanceHost,
+        port: maintenancePort,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    )
+  }
+}
+
 let provisionerWasActive = false
 async function control(action: 'start' | 'stop'): Promise<void> {
   if (action === 'stop') {
@@ -60,8 +102,10 @@ async function control(action: 'start' | 'stop'): Promise<void> {
       await systemctlAction('stop', provisionerService)
     }
     await systemctlAction('stop', appService)
+    startMaintenance()
     return
   }
+  stopMaintenance()
   await systemctlAction('start', appService)
 }
 
@@ -142,6 +186,7 @@ chmodSync(socket, 0o660)
 const timer = setInterval(() => void manager.tick(), 2000)
 function shutdown(): void {
   clearInterval(timer)
+  stopMaintenance()
   server.stop(true)
   manager.close()
   process.exit(0)

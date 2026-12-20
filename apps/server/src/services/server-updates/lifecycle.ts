@@ -36,11 +36,20 @@ export interface Plan {
   checks?: string[]
   downloadSize?: number
 }
+export interface UpdateProgress {
+  active: boolean
+  stage: Stage | null
+  previous: string | null
+  target: string | null
+  at: number | null
+  updatedAt: number | null
+  serverTime: number
+}
 export interface Adapter {
   inspect(actor?: string, expected?: { target?: string; digest?: string }): Plan
   prepare(plan: Plan): void
   stop(): Promise<void>
-  backup(id: string): void
+  backup(id: string): void | Promise<void>
   activate(version: string): void
   start(version: string): Promise<void>
   compatible(): boolean
@@ -83,6 +92,27 @@ export class Lifecycle {
         'Check approved release, coordinator policy, signature, installation, free space and active jobs.'
     }
     return { plan, blocker, history, events }
+  }
+  progress(): UpdateProgress {
+    const row = this.db
+      .query('SELECT previous,target,at,stage,updated FROM updates ORDER BY rowid DESC LIMIT 1')
+      .get() as {
+      previous: string
+      target: string
+      at: number
+      stage: Stage
+      updated: number
+    } | null
+    const terminal = ['completed', 'failed', 'recovered', 'cancelled', 'intervention']
+    return {
+      active: this.busy || (row ? !terminal.includes(row.stage) : false),
+      stage: row?.stage ?? null,
+      previous: row?.previous ?? null,
+      target: row?.target ?? null,
+      at: row?.at ?? null,
+      updatedAt: row?.updated ?? null,
+      serverTime: Date.now(),
+    }
   }
   submit(order: Order) {
     const prior = this.db.query('SELECT * FROM updates WHERE id=?').get(order.id) as
@@ -163,7 +193,7 @@ export class Lifecycle {
       stopping = true
       await this.adapter.stop()
       mark('backup')
-      this.adapter.backup(row.id)
+      await this.adapter.backup(row.id)
       mark('activating')
       this.adapter.activate(plan.target)
       mark('checking')

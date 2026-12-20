@@ -124,6 +124,7 @@ export const queryKeys = {
   softwareUpdates: {
     all: ['software-updates'] as const,
     overview: ['software-updates', 'overview'] as const,
+    progress: ['software-updates', 'progress'] as const,
     server: ['software-updates', 'server'] as const,
     releases: ['software-updates', 'releases'] as const,
     settings: ['software-updates', 'settings'] as const,

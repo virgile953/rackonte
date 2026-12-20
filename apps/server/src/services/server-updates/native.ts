@@ -569,6 +569,78 @@ export async function prepareCoordinatorRelease(input: {
   }
 }
 
+const scopedBackupScript = `
+import { Database } from 'bun:sqlite'
+const [source, destination, baseline] = process.argv.slice(1)
+function schema(db) {
+  return JSON.stringify([
+    db.query('select * from __drizzle_migrations order by id').all(),
+    db.query('select name,sql from sqlite_schema where sql is not null order by name').all(),
+  ])
+}
+try {
+  if (!source || !destination || !baseline) throw new Error('Backup worker arguments are missing')
+  const sourceDb = new Database(source, { readonly: true })
+  try {
+    if (
+      sourceDb
+        .query("select 1 from provisioning_jobs where status in ('running','queued','retrying') limit 1")
+        .get()
+    ) {
+      throw new Error('Active provisioning jobs block update')
+    }
+    try {
+      sourceDb.query('VACUUM INTO ?').run(destination)
+    } catch (error) {
+      throw new Error(
+        'Backup failed: ' + (error instanceof Error ? error.message : String(error)),
+      )
+    }
+  } finally {
+    sourceDb.close()
+  }
+  const backupDb = new Database(destination, { readonly: true })
+  try {
+    const integrity = backupDb.query('pragma integrity_check').get()?.integrity_check
+    if (integrity !== 'ok') throw new Error('Backup integrity check failed')
+    if (schema(backupDb) !== baseline) throw new Error('Backup schema mismatch')
+  } finally {
+    backupDb.close()
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exit(1)
+}
+`
+
+async function runScopedBackup(source: string, destination: string, baseline: string) {
+  const cmd = [process.execPath, '-e', scopedBackupScript, source, destination, baseline]
+  // Keep the large database copy out of the way of the maintenance listener.
+  if (existsSync('/usr/bin/nice')) cmd.unshift('/usr/bin/nice', '-n', '19')
+  if (existsSync('/usr/bin/ionice')) cmd.unshift('/usr/bin/ionice', '-c', '2', '-n', '7')
+  const child = Bun.spawn({ cmd, stdout: 'ignore', stderr: 'pipe' })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    child.kill()
+  }, 30 * 60_000)
+  try {
+    const [stderr, exitCode] = await Promise.all([
+      new Response(child.stderr as ReadableStream).text(),
+      child.exited,
+    ])
+    if (exitCode !== 0) {
+      throw Error(
+        timedOut
+          ? 'Backup worker timed out'
+          : stderr.trim() || `Backup worker exited with code ${exitCode}`,
+      )
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function nativeAdapter(
   root: string,
   state: string,
@@ -784,31 +856,9 @@ export function nativeAdapter(
       }
     },
     stop: () => control('stop'),
-    backup(id) {
+    async backup(id) {
       if (!this.compatible()) throw Error('Database schema changed before backup')
-      const path = join(state, `${id}.sqlite`)
-      database(source, (db) => {
-        if (
-          db
-            .query(
-              "select 1 from provisioning_jobs where status in ('running','queued','retrying') limit 1",
-            )
-            .get()
-        )
-          throw Error('Active provisioning jobs block update')
-        try {
-          db.query('VACUUM INTO ?').run(path)
-        } catch (error) {
-          throw Error(`Backup failed: ${error instanceof Error ? error.message : String(error)}`)
-        }
-      })
-      database(path, (db) => {
-        const integrity = (
-          db.query('pragma integrity_check').get() as { integrity_check: string } | null
-        )?.integrity_check
-        if (integrity !== 'ok') throw Error('Backup integrity check failed')
-        if (schema(db) !== baseline) throw Error('Backup schema mismatch')
-      })
+      await runScopedBackup(source, join(state, `${id}.sqlite`), baseline)
     },
     activate(version) {
       check(plan && [plan.from, plan.target].includes(version))

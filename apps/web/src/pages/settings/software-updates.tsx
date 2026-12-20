@@ -9,6 +9,10 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { AgentUpdatesTable } from '@/features/software-updates/agent-updates-table'
 import { DemoProgress } from '@/features/software-updates/demo-progress'
+import {
+  MaintenanceProgress,
+  useMaintenanceProgress,
+} from '@/features/software-updates/maintenance-progress'
 import { useSoftwareUpdateActions } from '@/features/software-updates/mutations'
 import { ReleaseInventory } from '@/features/software-updates/release-inventory'
 import { pendingKey, ServerControl } from '@/features/software-updates/server-control'
@@ -49,7 +53,10 @@ function SoftwareUpdatesPage() {
     },
   })
 
-  if (!overview.data && sessionStorage.getItem(pendingKey))
+  const pendingServerUpdate = Boolean(sessionStorage.getItem(pendingKey))
+  const maintenance = useMaintenanceProgress(!overview.data && pendingServerUpdate)
+
+  if (!overview.data && pendingServerUpdate)
     return (
       <div className="flex flex-col items-center gap-3 py-10 text-center text-xs">
         <RackyBrand
@@ -57,6 +64,7 @@ function SoftwareUpdatesPage() {
           status="maintenance"
           label="Racky is waiting for Rackonte to return after a server update"
         />
+        {maintenance.data ? <MaintenanceProgress progress={maintenance.data} /> : null}
         <p role="status">
           Reconnecting to Rackonte while the server update restarts the application. Check the
           coordinator journal if this continues.{' '}
