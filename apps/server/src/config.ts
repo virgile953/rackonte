@@ -45,6 +45,7 @@ export interface AppConfig {
   provisioningEnabled: boolean
   provisioningAllowedHosts: string[]
   provisioningKeyDir: string
+  provisioningKeyInboxDir: string
   provisioningArtifactsDir: string
   provisioningKnownHostsDir: string
   simulatorEnabled: boolean
@@ -315,6 +316,9 @@ export function createConfig(
     provisioningAllowedHosts: parseCommaList(optionalEnv('PROVISIONING_ALLOWED_HOSTS')),
     provisioningKeyDir: path.resolve(
       optionalEnv('PROVISIONING_KEY_DIR') ?? '/etc/monitoring/ssh-keys',
+    ),
+    provisioningKeyInboxDir: path.resolve(
+      optionalEnv('PROVISIONING_KEY_INBOX_DIR') ?? path.join(dataDir, 'key-inbox'),
     ),
     provisioningArtifactsDir: path.resolve(
       optionalEnv('PROVISIONING_ARTIFACTS_DIR') ?? path.join(repoRoot(), 'artifacts', 'agent'),

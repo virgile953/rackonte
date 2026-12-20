@@ -85,6 +85,13 @@
       "when": 1797400000000,
       "tag": "0011_software_updates",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797500000000,
+      "tag": "0012_provisioning_keys",
+      "breakpoints": true
     }
   ]
 }

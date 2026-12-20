@@ -69,7 +69,7 @@ describe('database migrations', () => {
       ])
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(12)
+      expect(migrationCount(handle.sqlite)).toBe(13)
 
       const stored = handle.sqlite
         .query("SELECT value FROM app_settings WHERE key = 'general'")
@@ -82,7 +82,7 @@ describe('database migrations', () => {
       expect(integrity.integrity_check).toBe('ok')
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(12)
+      expect(migrationCount(handle.sqlite)).toBe(13)
     } finally {
       closeDatabase(handle)
     }
@@ -93,9 +93,9 @@ describe('database migrations', () => {
     const handle = openDatabase(path.join(directory, 'fresh.sqlite'))
     try {
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(12)
+      expect(migrationCount(handle.sqlite)).toBe(13)
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(12)
+      expect(migrationCount(handle.sqlite)).toBe(13)
     } finally {
       closeDatabase(handle)
     }

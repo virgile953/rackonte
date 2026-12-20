@@ -74,3 +74,15 @@ export const maintenanceSuppressions = sqliteTable(
   },
   (t) => [index('maintenance_suppressions_active_idx').on(t.machineId, t.until)],
 )
+
+export const provisioningKeys = sqliteTable('provisioning_keys', {
+  name: text('name').primaryKey(),
+  publicKey: text('public_key'),
+  fingerprint: text('fingerprint'),
+  keyType: text('key_type'),
+  source: text('source').notNull().default('external'),
+  fileModifiedAt: integer('file_modified_at'),
+  createdAt: ms('created_at').notNull().default(nowSql),
+  createdBy: text('created_by'),
+  updatedAt: ms('updated_at').notNull().default(nowSql),
+})

@@ -23,6 +23,8 @@ process.env.AGENT_BIND_HOST = '127.0.0.1'
 process.env.AGENT_PUBLIC_URL = 'http://127.0.0.1:4174'
 process.env.DATABASE_PATH = join(root, 'monitoring.sqlite')
 process.env.DATA_DIR = join(root, 'data')
+process.env.PROVISIONING_KEY_DIR = join(root, 'ssh-keys')
+process.env.PROVISIONING_KEY_INBOX_DIR = join(root, 'key-inbox')
 process.env.ARTIFACTS_DIR = join(root, 'artifacts')
 process.env.AGENT_ARTIFACTS_DIR = join(root, 'artifacts')
 process.env.ADMIN_EMAIL = 'admin@example.com'
@@ -132,7 +134,7 @@ const mockReleases = [
     ],
     minimumServerVersion: null,
     protocolRange: { minimum: 1, maximum: 1 },
-    databaseMigration: '0011_software_updates',
+    databaseMigration: '0012_provisioning_keys',
     upgradeNotes: 'Create and verify a SQLite backup before upgrading.',
     rollbackNotes: 'Restore the pre-upgrade backup before starting an older server image.',
   },

@@ -192,14 +192,16 @@ flag must set `OPERATING_MODE=managed` (or `provisioning`) after upgrading. Inst
 already set `PROVISIONING_ENABLED=true` keep provisioning enabled through the compatibility mapping.
 
 SSH provisioning runs in a separate worker with no HTTP listener; the dashboard server never opens
-SSH connections and holds no SSH keys.
+SSH connections, reads the final key directory, or persists private keys. It only writes transient
+browser upload handoff files to the shared key inbox.
 
-| Variable                       | Type | Default                    | Notes                                       |
-| ------------------------------ | ---- | -------------------------- | ------------------------------------------- |
-| `PROVISIONING_ALLOWED_HOSTS`   | list | empty (deny all)           | Exact hosts or `*.suffix` wildcards.        |
-| `PROVISIONING_KEY_DIR`         | path | `/etc/monitoring/ssh-keys` | Read-only SSH key directory for the worker. |
-| `PROVISIONING_KNOWN_HOSTS_DIR` | path | `<data>/known-hosts`       | Approved host keys.                         |
-| `PROVISIONING_ARTIFACTS_DIR`   | path | `<repo>/artifacts/agent`   | Agent artifacts to install.                 |
+| Variable                       | Type | Default                    | Notes                                                                                                                                 |
+| ------------------------------ | ---- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `PROVISIONING_ALLOWED_HOSTS`   | list | empty (deny all)           | Exact hosts or `*.suffix` wildcards.                                                                                                  |
+| `PROVISIONING_KEY_DIR`         | path | `/etc/monitoring/ssh-keys` | Worker-owned writable SSH key directory (generated, uploaded and operator drop-in keys).                                              |
+| `PROVISIONING_KEY_INBOX_DIR`   | path | `<data>/key-inbox`         | One-way handoff for browser-uploaded keys; `0640` files in a `0770` directory consumed/deleted by the worker, never stored in SQLite. |
+| `PROVISIONING_KNOWN_HOSTS_DIR` | path | `<data>/known-hosts`       | Approved host keys.                                                                                                                   |
+| `PROVISIONING_ARTIFACTS_DIR`   | path | `<repo>/artifacts/agent`   | Agent artifacts to install.                                                                                                           |
 
 Host keys must be approved explicitly before a job can run. Keep the key directory readable only by
 the worker account. `managed` mode enables SSH machine operations and Wake-on-LAN but not installing

@@ -524,8 +524,8 @@ async function main(): Promise<void> {
     throw new Error('Historical test requires a pending migration')
   if (dbRows(currentContainer, 'PRAGMA integrity_check')[0]?.integrity_check !== 'ok')
     throw new Error('Database integrity failed')
-  if (migrationCount !== 12) {
-    throw new Error(`expected 12 applied migrations after upgrade, got ${migrationCount}`)
+  if (migrationCount !== 13) {
+    throw new Error(`expected 13 applied migrations after upgrade, got ${migrationCount}`)
   }
   const integrity = dbRows(currentContainer, 'PRAGMA integrity_check')
   if (integrity[0]?.integrity_check !== 'ok') throw new Error('database integrity check failed')

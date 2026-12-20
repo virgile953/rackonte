@@ -4,6 +4,7 @@ import type { EventBus } from '../../../events.ts'
 import type { Logger } from '../../../logger.ts'
 import type { EnrollmentService } from '../../enrollment.ts'
 import type { ProvisioningService } from '../../provisioning.ts'
+import { cleanupOrphanedUploads, runKeyJob, syncProvisioningKeys } from '../keys.ts'
 import type { ProvisioningWorkerContext } from './context.ts'
 import { runInstall } from './install.ts'
 import { ProvisioningJobStore } from './job-store.ts'
@@ -39,6 +40,14 @@ export class ProvisioningWorker {
 
   start(): void {
     this.recoverInterrupted()
+    if (this.context.config.managementEnabled && !this.context.config.demoMode) {
+      try {
+        cleanupOrphanedUploads(this.context.db, this.context.config)
+        syncProvisioningKeys(this.context.db, this.context.config)
+      } catch (error) {
+        this.logger.warn('provisioning.keys.sync_failed', { error: String(error) })
+      }
+    }
     this.timer = setInterval(() => void this.tick(), 5_000)
     this.logger.info('provisioning.worker.started')
   }
@@ -57,11 +66,17 @@ export class ProvisioningWorker {
     if (this.busy || !this.context.config.managementEnabled || this.context.config.demoMode) return
     this.busy = true
     try {
+      try {
+        syncProvisioningKeys(this.context.db, this.context.config)
+      } catch (error) {
+        this.logger.warn('provisioning.keys.sync_failed', { error: String(error) })
+      }
       const fresh = this.store.claim(now)
       if (!fresh) return
       if (fresh.type === 'install') await runInstall(this.context, fresh)
       else if (fresh.type === 'update') await runUpdate(this.context, fresh)
       else if (fresh.type === 'operation') await runOperation(this.context, fresh)
+      else if (fresh.type === 'key') await runKeyJob(this.context, fresh)
       else this.store.fail(fresh.id, null, 'Unsupported job type')
     } catch (error) {
       this.logger.error('provisioning.worker.tick_failed', {

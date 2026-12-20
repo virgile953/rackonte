@@ -4,7 +4,7 @@
   "agent": "0.8.0",
   "api": "v1",
   "agentProtocol": 1,
-  "databaseMigration": "0011_software_updates",
+  "databaseMigration": "0012_provisioning_keys",
   "releaseCatalogSchema": 1,
   "releaseManifestSchema": 1
 }

@@ -78,7 +78,7 @@ services:
       - monitoring-data:/var/lib/monitoring
       - monitoring-artifact-cache:/var/lib/monitoring/artifact-cache:ro
       - ./artifacts/agent:/opt/monitoring/artifacts/agent:ro
-      - "${PROVISIONING_KEY_DIR:-/etc/monitoring/ssh-keys}:/run/ssh-keys:ro"
+      - "${PROVISIONING_KEY_DIR:-/etc/monitoring/ssh-keys}:/run/ssh-keys"
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]

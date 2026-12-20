@@ -51,7 +51,7 @@ sudo useradd --system --user-group --create-home --home /var/lib/monitoring-prov
 sudo install -d -o monitoring -g monitoring -m 2770 /var/lib/monitoring
 sudo install -d -o monitoring -g monitoring -m 0700 /var/lib/monitoring/backups
 sudo install -d -o root -g monitoring -m 0750 /etc/monitoring
-sudo install -d -o root -g monitoring-provisioner -m 0750 /etc/monitoring/ssh-keys
+sudo install -d -o monitoring-provisioner -g monitoring-provisioner -m 0700 /etc/monitoring/ssh-keys
 sudo install -d -o monitoring-provisioner -g monitoring-provisioner -m 0700 \
   /var/lib/monitoring-provisioner/known-hosts
 ```
@@ -154,9 +154,13 @@ Wake-on-LAN and agent commands).
    and agent updates are also required). Both processes read this file; legacy
    `PROVISIONING_ENABLED=true` maps to `provisioning` only when `OPERATING_MODE` is unset.
 2. Install and start the isolated `monitoring-provisioner` service below. It is the only component
-   that opens SSH connections; the dashboard/server process never receives SSH keys.
-3. Put a dedicated deployment key in `PROVISIONING_KEY_DIR`, and authorize its public key on target
-   machines for an account with only the sudo rights required by the enabled actions.
+   that opens SSH connections, reads the final key directory, or stores generated/uploaded private
+   keys; the dashboard/server process never stores final keys and only writes transient upload
+   handoff files to the shared inbox.
+3. In **Deployments → SSH provisioning**, generate an Ed25519 deployment key or upload an unencrypted
+   OpenSSH private key, or place a dedicated drop-in key in `PROVISIONING_KEY_DIR`. Authorize its
+   public key on target machines for an account with only the sudo rights required by the enabled
+   actions.
 4. Add target hostnames to `PROVISIONING_ALLOWED_HOSTS` (exact names or `*.suffix`) and approve each
    observed SSH host key fingerprint in the UI after comparing it with an independent source.
 5. On each machine, explicitly enable remote management with host, port, username and credential
@@ -197,8 +201,9 @@ updates and rollbacks remain disabled until `OPERATING_MODE=provisioning`.
   fail closed with `target_revoked`, `management_disabled` or `host_not_allowed`.
 - **Revoke a host key:** remove the fingerprint approval; pending jobs fail with
   `host_key_not_approved` and the host must be rescanned and approved.
-- **Revoke SSH credentials:** remove the key file from `PROVISIONING_KEY_DIR` and the public key
-  from targets. Credential references never expose key material through the API.
+- **Revoke SSH credentials:** remove the key file from `PROVISIONING_KEY_DIR` (the worker removes
+  stale metadata on its next sync; UI deletion is not implemented) and remove the public key from
+  targets. Credential references never expose key material through the API.
 - **Inspect history:** use **Machines → machine → Operations**, `GET /api/v1/machines/:id/operations`,
   `GET /api/v1/provisioning/jobs/:id`, or **Audit logs** (administrators). Job creation, cancellation,
   worker completion/failure and configuration changes are recorded with actor, action, target and
@@ -212,8 +217,9 @@ of the following are true:
 1. `OPERATING_MODE=provisioning` (or legacy `PROVISIONING_ENABLED=true` with no `OPERATING_MODE`) in
    the central environment.
 2. The isolated `monitoring-provisioner` worker is installed, running and using the same database.
-3. A dedicated SSH private key exists under `PROVISIONING_KEY_DIR` and its public key is authorized on
-   the target for a deployment account with narrowly scoped sudo rights.
+3. A generated, uploaded or drop-in deployment SSH private key exists under `PROVISIONING_KEY_DIR`
+   and its public key is authorized on the target for a deployment account with narrowly scoped sudo
+   rights.
 4. The target hostname is present in `PROVISIONING_ALLOWED_HOSTS`, and its observed host key has been
    explicitly approved in the UI.
 
@@ -229,6 +235,7 @@ worker:
 OPERATING_MODE=provisioning
 PROVISIONING_ALLOWED_HOSTS=server1.example.com,*.internal.example.com
 PROVISIONING_KEY_DIR=/etc/monitoring/ssh-keys
+PROVISIONING_KEY_INBOX_DIR=/var/lib/monitoring/key-inbox
 PROVISIONING_ARTIFACTS_DIR=/opt/monitoring/artifacts/agent
 PROVISIONING_KNOWN_HOSTS_DIR=/var/lib/monitoring-provisioner/known-hosts
 ```
@@ -245,13 +252,17 @@ group `monitoring`; the main unit uses the `monitoring-db-sharing.conf` drop-in 
 the data directory to mode `2770` and existing database/WAL/SHM files to `0660`. The backups
 directory stays mode `0700` owned by `monitoring`. Do not weaken the database to world-readable.
 
-Place dedicated deployment keys in `/etc/monitoring/ssh-keys/` (one file per credential reference,
-owned by `monitoring-provisioner`, mode 0600, directory `root:monitoring-provisioner` mode 0750).
-OpenSSH rejects group-readable private keys even when the group is correct. Add the corresponding
-public keys to the deployment account on target machines with only the sudo rights required for
-installation. The worker refuses hosts outside the allowlist, never disables host-key verification,
-and requires an administrator-approved SSH fingerprint before a job can start. The main web process
-never executes SSH and cannot read the private key.
+Dedicated deployment keys live in `/etc/monitoring/ssh-keys/` (one file per credential reference,
+owned by `monitoring-provisioner`, mode 0600, directory `monitoring-provisioner:monitoring-provisioner`
+mode 0700). You can generate an Ed25519 key or upload an unencrypted OpenSSH private key from
+**Deployments → SSH provisioning**, or place drop-in files there manually. OpenSSH rejects
+group-readable private keys, so files must remain mode 0600. Add the corresponding public key from
+the UI (or `.pub` file) to the deployment account on target machines with only the sudo rights
+required for installation. The worker refuses hosts outside the allowlist, never disables host-key
+verification, and requires an administrator-approved SSH fingerprint before a job can start. The
+main web process never executes SSH and cannot read the final private key directory; browser uploads
+write a temporary mode-0640 file into the shared `PROVISIONING_KEY_INBOX_DIR`, which the worker
+consumes and deletes after installing the final mode-0600 key.
 
 Start it:
 

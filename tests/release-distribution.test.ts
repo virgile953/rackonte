@@ -121,7 +121,7 @@ test('catalog merge preserves other components, rejects mutation and increments 
     artifacts: [artifact('server', '0.2.1', checksum)],
     minimumServerVersion: '0.2.1',
     protocolRange: null,
-    databaseMigration: '0011_software_updates',
+    databaseMigration: '0012_provisioning_keys',
     upgradeNotes: 'Upgrade guidance.',
     rollbackNotes: 'Rollback guidance.',
   })
@@ -197,7 +197,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     JSON.stringify({
       server: '0.2.0',
       agentProtocol: 1,
-      databaseMigration: '0011_software_updates',
+      databaseMigration: '0012_provisioning_keys',
     }),
   )
   mkdirSync(join(root, 'releases'), { recursive: true })
@@ -250,7 +250,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     JSON.stringify({
       server: '0.2.1',
       agentProtocol: 1,
-      databaseMigration: '0011_software_updates',
+      databaseMigration: '0012_provisioning_keys',
     }),
   )
   const archivePath = join(dir, 'monitoring-server-linux-amd64.tar.gz')
@@ -281,7 +281,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     ],
     minimumServerVersion: '0.2.1',
     protocolRange: null,
-    databaseMigration: '0011_software_updates',
+    databaseMigration: '0012_provisioning_keys',
     upgradeNotes: 'Back up the database before upgrading.',
     rollbackNotes: 'Restore the verified backup if migration fails.',
   }
@@ -446,7 +446,7 @@ test('catalog immutability, idempotent duplicates, container metadata and key ro
     ],
     minimumServerVersion: '0.2.1',
     protocolRange: null,
-    databaseMigration: '0011_software_updates',
+    databaseMigration: '0012_provisioning_keys',
     upgradeNotes: 'Upgrade notes.',
     rollbackNotes: 'Rollback notes.',
   }
@@ -625,7 +625,7 @@ test('catalog publication script creates branch, preserves entries and is idempo
       ],
       minimumServerVersion: component === 'server' ? version : null,
       protocolRange: component === 'agent' ? { minimum: 1, maximum: 1 } : null,
-      databaseMigration: component === 'server' ? '0011_software_updates' : null,
+      databaseMigration: component === 'server' ? '0012_provisioning_keys' : null,
       upgradeNotes: 'Upgrade notes.',
       rollbackNotes: 'Rollback notes.',
     }
@@ -867,7 +867,7 @@ test('systemd rehearsal stages version-specific artifacts and validates provider
       ],
       minimumServerVersion: version,
       protocolRange: null,
-      databaseMigration: '0011_software_updates',
+      databaseMigration: '0012_provisioning_keys',
       upgradeNotes: 'Back up the database before upgrading.',
       rollbackNotes: 'Restore the verified backup if recovery is required.',
     }
@@ -977,7 +977,7 @@ test('unhealthy fixture helper re-signs metadata and preserves release verificat
     ],
     minimumServerVersion: '0.2.2',
     protocolRange: null,
-    databaseMigration: '0011_software_updates',
+    databaseMigration: '0012_provisioning_keys',
     upgradeNotes: 'Back up database before upgrade.',
     rollbackNotes: 'Restore verified backup if required.',
   }
@@ -1006,7 +1006,7 @@ test('unhealthy fixture helper re-signs metadata and preserves release verificat
       publishedAt: 1000,
       sourceRevision: entry.sourceRevision,
       minimumServerVersion: '0.2.2',
-      databaseMigration: '0011_software_updates',
+      databaseMigration: '0012_provisioning_keys',
       official: true,
       artifacts: [
         {

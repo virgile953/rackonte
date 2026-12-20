@@ -39,6 +39,28 @@ const updateSchema = z.object({
   previousReleaseId: z.string().uuid().nullable().optional(),
 })
 
+const keyNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .refine(
+    (value) =>
+      /^[A-Za-z0-9._-]+$/.test(value) &&
+      value !== '.' &&
+      value !== '..' &&
+      !value.includes('..') &&
+      !value.endsWith('.pub'),
+    'Invalid SSH key name',
+  )
+
+const generateKeySchema = z.object({ name: keyNameSchema })
+
+const uploadKeySchema = z.object({
+  name: keyNameSchema,
+  privateKey: z.string().min(1).max(65_536),
+})
+
 export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependencies): void {
   const { services } = deps
 
@@ -75,9 +97,11 @@ export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependenc
       })
     return c.json({
       enabled: services.config.provisioningEnabled,
+      keyManagementEnabled: services.provisioning.keyManagementEnabled(),
       hosts,
       wildcards: allowed.filter((value) => value.startsWith('*.')),
       credentials: services.provisioning.listCredentialRefs(),
+      keys: services.provisioning.listKeys(),
     })
   })
 
@@ -111,6 +135,35 @@ export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependenc
       return c.json({ approved: true })
     },
   )
+
+  app.post(
+    '/api/v1/provisioning/keys/generate',
+    requireAdmin(),
+    requireFreshSession(),
+    async (c) => {
+      const body = parseBody(generateKeySchema, await c.req.json())
+      const job = await services.provisioning.requestKeyGeneration(body, actorOf(c))
+      services.audit.log(
+        { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+        'provisioning.key.generate_requested',
+        { type: 'provisioning_key', id: body.name },
+        { jobId: job.id },
+      )
+      return c.json(job)
+    },
+  )
+
+  app.post('/api/v1/provisioning/keys/upload', requireAdmin(), requireFreshSession(), async (c) => {
+    const body = parseBody(uploadKeySchema, await c.req.json())
+    const job = await services.provisioning.requestKeyUpload(body, actorOf(c))
+    services.audit.log(
+      { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+      'provisioning.key.upload_requested',
+      { type: 'provisioning_key', id: body.name },
+      { jobId: job.id },
+    )
+    return c.json(job)
+  })
 
   app.get('/api/v1/provisioning/jobs', requireAdmin(), (c) =>
     c.json(services.provisioning.listJobs(Math.min(Number(c.req.query('limit') ?? 50), 200))),

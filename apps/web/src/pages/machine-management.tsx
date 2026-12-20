@@ -358,7 +358,8 @@ function ManagementForm({
           </p>
           {!options.isLoading && !credentialOptions.length ? (
             <p className="text-[10px] text-destructive">
-              No private key files found in the provisioning key directory.
+              No SSH keys available. Generate or upload one under Deployments → SSH provisioning, or
+              place a key file in the provisioner key directory.
             </p>
           ) : null}
         </div>

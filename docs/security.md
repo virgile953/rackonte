@@ -84,7 +84,8 @@ capabilities to the agent.
 - A separate process and Unix service account, no inbound listener.
 - Explicit `PROVISIONING_ALLOWED_HOSTS` allowlist (exact names or `*.suffix`).
 - Dedicated credential references resolve only to files below `PROVISIONING_KEY_DIR`; path traversal
-  is rejected.
+  is rejected. Generated and uploaded keys are validated and materialized there only by the
+  provisioning worker.
 - Strict host-key checking is always enabled. A scanned fingerprint must be approved by an
   administrator before jobs may use it. `UserKnownHostsFile` is a per-job file containing only the
   approved key; global known hosts are disabled for the job.
@@ -92,8 +93,10 @@ capabilities to the agent.
   interpolation or arbitrary command endpoint).
 - Jobs are time-bounded, leased, retryable, cancellable, audited and only succeed after authenticated
   telemetry arrives.
-- The browser-facing app has no SSH keys and never executes the worker. In Docker the provisioner is
-  a separate profile mounting only its key directory and database.
+- The browser-facing app never executes the worker, reads the final key directory, or stores private
+  keys. Browser uploads pass transiently through the server into a one-way shared inbox; only the
+  provisioner validates and installs them. In Docker the provisioner is a separate profile mounting
+  the writable key directory, shared data/inbox and database.
 - SSH machine operations and wake-on-LAN require `OPERATING_MODE=managed`; the provisioning worker
   itself is a separate process. Install, agent update and rollback jobs additionally require
   `OPERATING_MODE=provisioning`. New installations default to `monitoring`, where management and

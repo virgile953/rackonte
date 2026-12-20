@@ -101,9 +101,13 @@ export PROVISIONING_KEY_DIR=/etc/monitoring/ssh-keys
 docker compose --profile provisioning up -d provisioner
 ```
 
-The worker uses the same database volume, mounts the key directory read-only, publishes no ports and
-drops all capabilities. `/etc/monitoring/ssh-keys` must contain deployment-only keys owned by the
-user that can read them; never mount a personal SSH key. Also set in `.env`:
+The worker uses the same database volume, mounts the key directory writable for the provisioner
+container only (the app container does not mount it), publishes no ports and drops all capabilities.
+`/etc/monitoring/ssh-keys` must be writable by the provisioner container user so SSH keys can be
+generated or uploaded from Deployments → SSH provisioning; manual deployment-only drop-in key files
+remain supported. The app writes browser-uploaded key material only to the shared data volume's
+`/var/lib/monitoring/key-inbox` handoff directory, which the worker consumes and deletes. Never mount
+a personal SSH key. Also set in `.env`:
 
 ```dotenv
 OPERATING_MODE=provisioning

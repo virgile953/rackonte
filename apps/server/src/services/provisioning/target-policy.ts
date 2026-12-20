@@ -1,8 +1,9 @@
-import { existsSync, statSync } from 'node:fs'
-import path from 'node:path'
 import type { AppConfig } from '../../config.ts'
 import { isValidCredentialRef, isValidHost } from '../../modules/provisioning/validation.ts'
-import { evaluateProvisioningEnabled } from '../../security/permissions.ts'
+import {
+  evaluateManagementEnabled,
+  evaluateProvisioningEnabled,
+} from '../../security/permissions.ts'
 import { assertExternalExecutionAllowed } from '../execution.ts'
 import { ProvisioningError } from './errors.ts'
 
@@ -29,6 +30,14 @@ export function assertProvisioningEnabled(config: AppConfig): void {
   assertExternalExecutionAllowed(config, 'provisioning')
 }
 
+export function assertManagementEnabled(config: AppConfig): void {
+  const decision = evaluateManagementEnabled(config)
+  if (!decision.allowed) {
+    throw new ProvisioningError('management_disabled', decision.message, 403)
+  }
+  assertExternalExecutionAllowed(config, 'provisioning')
+}
+
 export function isAllowedHost(config: AppConfig, host: string): boolean {
   const allowed = config.provisioningAllowedHosts
   if (allowed.length === 0) return false
@@ -41,7 +50,11 @@ export function isAllowedHost(config: AppConfig, host: string): boolean {
   })
 }
 
-export function validateProvisioningTarget(config: AppConfig, target: ProvisioningTarget): void {
+export function validateProvisioningTarget(
+  config: AppConfig,
+  target: ProvisioningTarget,
+  keyAvailable?: (name: string) => boolean,
+): void {
   assertProvisioningEnabled(config)
   if (!isValidHost(target.host)) throw new ProvisioningError('invalid_host', 'Invalid SSH host')
   if (!isAllowedHost(config, target.host)) {
@@ -57,14 +70,13 @@ export function validateProvisioningTarget(config: AppConfig, target: Provisioni
   if (!/^[a-z_][a-z0-9_-]{0,31}$/i.test(target.username)) {
     throw new ProvisioningError('invalid_username', 'Invalid SSH username')
   }
-  if (!isValidCredentialRef(target.credentialRef)) {
+  if (!isValidCredentialRef(target.credentialRef) || target.credentialRef.endsWith('.pub')) {
     throw new ProvisioningError('invalid_credential', 'Invalid SSH credential reference')
   }
   if (!/^SHA256:[A-Za-z0-9+/]{43}=?$/.test(target.hostKeyFingerprint)) {
     throw new ProvisioningError('invalid_fingerprint', 'Invalid SSH host key fingerprint')
   }
-  const keyPath = path.join(config.provisioningKeyDir, target.credentialRef)
-  if (!existsSync(keyPath) || !statSync(keyPath).isFile()) {
+  if (keyAvailable && !keyAvailable(target.credentialRef)) {
     throw new ProvisioningError(
       'credential_missing',
       'The referenced SSH key is not present in the provisioning key directory',

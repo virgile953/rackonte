@@ -384,11 +384,23 @@ export interface ProvisioningHostOptionDTO {
   kind: 'hostname' | 'tailscale' | 'ip'
 }
 
+export interface ProvisioningCredentialDTO {
+  name: string
+  publicKey: string | null
+  fingerprint: string | null
+  keyType: string | null
+  source: 'external' | 'generated' | 'uploaded'
+  createdAt: number
+  createdBy: string | null
+}
+
 export interface ProvisioningOptionsDTO {
   enabled: boolean
+  keyManagementEnabled: boolean
   hosts: ProvisioningHostOptionDTO[]
   wildcards: string[]
   credentials: string[]
+  keys: ProvisioningCredentialDTO[]
 }
 
 export interface ProvisioningJobDTO {

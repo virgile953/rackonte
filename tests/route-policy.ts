@@ -146,6 +146,8 @@ export const ROUTE_POLICIES: Readonly<Record<string, RoutePolicy>> = {
   'POST /api/v1/notifications/:id/test': 'admin-fresh',
   'POST /api/v1/provisioning/host-keys/scan': 'admin-fresh',
   'POST /api/v1/provisioning/host-keys/approve': 'admin-fresh',
+  'POST /api/v1/provisioning/keys/generate': 'admin-fresh',
+  'POST /api/v1/provisioning/keys/upload': 'admin-fresh',
   'POST /api/v1/provisioning/jobs/:id/cancel': 'admin-fresh',
   'POST /api/v1/machines/:id/speedtests': 'admin-fresh',
   'POST /api/v1/machines/:id/speedtests/:testId/cancel': 'admin-fresh',

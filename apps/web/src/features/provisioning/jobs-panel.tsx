@@ -72,10 +72,20 @@ export function JobsAndKeys() {
                 <div key={job.id} className="rounded-md border p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className="text-xs font-medium">{job.machineName ?? job.type}</span>
-                      <span className="ml-2 font-mono text-[10px] text-muted-foreground">
-                        {job.host}:{job.port}
+                      <span className="text-xs font-medium">
+                        {job.type === 'key'
+                          ? `SSH key: ${typeof job.params.name === 'string' ? job.params.name : 'operation'}`
+                          : (job.machineName ?? job.type)}
                       </span>
+                      {job.host ? (
+                        <span className="ml-2 font-mono text-[10px] text-muted-foreground">
+                          {job.host}:{job.port}
+                        </span>
+                      ) : job.type === 'key' && job.action ? (
+                        <span className="ml-2 font-mono text-[10px] text-muted-foreground">
+                          {job.action.replace(/^key\./, '')}
+                        </span>
+                      ) : null}
                     </div>
                     <div className="flex items-center gap-2">
                       <JobStatus status={job.status} />

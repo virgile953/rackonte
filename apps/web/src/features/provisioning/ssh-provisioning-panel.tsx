@@ -27,6 +27,7 @@ import {
 } from '@/components/ui/select'
 import { api, type HostKey, queryKeys, type ScannedHostKey } from '@/lib/api'
 import { JobDetail } from './jobs-panel'
+import { ProvisioningKeysPanel } from './keys-panel'
 
 const CUSTOM_PROVISION_HOST = '__custom_provision_host__'
 
@@ -167,6 +168,9 @@ export function SshProvisioning() {
     setForm((current) => ({ ...current, [key]: value }))
   return (
     <div className="grid gap-3 lg:grid-cols-2">
+      <div className="lg:col-span-2">
+        <ProvisioningKeysPanel />
+      </div>
       <Card>
         <CardHeader>
           <CardTitle>Provision a machine over SSH</CardTitle>
@@ -277,7 +281,8 @@ export function SshProvisioning() {
                   </p>
                   {options.data && !credentialOptions.length ? (
                     <p className="text-[10px] text-destructive">
-                      No key files found in the provisioning key directory.
+                      No SSH keys available. Generate or upload a deployment key above, or place a
+                      key file in the provisioner key directory.
                     </p>
                   ) : null}
                 </div>

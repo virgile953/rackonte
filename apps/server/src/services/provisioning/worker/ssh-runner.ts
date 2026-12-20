@@ -1,5 +1,7 @@
+import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { AppConfig } from '../../../config.ts'
+import { ProvisionError } from '../../../modules/provisioning/errors.ts'
 import { runSsh, type SshResult } from '../../../modules/provisioning/ssh.ts'
 
 export type SshRunner = {
@@ -16,11 +18,22 @@ export function createSshRunner(
     credentialRef: string
   },
 ): SshRunner {
-  const keyPath = path.join(config.provisioningKeyDir, target.credentialRef)
+  const keyDirectory = path.resolve(config.provisioningKeyDir)
+  const keyPath = path.resolve(keyDirectory, target.credentialRef)
   const knownHostsPath = path.join(config.provisioningKnownHostsDir, `${job.id}.known_hosts`)
   return {
-    run: (command, stdin, timeoutMs = 45_000) =>
-      runSsh(
+    run: async (command, stdin, timeoutMs = 45_000) => {
+      if (
+        path.dirname(keyPath) !== keyDirectory ||
+        !existsSync(keyPath) ||
+        !statSync(keyPath).isFile()
+      ) {
+        throw new ProvisionError(
+          'credential_missing',
+          'The referenced SSH key is not present in the provisioning key directory',
+        )
+      }
+      return runSsh(
         {
           host: target.host,
           port: target.port,
@@ -32,6 +45,7 @@ export function createSshRunner(
         command,
         stdin,
         timeoutMs,
-      ),
+      )
+    },
   }
 }

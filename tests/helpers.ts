@@ -22,6 +22,8 @@ export function createTestContext(overrides: Partial<AppConfig> = {}): TestConte
     isProduction: false,
     databasePath: path.join(dir, 'monitoring.sqlite'),
     dataDir: dir,
+    provisioningKeyDir: path.join(dir, 'ssh-keys'),
+    provisioningKeyInboxDir: path.join(dir, 'key-inbox'),
     backupsDir: path.join(dir, 'backups'),
     artifactsDir: path.join(dir, 'artifacts'),
     artifactCacheDir: path.join(dir, 'artifact-cache'),

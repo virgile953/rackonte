@@ -95,8 +95,10 @@ If SQLite reports corruption:
   installer, then confirm the old credential is revoked.
 - **Dashboard sessions:** revoke sessions in Better Auth/admin tooling; rotate TOTP if compromise is
   suspected.
-- **SSH keys:** replace files under `PROVISIONING_KEY_DIR`, update target `authorized_keys`, then
-  remove the old keys.
+- **SSH keys:** generate/upload or place a new deployment key under `PROVISIONING_KEY_DIR`, update
+  target `authorized_keys`, then remove the old key. Private keys are not included in SQLite backups
+  (only filename/public-key/fingerprint metadata is); back up the key directory separately and
+  reissue/reauthorize keys if lost.
 - **Application secrets:** `BETTER_AUTH_SECRET` invalidates sessions; `MACHINE_TOKEN_PEPPER`
   invalidates all machine credentials (plan a fleet re-enrollment); `ENCRYPTION_KEY` invalidates
   stored notification credentials.

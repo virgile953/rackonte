@@ -1,24 +1,32 @@
 import { randomUUID } from 'node:crypto'
-import { readdirSync } from 'node:fs'
+import { chmodSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import type { AppDatabase } from '@monitoring/database'
 import {
   agentReleases,
   machines,
   maintenanceSuppressions,
   provisioningJobs,
+  provisioningKeys,
 } from '@monitoring/database'
-import type { ProvisioningJobDTO } from '@monitoring/protocol'
+import type { ProvisioningCredentialDTO, ProvisioningJobDTO } from '@monitoring/protocol'
 import { DEFAULT_AVAILABILITY, PROTOCOL_VERSION } from '@monitoring/shared'
-import { and, desc, eq, inArray, isNull } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm'
 import type { AppConfig } from '../config.ts'
 import type { EventBus } from '../events.ts'
 import type { Logger } from '../logger.ts'
 import { initialSteps } from '../modules/provisioning/lifecycle.ts'
 import { isValidCredentialRef } from '../modules/provisioning/validation.ts'
+import {
+  evaluateDemonstrationExecution,
+  evaluateManagementEnabled,
+} from '../security/permissions.ts'
 import type { EnrollmentService } from './enrollment.ts'
 import { ProvisioningError } from './provisioning/errors.ts'
 import { ProvisioningHostKeys } from './provisioning/host-keys.ts'
+import { initialKeySteps, isValidKeyName } from './provisioning/keys.ts'
 import {
+  assertManagementEnabled,
   assertProvisioningEnabled,
   isAllowedHost,
   type ProvisioningTarget,
@@ -48,23 +56,171 @@ export class ProvisioningService {
   }
 
   validateTarget(target: ProvisioningTarget): void {
-    validateProvisioningTarget(this.config, target)
+    validateProvisioningTarget(this.config, target, (name) =>
+      Boolean(
+        this.db
+          .select({ name: provisioningKeys.name })
+          .from(provisioningKeys)
+          .where(eq(provisioningKeys.name, name))
+          .get(),
+      ),
+    )
   }
 
   listAllowedHosts(): string[] {
     return [...this.config.provisioningAllowedHosts]
   }
 
+  keyManagementEnabled(): boolean {
+    return (
+      evaluateManagementEnabled(this.config).allowed &&
+      evaluateDemonstrationExecution(this.config, 'provisioning').allowed
+    )
+  }
+
   listCredentialRefs(): string[] {
-    try {
-      return readdirSync(this.config.provisioningKeyDir, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && !entry.name.endsWith('.pub'))
-        .map((entry) => entry.name)
-        .filter((name) => isValidCredentialRef(name))
-        .sort()
-    } catch {
-      return []
+    return this.listKeys().map((key) => key.name)
+  }
+
+  listKeys(): ProvisioningCredentialDTO[] {
+    return this.db
+      .select()
+      .from(provisioningKeys)
+      .orderBy(asc(provisioningKeys.name))
+      .all()
+      .map((row) => ({
+        name: row.name,
+        publicKey: row.publicKey,
+        fingerprint: row.fingerprint,
+        keyType: row.keyType,
+        source: row.source === 'generated' || row.source === 'uploaded' ? row.source : 'external',
+        createdAt: row.createdAt,
+        createdBy: row.createdBy,
+      }))
+  }
+
+  async requestKeyGeneration(
+    input: { name: string },
+    requestedBy: string,
+  ): Promise<ProvisioningJobDTO> {
+    assertManagementEnabled(this.config)
+    const name = input.name.trim()
+    this.assertKeyNameAvailable(name)
+    return this.queueKeyJob('key.generate', { name, source: 'generated' }, requestedBy)
+  }
+
+  async requestKeyUpload(
+    input: { name: string; privateKey: string },
+    requestedBy: string,
+  ): Promise<ProvisioningJobDTO> {
+    assertManagementEnabled(this.config)
+    const name = input.name.trim()
+    this.assertKeyNameAvailable(name)
+    if (
+      !input.privateKey ||
+      input.privateKey.length > 65_536 ||
+      !input.privateKey.includes('PRIVATE KEY-----')
+    ) {
+      throw new ProvisioningError(
+        'invalid_private_key',
+        'Private key must be an unencrypted SSH private key',
+        422,
+      )
     }
+    const inboxDir = path.resolve(this.config.provisioningKeyInboxDir)
+    mkdirSync(inboxDir, { recursive: true, mode: 0o770 })
+    chmodSync(inboxDir, 0o770)
+    const inboxFile = `${randomUUID()}.upload`
+    const inboxPath = path.join(inboxDir, inboxFile)
+    writeFileSync(inboxPath, input.privateKey, { mode: 0o600, flag: 'wx' })
+    try {
+      chmodSync(inboxPath, 0o640)
+      return this.queueKeyJob('key.upload', { name, source: 'uploaded', inboxFile }, requestedBy)
+    } catch (error) {
+      try {
+        unlinkSync(inboxPath)
+      } catch {}
+      throw error
+    }
+  }
+
+  private assertKeyNameAvailable(name: string): void {
+    if (!isValidKeyName(name)) {
+      throw new ProvisioningError('invalid_key_name', 'Invalid SSH key name')
+    }
+    const existing = this.db
+      .select({ name: provisioningKeys.name })
+      .from(provisioningKeys)
+      .where(eq(provisioningKeys.name, name))
+      .get()
+    if (existing) {
+      throw new ProvisioningError('key_exists', 'An SSH key with this name already exists', 409)
+    }
+    const pending = this.db
+      .select({ params: provisioningJobs.params })
+      .from(provisioningJobs)
+      .where(
+        and(
+          eq(provisioningJobs.type, 'key'),
+          inArray(provisioningJobs.status, ['queued', 'running', 'retrying']),
+        ),
+      )
+      .all()
+    if (
+      pending.some((job) => {
+        const params = (job.params ?? {}) as { name?: unknown }
+        return params.name === name
+      })
+    ) {
+      throw new ProvisioningError(
+        'key_pending',
+        'A provisioning key operation with this name is already queued',
+        409,
+      )
+    }
+  }
+
+  private queueKeyJob(
+    action: 'key.generate' | 'key.upload',
+    params: Record<string, unknown>,
+    requestedBy: string,
+  ): ProvisioningJobDTO {
+    const jobId = randomUUID()
+    const now = Date.now()
+    this.db
+      .insert(provisioningJobs)
+      .values({
+        id: jobId,
+        type: 'key',
+        status: 'queued',
+        steps: initialKeySteps(),
+        action,
+        params,
+        requestedBy,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .run()
+    this.logger.info('provisioning.key.queued', {
+      jobId,
+      action,
+      name: String(params.name ?? ''),
+    })
+    this.bus.emit('provisioning.changed', { jobId })
+    return this.getJob(jobId)
+  }
+
+  private removeInboxFile(inboxFile: string): void {
+    if (
+      path.basename(inboxFile) !== inboxFile ||
+      !isValidCredentialRef(inboxFile) ||
+      !inboxFile.endsWith('.upload')
+    ) {
+      return
+    }
+    try {
+      unlinkSync(path.join(this.config.provisioningKeyInboxDir, inboxFile))
+    } catch {}
   }
 
   isAllowedHost(host: string): boolean {
@@ -374,6 +530,10 @@ export class ProvisioningService {
           .run()
       }
     })
+    if (row.type === 'key' && row.action === 'key.upload' && row.status === 'queued') {
+      const inboxFile = (row.params as { inboxFile?: unknown } | null)?.inboxFile
+      if (typeof inboxFile === 'string') this.removeInboxFile(inboxFile)
+    }
     this.bus.emit('provisioning.changed', { jobId: id })
     return this.getJob(id)
   }

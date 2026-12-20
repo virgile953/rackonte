@@ -193,7 +193,7 @@ test('discover signed releases, inspect notes, download verify, configure channe
     page.getByText(`Server ${fixtureServerVersion} improves release verification`),
   ).toBeVisible()
   await expect(page.getByText('Backup recommended before upgrading')).toBeVisible()
-  await expect(page.getByText('0011_software_updates').first()).toBeVisible()
+  await expect(page.getByText('0012_provisioning_keys').first()).toBeVisible()
   const commands = await page.locator('pre').first().textContent()
   expect(commands).toContain(`MONITORING_VERSION="${fixtureServerVersion}"`)
   expect(commands).toContain('docker compose pull')
@@ -594,7 +594,7 @@ test('native approval review, scheduled cancellation and recovery history use co
     from: serverVersion,
     target: fixtureServerVersion,
     digest,
-    migration: '0011_software_updates',
+    migration: '0012_provisioning_keys',
   }
   await page.route('**/api/v1/software-updates/overview', async (route) => {
     const response = await route.fetch()

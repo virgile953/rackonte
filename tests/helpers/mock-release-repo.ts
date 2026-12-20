@@ -292,7 +292,7 @@ export function makeServerEntry(input: {
     }),
     minimumServerVersion: input.minimumServerVersion ?? input.version,
     protocolRange: null,
-    databaseMigration: input.databaseMigration ?? '0011_software_updates',
+    databaseMigration: input.databaseMigration ?? '0012_provisioning_keys',
     upgradeNotes: 'Back up the database before upgrading.',
     rollbackNotes: 'Restore the pre-upgrade backup before rolling back.',
   }

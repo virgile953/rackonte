@@ -77,8 +77,10 @@ snapshot interval and heartbeat interval changes require an agent restart (known
 
 ## Provisioning
 
-1. Add the SSH credential file under `PROVISIONING_KEY_DIR` (dedicated deployment key, not a personal
-   key), with mode 0600 and ownership of the provisioner user.
+1. Use **Deployments → SSH provisioning → Generate key** or **Upload key**, or add a dedicated
+   deployment key file under `PROVISIONING_KEY_DIR` with mode 0600 and ownership of the provisioner
+   user (never a personal key). Authorize the displayed public key in the target's
+   `authorized_keys`.
 2. Add the target to `PROVISIONING_ALLOWED_HOSTS`.
 3. Scan the host key and compare the fingerprint with an independent source before approving it.
 4. Queue the installation. Watch persistent steps over WebSocket/Jobs. Success requires authenticated
