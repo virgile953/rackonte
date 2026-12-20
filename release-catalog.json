@@ -2,8 +2,55 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1797795893614,
+    "generatedAt": 1797796437544,
     "releases": [
+      {
+        "component": "agent",
+        "version": "0.8.0",
+        "channel": "stable",
+        "releaseId": "agent-0.8.0-e9f10b51ae6b",
+        "publishedAt": 1797796338000,
+        "sourceRevision": "e9f10b51ae6bf21e73ec78bec67a813f0c887399",
+        "notes": "# Rackonte Agent 0.8.0\n\n## Added\n\n- Added the capability-gated `self_uninstall` agent command. Agents advertise the optional\n  `self-uninstall` capability only when the installer-provided root helper and systemd path unit\n  are present and `localRestrictions.disableRemoteManagement` is not enabled.\n- A `self_uninstall` command writes a marker under the agent data directory\n  (`/var/lib/monitoring-agent/uninstall-request`). The root\n  `rackonte-agent-uninstall.path` unit invokes the helper, which waits briefly so the command\n  acknowledgement reaches the server, then stops and disables the agent service and removes the\n  service/alias/path units, binary, symlinks, helper directory, configuration, data directory and\n  `monitoring-agent` service account. The agent itself remains unprivileged.\n- The updated installer and SSH provisioning install the root helper at\n  `/usr/local/lib/rackonte-agent/uninstall-agent` along with\n  `rackonte-agent-uninstall.service` and `rackonte-agent-uninstall.path`.\n\n## Compatibility\n\n- Agent version `0.8.0` on the stable channel for Linux AMD64 and ARM64.\n- Agent protocol `1`; compatible with Rackonte Server `0.3.0` and existing enrolled machine\n  identities, credentials, local configuration and local restrictions.\n- No database migration or server API change is required for the agent itself. Server `0.3.0`\n  requires the agent to advertise both `commands` and `self-uninstall` before sending the command;\n  older agents and agents without the helper continue working normally and are eligible for the\n  explicit server-side local-only removal fallback.\n- A normal binary update does not install the helper or its systemd units. Existing hosts must be\n  provisioned/installed with the updated installer (or have the helper files and units installed\n  manually and the path unit enabled) before `self-uninstall` is advertised.\n- `localRestrictions.disableRemoteManagement: true` rejects remote self-uninstall locally and hides\n  the `self-uninstall` capability.\n\n## Upgrade instructions\n\n1. Download and verify the required Linux AMD64 or ARM64 `0.8.0` artifact from the signed release\n   inventory.\n2. Deploy it to selected eligible machines through the existing rollout or SSH provisioning\n   workflow. Keep the existing `/etc/monitoring-agent/agent.json` identity, credentials and local\n   configuration.\n3. To enable dashboard self-uninstall on existing machines, install the new helper and units from\n   the updated installer/provisioning flow (or manually install\n   `/usr/local/lib/rackonte-agent/uninstall-agent`,\n   `/etc/systemd/system/rackonte-agent-uninstall.service` and\n   `/etc/systemd/system/rackonte-agent-uninstall.path` as root, then enable `--now` the path unit).\n4. Verify `monitoring-agent --version` reports `0.8.0` and inspect the machine capabilities in the\n   dashboard; `self-uninstall` should appear only when the helper is installed and remote management\n   is not locally disabled.\n5. The helper intentionally purges the host agent configuration, buffered data and service account\n   when a server-initiated self-uninstall is acknowledged. Use the dashboard's **Delete locally\n   only** option if the agent should remain installed.\n\n## Rollback considerations\n\nRetain the previously verified `0.7.0` agent artifact before rolling out. If needed, use the\nexisting agent rollout rollback workflow to return eligible machines to `0.7.0`; machine identity,\ncredentials and local configuration are preserved. The helper units may remain installed after a\nbinary rollback but are inert because `0.7.0` neither advertises nor writes the marker for\n`self_uninstall`.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-agent-linux-amd64-amd64",
+            "name": "monitoring-agent-linux-amd64",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "0ec8420a95d5f5bf415840c78ca00b966df13c31c8f14219d69fe002b2ec68aa",
+            "sizeBytes": 8069280,
+            "artifactFile": "monitoring-agent-linux-amd64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.8.0/monitoring-agent-linux-amd64"
+          },
+          {
+            "id": "monitoring-agent-linux-arm64-arm64",
+            "name": "monitoring-agent-linux-arm64",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "eca85e84ed172acfd5bf78509b2647dd7360034cf73ad240f0b5f8e383765826",
+            "sizeBytes": 7471264,
+            "artifactFile": "monitoring-agent-linux-arm64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.8.0/monitoring-agent-linux-arm64"
+          }
+        ],
+        "minimumServerVersion": null,
+        "protocolRange": {
+          "minimum": 1,
+          "maximum": 1
+        },
+        "databaseMigration": null,
+        "upgradeNotes": "# Rackonte Agent 0.8.0\n\n## Added\n\n- Added the capability-gated `self_uninstall` agent command. Agents advertise the optional\n  `self-uninstall` capability only when the installer-provided root helper and systemd path unit\n  are present and `localRestrictions.disableRemoteManagement` is not enabled.\n- A `self_uninstall` command writes a marker under the agent data directory\n  (`/var/lib/monitoring-agent/uninstall-request`). The root\n  `rackonte-agent-uninstall.path` unit invokes the helper, which waits briefly so the command\n  acknowledgement reaches the server, then stops and disables the agent service and removes the\n  service/alias/path units, binary, symlinks, helper directory, configuration, data directory and\n  `monitoring-agent` service account. The agent itself remains unprivileged.\n- The updated installer and SSH provisioning install the root helper at\n  `/usr/local/lib/rackonte-agent/uninstall-agent` along with\n  `rackonte-agent-uninstall.service` and `rackonte-agent-uninstall.path`.\n\n## Compatibility\n\n- Agent version `0.8.0` on the stable channel for Linux AMD64 and ARM64.\n- Agent protocol `1`; compatible with Rackonte Server `0.3.0` and existing enrolled machine\n  identities, credentials, local configuration and local restrictions.\n- No database migration or server API change is required for the agent itself. Server `0.3.0`\n  requires the agent to advertise both `commands` and `self-uninstall` before sending the command;\n  older agents and agents without the helper continue working normally and are eligible for the\n  explicit server-side local-only removal fallback.\n- A normal binary update does not install the helper or its systemd units. Existing hosts must be\n  provisioned/installed with the updated installer (or have the helper files and units installed\n  manually and the path unit enabled) before `self-uninstall` is advertised.\n- `localRestrictions.disableRemoteManagement: true` rejects remote self-uninstall locally and hides\n  the `self-uninstall` capability.\n\n## Upgrade instructions\n\n1. Download and verify the required Linux AMD64 or ARM64 `0.8.0` artifact from the signed release\n   inventory.\n2. Deploy it to selected eligible machines through the existing rollout or SSH provisioning\n   workflow. Keep the existing `/etc/monitoring-agent/agent.json` identity, credentials and local\n   configuration.\n3. To enable dashboard self-uninstall on existing machines, install the new helper and units from\n   the updated installer/provisioning flow (or manually install\n   `/usr/local/lib/rackonte-agent/uninstall-agent`,\n   `/etc/systemd/system/rackonte-agent-uninstall.service` and\n   `/etc/systemd/system/rackonte-agent-uninstall.path` as root, then enable `--now` the path unit).\n4. Verify `monitoring-agent --version` reports `0.8.0` and inspect the machine capabilities in the\n   dashboard; `self-uninstall` should appear only when the helper is installed and remote management\n   is not locally disabled.\n5. The helper intentionally purges the host agent configuration, buffered data and service account\n   when a server-initiated self-uninstall is acknowledged. Use the dashboard's **Delete locally\n   only** option if the agent should remain installed.\n\n## Rollback considerations\n\nRetain the previously verified `0.7.0` agent artifact before rolling out. If needed, use the\nexisting agent rollout rollback workflow to return eligible machines to `0.7.0`; machine identity,\ncredentials and local configuration are preserved. The helper units may remain installed after a\nbinary rollback but are inert because `0.7.0` neither advertises nor writes the marker for\n`self_uninstall`.\n",
+        "rollbackNotes": "Roll back through the existing rollout mechanism to a previously verified agent release.",
+        "signingKeyId": "ed25519:d29560bdd9437f40"
+      },
       {
         "component": "server",
         "version": "0.3.0",
@@ -84,9 +131,10 @@
         ]
       }
     ],
-    "generation": 1,
-    "distribution": "rackonte-official"
+    "generation": 2,
+    "distribution": "rackonte-official",
+    "previousGenerationSha256": "70df35274f8366569d30e9fa65a863e52af18322ad9c0c577c7c8e5379ff1d59"
   },
-  "signature": "pVT6HJLusMxFxfZmwPtVDJ1t/v/YusDxodqeIfXwTLUfq5cD1Q0Qtc7yhmEUOHjx2Yma4fOmt7ALNeQRuXOSDw==",
+  "signature": "I3HdD1Clhst+sZ7tcvqgS4ANoTBNOF5tQ2Qyqp2WQDspVGL8gIKlwwQ9VZPlkygA9BUwckvxIeoISkUM1OOmAA==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
