@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "payload": {
+    "schemaVersion": 1,
+    "generatedAt": 1797795893614,
+    "releases": [
+      {
+        "component": "server",
+        "version": "0.3.0",
+        "channel": "stable",
+        "releaseId": "server-0.3.0-a4b48632f135",
+        "publishedAt": 1797795733000,
+        "sourceRevision": "a4b48632f1356eaf8e83b1d11b51d27b17d102fe",
+        "notes": "# Rackonte Server 0.3.0\n\n## Added\n\n- Administrators with a fresh session can delete a machine from the dashboard with an explicit\n  confirmation dialog. The default action asks the connected agent to uninstall itself and waits\n  for its acknowledgement before revoking credentials, disconnecting the socket and removing the\n  machine and all machine-scoped local data.\n- The deletion workflow exposes an explicit local-only fallback (`DELETE /api/v1/machines/:id`\n  with `{\"force\":true}`) for offline, unreachable, locally restricted or older agents that cannot\n  self-uninstall. The agent stays installed on the host in that case.\n\n## Improved\n\n- Machine deletion now removes every machine-scoped record, including non-cascading latency\n  rollups, provisioning jobs and enrollment token references, plus in-memory telemetry process\n  state. Deletion audit records include whether the agent was uninstalled and whether local-only\n  removal was used.\n- Agent installation scripts and provisioning now install the root uninstall helper and\n  `rackonte-agent-uninstall.path` unit used by the capability-gated `self_uninstall` command.\n  Existing agents without that helper continue to work and remain deletable with local-only\n  removal.\n\n## Fixed\n\n- No user-facing fixes are included in this release.\n\n## Compatibility\n\n- Server version `0.3.0` on the stable channel.\n- Compatible with Rackonte Agent `0.8.0` and existing enrolled machine identities, credentials,\n  local configuration and local restrictions. Agent protocol `1` and API `v1` are unchanged.\n- Database migration remains `0011_software_updates`; there is no new schema migration. Native,\n  Docker and Dokploy deployments are supported.\n- Machine deletion by default requires an agent that advertises `commands` and `self-uninstall`.\n  Older agents, offline agents and agents with `localRestrictions.disableRemoteManagement: true`\n  reject or lack remote self-uninstall and require explicit local-only removal from the server.\n- Existing hosts need the updated installer/provisioning flow (or manual helper installation) to\n  receive the root uninstall helper; updating only the agent binary does not install it.\n\n## Upgrade instructions\n\n- Back up and verify SQLite before upgrading, preserve existing environment configuration,\n  secrets, trust keys and persistent volumes, and keep the previous server archive/image and\n  coordinator backup for rollback.\n- Native coordinator installations can stage, review and approve the signed `0.3.0` release through\n  the existing approved-update workflow. Docker and Dokploy deployments should pin the new server\n  image version and verify `/api/v1/ready`, authentication, machine telemetry and release\n  inventory after replacement.\n- After upgrading the server, update agents to `0.8.0` and install the updated helper on hosts that\n  should support remote self-uninstall.\n\n## Rollback considerations\n\n- This release adds no database migration, but retain a verified pre-upgrade SQLite backup as with\n  any upgrade. If a rollback is required, stop the server, restore the backup when needed and\n  start the retained `0.2.1` archive/image.\n- Agent rollback is independent: retain the previous verified agent artifact and use the existing\n  agent rollout rollback workflow, which preserves machine identity, local configuration and\n  buffered data. Rolling back the server does not remove agents' installed uninstall helpers.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "0b84c58020f6dee8a189cb698cee604e6aa9f68fb316b7866efd179d4fdb25a2",
+            "sizeBytes": 1626572,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.0/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "ec1989ddb08538adef154ff567b2641fbed305c41d3174444b03cfa9a794d831",
+            "sizeBytes": 1626576,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.3.0/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.3.0",
+        "protocolRange": null,
+        "databaseMigration": "0011_software_updates",
+        "upgradeNotes": "# Rackonte Server 0.3.0\n\n## Added\n\n- Administrators with a fresh session can delete a machine from the dashboard with an explicit\n  confirmation dialog. The default action asks the connected agent to uninstall itself and waits\n  for its acknowledgement before revoking credentials, disconnecting the socket and removing the\n  machine and all machine-scoped local data.\n- The deletion workflow exposes an explicit local-only fallback (`DELETE /api/v1/machines/:id`\n  with `{\"force\":true}`) for offline, unreachable, locally restricted or older agents that cannot\n  self-uninstall. The agent stays installed on the host in that case.\n\n## Improved\n\n- Machine deletion now removes every machine-scoped record, including non-cascading latency\n  rollups, provisioning jobs and enrollment token references, plus in-memory telemetry process\n  state. Deletion audit records include whether the agent was uninstalled and whether local-only\n  removal was used.\n- Agent installation scripts and provisioning now install the root uninstall helper and\n  `rackonte-agent-uninstall.path` unit used by the capability-gated `self_uninstall` command.\n  Existing agents without that helper continue to work and remain deletable with local-only\n  removal.\n\n## Fixed\n\n- No user-facing fixes are included in this release.\n\n## Compatibility\n\n- Server version `0.3.0` on the stable channel.\n- Compatible with Rackonte Agent `0.8.0` and existing enrolled machine identities, credentials,\n  local configuration and local restrictions. Agent protocol `1` and API `v1` are unchanged.\n- Database migration remains `0011_software_updates`; there is no new schema migration. Native,\n  Docker and Dokploy deployments are supported.\n- Machine deletion by default requires an agent that advertises `commands` and `self-uninstall`.\n  Older agents, offline agents and agents with `localRestrictions.disableRemoteManagement: true`\n  reject or lack remote self-uninstall and require explicit local-only removal from the server.\n- Existing hosts need the updated installer/provisioning flow (or manual helper installation) to\n  receive the root uninstall helper; updating only the agent binary does not install it.\n\n## Upgrade instructions\n\n- Back up and verify SQLite before upgrading, preserve existing environment configuration,\n  secrets, trust keys and persistent volumes, and keep the previous server archive/image and\n  coordinator backup for rollback.\n- Native coordinator installations can stage, review and approve the signed `0.3.0` release through\n  the existing approved-update workflow. Docker and Dokploy deployments should pin the new server\n  image version and verify `/api/v1/ready`, authentication, machine telemetry and release\n  inventory after replacement.\n- After upgrading the server, update agents to `0.8.0` and install the updated helper on hosts that\n  should support remote self-uninstall.\n\n## Rollback considerations\n\n- This release adds no database migration, but retain a verified pre-upgrade SQLite backup as with\n  any upgrade. If a rollback is required, stop the server, restore the backup when needed and\n  start the retained `0.2.1` archive/image.\n- Agent rollback is independent: retain the previous verified agent artifact and use the existing\n  agent rollout rollback workflow, which preserves machine identity, local configuration and\n  buffered data. Rolling back the server does not remove agents' installed uninstall helpers.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3.0",
+            "digest": "sha256:22618e1b067fbfc2f54aa91a279a873f0c142faa180ace3d9503faabda15a719",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.3",
+            "digest": "sha256:22618e1b067fbfc2f54aa91a279a873f0c142faa180ace3d9503faabda15a719",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:22618e1b067fbfc2f54aa91a279a873f0c142faa180ace3d9503faabda15a719",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
+      }
+    ],
+    "generation": 1,
+    "distribution": "rackonte-official"
+  },
+  "signature": "pVT6HJLusMxFxfZmwPtVDJ1t/v/YusDxodqeIfXwTLUfq5cD1Q0Qtc7yhmEUOHjx2Yma4fOmt7ALNeQRuXOSDw==",
+  "signingKeyId": "ed25519:d29560bdd9437f40"
+}
