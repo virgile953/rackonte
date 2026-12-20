@@ -125,7 +125,10 @@ transition and uncertain downgrade path as manual. Unattended automatic installa
    `RACKONTE_ROOT`, `RACKONTE_DATABASE_PATH`, `RACKONTE_UPDATER_STATE_DIR`,
    `RACKONTE_UPDATER_SOCKET`, `RACKONTE_UPDATER_INBOX`, `RACKONTE_HEALTH_URL`,
    `RACKONTE_SERVICE`, `RACKONTE_PROVISIONER_SERVICE`, `RACKONTE_SYSTEMCTL`. For a non-loopback
-   listener set `RACKONTE_HEALTH_URL` to the local listener used by the proxy.
+   listener set `RACKONTE_HEALTH_URL` to the local listener used by the proxy. While the
+   application service is stopped, the coordinator temporarily binds a maintenance listener on the
+   host and port from `RACKONTE_HEALTH_URL` (default `http://127.0.0.1:3000`) and releases it
+   before starting the application again.
 3. For legacy `manual` policy (or no policy file), stage the signed release-catalog.json, matching
    native archive and independently trusted public.pem in /etc/rackonte/updater. Only the operator
    may write here. Review the exact release,
@@ -160,13 +163,24 @@ transition and uncertain downgrade path as manual. Unattended automatic installa
    approval, signature, digest, storage, migration journal and active jobs. The local coordinator
    can continue scheduled work when the dashboard is down. No session credentials are stored.
 5. The coordinator prepares the release before stopping the service. It compares migrations,
-   creates a private SQLite VACUUM INTO backup, reopens it and verifies integrity and schema.
-   The backup is named with the request UUID and .sqlite suffix in coordinator state. Ordinary
-   retention never deletes these files. Keep them through recovery and remove only after
-   explicit operator review. Back up environment files and encryption keys separately.
-   Activation uses an atomic symlink rename. Success requires expected health version,
-   protocol, reachable database and unchanged schema. One compatible application recovery
-   is attempted. Database restore is always manual.
+   then stops the application and serves a temporary maintenance page for browser navigations
+   and a `GET /api/v1/update-progress` JSON endpoint while maintenance is active. Other requests
+   receive `503 server_updating` with `retry-after: 2`; responses carry the
+   `x-rackonte-maintenance: 1` header so the dashboard can recognise the maintenance listener.
+   The page polls progress every second, shows the current stage and progress bar, and reloads
+   automatically once the application responds again. It exposes no session credentials or
+   secrets.
+   The coordinator runs the private SQLite `VACUUM INTO` backup and its integrity/schema
+   verification in a separate low-priority worker process, keeping the maintenance listener
+   responsive during multi-minute backups. The backup is named with the request UUID and
+   `.sqlite` suffix in coordinator state. Ordinary retention never deletes these files. Keep
+   them through recovery and remove only after explicit operator review. Back up environment
+   files and encryption keys separately. Activation uses an atomic symlink rename and stops the
+   maintenance listener before starting the new release. Success requires expected health
+   version, protocol, reachable database and unchanged schema. During checks, and during one
+   compatible application recovery, the maintenance page reports the current stage (including
+   rollback and recovered states) until the application is reachable again. Database restore
+   is always manual.
 6. If the dashboard is unavailable, inspect `journalctl -u rackonte-updater.service`,
    `journalctl -u rackonte.service`, the current symlink and the updates and transitions tables
    in /var/lib/rackonte-updater/history.db using a read-only SQLite client. Preserve these files.

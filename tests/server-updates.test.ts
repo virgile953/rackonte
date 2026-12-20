@@ -60,6 +60,143 @@ for (const outcome of ['completed', 'recovered', 'intervention', 'cancelled', 'f
   })
 }
 
+test('lifecycle awaits async backup and exposes maintenance progress without blocking', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rackonte-'))
+  const path = join(dir, 'journal.db')
+  const plan = { target: '0.1.2', from: '0.1.1', digest: 'b'.repeat(64), migration: '0012' }
+  const order: Order = {
+    action: 'install',
+    id: crypto.randomUUID(),
+    actor: 'admin',
+    target: plan.target,
+    digest: plan.digest,
+    at: Date.now(),
+    confirmed: true,
+  }
+  let markStarted!: () => void
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve
+  })
+  let markFinished!: () => void
+  const finished = new Promise<void>((resolve) => {
+    markFinished = resolve
+  })
+  const adapter = {
+    inspect: () => plan,
+    prepare() {},
+    async stop() {},
+    backup() {
+      markStarted()
+      return finished
+    },
+    activate() {},
+    async start() {},
+    compatible: () => true,
+  }
+  const manager = new Lifecycle(path, adapter)
+  try {
+    manager.submit(order)
+    const tick = manager.tick()
+    await started
+    expect(manager.progress()).toMatchObject({
+      active: true,
+      stage: 'backup',
+      previous: '0.1.1',
+      target: '0.1.2',
+    })
+    markFinished()
+    await tick
+    expect(manager.progress().stage).toBe('completed')
+    expect(manager.progress().active).toBe(false)
+    expect(manager.status().history).toMatchObject([{ stage: 'completed' }])
+  } finally {
+    manager.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('maintenance responses serve progress JSON, a progress page and retryable 503s', async () => {
+  const { UPDATE_PROGRESS_PATH, maintenanceResponse, startMaintenanceServer } = await import(
+    '../apps/server/src/services/server-updates/maintenance.ts'
+  )
+  const progress = {
+    active: true,
+    stage: 'backup' as const,
+    previous: '0.3.1',
+    target: '0.3.2',
+    at: 1_700_000_000_000,
+    updatedAt: 1_700_000_001_000,
+    serverTime: 1_700_000_002_000,
+  }
+  const json = maintenanceResponse(
+    new Request(`http://localhost${UPDATE_PROGRESS_PATH}`, {
+      headers: { accept: 'application/json' },
+    }),
+    () => progress,
+  )
+  expect(json.status).toBe(200)
+  expect(json.headers.get('x-rackonte-maintenance')).toBe('1')
+  expect(json.headers.get('cache-control')).toContain('no-store')
+  expect(await json.json()).toEqual(progress)
+  const head = maintenanceResponse(
+    new Request(`http://localhost${UPDATE_PROGRESS_PATH}`, { method: 'HEAD' }),
+    () => progress,
+  )
+  expect(head.status).toBe(200)
+  expect(head.headers.get('x-rackonte-maintenance')).toBe('1')
+  expect(await head.text()).toBe('')
+
+  const page = maintenanceResponse(
+    new Request('http://localhost/', { headers: { accept: 'text/html' } }),
+    () => progress,
+  )
+  expect(page.status).toBe(200)
+  expect(page.headers.get('content-type')).toContain('text/html')
+  expect(page.headers.get('content-security-policy')).toContain("default-src 'none'")
+  const html = await page.text()
+  expect(html).toContain('role="progressbar"')
+  expect(html).toContain('Backing up data')
+  expect(html).toContain('"stage":"backup"')
+
+  const unavailable = maintenanceResponse(
+    new Request('http://localhost/api/v1/ready', { headers: { accept: 'application/json' } }),
+    () => progress,
+  )
+  expect(unavailable.status).toBe(503)
+  expect(unavailable.headers.get('retry-after')).toBe('2')
+  expect(unavailable.headers.get('x-rackonte-maintenance')).toBe('1')
+  expect(await unavailable.json()).toMatchObject({ error: { code: 'server_updating' } })
+  const favicon = maintenanceResponse(
+    new Request('http://localhost/favicon.ico', { method: 'GET' }),
+    () => progress,
+  )
+  expect(favicon.status).toBe(204)
+
+  let current = progress
+  const server = startMaintenanceServer({
+    hostname: '127.0.0.1',
+    port: 0,
+    progress: () => current,
+  })
+  try {
+    const base = `http://127.0.0.1:${server.port}`
+    const first = await fetch(`${base}${UPDATE_PROGRESS_PATH}`, {
+      headers: { accept: 'application/json' },
+    })
+    expect(first.status).toBe(200)
+    expect(first.headers.get('x-rackonte-maintenance')).toBe('1')
+    expect(await first.json()).toMatchObject({ stage: 'backup' })
+    current = { ...progress, stage: 'activating', updatedAt: progress.updatedAt + 2000 }
+    const second = await fetch(`${base}${UPDATE_PROGRESS_PATH}`)
+    expect(await second.json()).toMatchObject({ stage: 'activating' })
+    const navigation = await fetch(`${base}/`, { headers: { accept: 'text/html' } })
+    expect(navigation.status).toBe(200)
+    expect(await navigation.text()).toContain('role="progressbar"')
+  } finally {
+    server.stop(true)
+  }
+})
+
 test('notification observations are deduplicated and demo never consults the coordinator', async () => {
   const { createTestContext } = await import('./helpers.ts')
   const { notificationDestinations, notificationJobs } = await import(

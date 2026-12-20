@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { api, queryKeys } from '@/lib/api'
+import { MaintenanceProgress, useMaintenanceProgress } from './maintenance-progress'
 
 interface Plan {
   from: string
@@ -70,6 +71,7 @@ export function ServerControl({ server }: { server: ServerUpdateSummaryDTO }) {
   const data = status.data
   const latest = data?.history[0]
   const active = latest && !terminal.includes(latest.stage)
+  const maintenance = useMaintenanceProgress(Boolean(status.error || active))
   const prepare = useMutation({
     mutationFn: () =>
       api.post<{ plan: Plan }>(`${url}/prepare`, {
@@ -187,11 +189,30 @@ export function ServerControl({ server }: { server: ServerUpdateSummaryDTO }) {
       </CardHeader>
       <CardContent className="space-y-3 text-xs" aria-live="polite">
         {status.error ? (
-          <p role="status">
-            Server restarting or reconnecting — elapsed {elapsed}s. Rackonte will reconnect with
-            bounded retries. If this continues, inspect the coordinator journal and service status;
-            the verified backup is preserved.
-          </p>
+          <div className="space-y-2">
+            {maintenance.data ? (
+              <MaintenanceProgress progress={maintenance.data} elapsed={elapsed} />
+            ) : null}
+            <p role="status">
+              Server restarting or reconnecting — elapsed {elapsed}s. Rackonte will reconnect with
+              bounded retries. If this continues, inspect the coordinator journal and service
+              status; the verified backup is preserved.
+            </p>
+          </div>
+        ) : null}
+        {active && latest && !status.error ? (
+          <MaintenanceProgress
+            progress={{
+              active: true,
+              stage: latest.stage,
+              previous: latest.previous,
+              target: latest.target,
+              at: latest.at,
+              updatedAt: latest.updated,
+              serverTime: Date.now(),
+            }}
+            elapsed={elapsed}
+          />
         ) : null}
         {prepare.error ? (
           <p role="alert" className="text-destructive">
