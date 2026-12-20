@@ -201,6 +201,12 @@ const serverMessages = {
     payload: {},
     deadline: fixtureTime + 45_000,
   }),
+  'command_self_uninstall.json': serverCommand({
+    requestId: 'command-self-uninstall',
+    command: 'self_uninstall',
+    payload: { requestedBy: 'user-0001' },
+    deadline: fixtureTime + 45_000,
+  }),
   'command_speedtest_start.json': serverCommand({
     requestId: 'command-speedtest-start',
     command: 'speedtest_start',

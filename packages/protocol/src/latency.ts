@@ -49,6 +49,7 @@ export const AgentCommandKinds = [
   'speedtest_start',
   'speedtest_cancel',
   'speedtest_probe',
+  'self_uninstall',
 ] as const
 export type AgentCommandKind = (typeof AgentCommandKinds)[number]
 

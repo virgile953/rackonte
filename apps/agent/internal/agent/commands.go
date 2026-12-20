@@ -102,6 +102,18 @@ func (runtime *Runtime) handleCommand(command protocol.AgentCommand) {
 			break
 		}
 		result = map[string]any{"testId": testID, "cancelled": true}
+	case "self_uninstall":
+		requestedBy, _ := command.Payload["requestedBy"].(string)
+		cfg := runtime.cfg.Load()
+		commandErr = requestSelfUninstall(
+			cfg,
+			defaultUninstallPaths(cfg),
+			command.RequestID,
+			requestedBy,
+		)
+		if commandErr == nil {
+			result = map[string]any{"requested": true}
+		}
 	default:
 		commandErr = fmt.Errorf("unsupported command %q", command.Command)
 	}

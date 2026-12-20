@@ -349,7 +349,7 @@ func (runtime *Runtime) buildAnnouncement() protocol.Announcement {
 		Collectors:             runtime.collectorsSnapshot(),
 		Interfaces:             interfaces,
 		Tailscale:              tailscale,
-		Capabilities:           []string{"commands", "latency", "speedtest", "speedtest-fallback", "wol-relay", protocol.MonitoringConfigCapability},
+		Capabilities:           agentCapabilities(runtime.cfg.Load(), defaultUninstallPaths(runtime.cfg.Load())),
 		ActiveMonitoringConfig: runtime.activeMonitoringConfigSummary(),
 	}
 }

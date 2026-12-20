@@ -669,6 +669,10 @@ func TestDecodeTypeScriptServerMessages(t *testing.T) {
 				if command.Command != "speedtest_probe" || len(ports) != 2 || ports[1] != float64(5202) {
 					t.Errorf("probe command = %+v", command)
 				}
+			case "command_self_uninstall.json":
+				if command.Command != "self_uninstall" || command.Payload["requestedBy"] != "user-0001" {
+					t.Errorf("self_uninstall command = %+v", command)
+				}
 			case "command_refresh_inventory.json", "command_refresh_collectors.json",
 				"command_refresh_services.json", "command_refresh_containers.json",
 				"command_refresh_updates.json", "command_latency_refresh.json":
