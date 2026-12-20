@@ -33,7 +33,7 @@ const approval = z
     digest: z.string().regex(/^[a-f0-9]{64}$/),
     migration: z.string().min(1),
     workers: z.boolean(),
-    recovery: z.literal('unchanged-schema'),
+    recovery: z.enum(['unchanged-schema', 'manual-restore']),
     protocol: z.literal(1),
     manualActions: z.literal(false),
   })
@@ -50,6 +50,7 @@ export const policySchema = z
       .default(['stable']),
     catalogUrl: z.string().min(1).max(2048).optional(),
     allowInsecureHttp: z.boolean().optional(),
+    allowDatabaseMigrations: z.boolean().default(false),
     planTtlMinutes: z.number().int().min(5).max(240).optional(),
     trustedKeyFiles: z.array(z.string().min(1).max(128)).min(1).max(10).optional(),
   })
@@ -131,6 +132,104 @@ function schema(db: Database) {
     db.query('select name,sql from sqlite_schema where sql is not null order by name').all(),
   ])
 }
+function readMigrationSql(folder: string, tag: string): string {
+  check(/^[0-9A-Za-z._-]+$/.test(tag), 'Invalid migration tag in release journal')
+  try {
+    return readFileSync(join(folder, `${tag}.sql`), 'utf8')
+  } catch {
+    throw Error('Release migration file is missing')
+  }
+}
+function validateDatabaseMigrations(
+  currentDir: string,
+  targetDir: string,
+  migration: string,
+  allowMigrations: boolean,
+) {
+  const currentFolder = join(currentDir, 'packages/database/migrations')
+  const targetFolder = join(targetDir, 'packages/database/migrations')
+  const targetJournal = json(join(targetFolder, 'meta/_journal.json')) as {
+    entries: Array<{
+      idx: number
+      version: string
+      when: number
+      tag: string
+      breakpoints?: boolean
+    }>
+  }
+  check(
+    Array.isArray(targetJournal.entries) && targetJournal.entries.length > 0,
+    'Release migration journal is invalid',
+  )
+  check(
+    targetJournal.entries.at(-1)?.tag === migration,
+    'Release migration does not match target manifest',
+  )
+  if (Bun.spawnSync(['/usr/bin/diff', '-qr', currentFolder, targetFolder]).success) return
+  check(allowMigrations, 'Database migrations changed; manual upgrade required')
+  const currentJournal = json(join(currentFolder, 'meta/_journal.json')) as {
+    entries: typeof targetJournal.entries
+  }
+  check(
+    Array.isArray(currentJournal.entries) &&
+      currentJournal.entries.length <= targetJournal.entries.length,
+    'Release cannot remove database migrations',
+  )
+  for (let index = 0; index < currentJournal.entries.length; index++) {
+    const currentEntry = currentJournal.entries[index]!
+    const targetEntry = targetJournal.entries[index]
+    check(
+      targetEntry && JSON.stringify(currentEntry) === JSON.stringify(targetEntry),
+      'Release modifies existing database migrations',
+    )
+    check(
+      readMigrationSql(currentFolder, currentEntry.tag) ===
+        readMigrationSql(targetFolder, currentEntry.tag),
+      'Release modifies existing database migrations',
+    )
+  }
+  check(
+    targetJournal.entries.length > currentJournal.entries.length,
+    'Database migrations changed; manual upgrade required',
+  )
+  let previousWhen = currentJournal.entries.at(-1)?.when ?? Number.NEGATIVE_INFINITY
+  for (let index = currentJournal.entries.length; index < targetJournal.entries.length; index++) {
+    const entry = targetJournal.entries[index]!
+    check(entry.idx === index, 'Release migration journal is not contiguous')
+    check(
+      Number.isSafeInteger(entry.when) && entry.when > previousWhen,
+      'Release migration ordering is invalid',
+    )
+    previousWhen = entry.when
+    check(readMigrationSql(targetFolder, entry.tag).trim().length > 0, 'Release migration is empty')
+  }
+}
+function migrationLedgerMatches(source: string, releaseDir: string, migration: string): boolean {
+  try {
+    const folder = join(releaseDir, 'packages/database/migrations')
+    const journal = json(join(folder, 'meta/_journal.json')) as {
+      entries: Array<{ tag: string; when: number }>
+    }
+    if (!Array.isArray(journal.entries) || journal.entries.at(-1)?.tag !== migration) return false
+    const expected = journal.entries.map((entry) => ({
+      hash: createHash('sha256').update(readMigrationSql(folder, entry.tag)).digest('hex'),
+      created_at: entry.when,
+    }))
+    const actual = database(source, (db) =>
+      db.query('select hash, created_at from __drizzle_migrations order by created_at asc').all(),
+    ) as Array<{ hash: string; created_at: number }>
+    return (
+      actual.length === expected.length &&
+      actual.every(
+        (row, index) =>
+          row.hash === expected[index]?.hash &&
+          Number(row.created_at) === expected[index]?.created_at,
+      )
+    )
+  } catch {
+    return false
+  }
+}
 function isWithin(root: string, candidate: string) {
   return candidate === root || candidate.startsWith(`${root}/`)
 }
@@ -168,7 +267,8 @@ export function loadCoordinatorPolicy(inbox: string): CoordinatorPolicy | null {
 export function coordinatorPolicySummary(inbox: string) {
   try {
     const policy = loadCoordinatorPolicy(inbox)
-    if (!policy) return { configured: false, mode: 'manual' as const }
+    if (!policy)
+      return { configured: false, mode: 'manual' as const, allowDatabaseMigrations: false }
     return {
       configured: true,
       mode: policy.mode,
@@ -177,9 +277,15 @@ export function coordinatorPolicySummary(inbox: string) {
         policy.catalogUrl || existsSync(join(inbox, 'release-catalog.json')),
       ),
       dashboardApproved: policy.mode === 'dashboard-approved',
+      allowDatabaseMigrations: policy.allowDatabaseMigrations,
     }
   } catch {
-    return { configured: true, mode: 'invalid' as const, dashboardApproved: false }
+    return {
+      configured: true,
+      mode: 'invalid' as const,
+      dashboardApproved: false,
+      allowDatabaseMigrations: false,
+    }
   }
 }
 
@@ -271,7 +377,13 @@ function archivePaths(archive: string) {
   }
 }
 
-function validateExtractedRelease(dir: string, current: string, target: string, migration: string) {
+function validateExtractedRelease(
+  dir: string,
+  current: string,
+  target: string,
+  migration: string,
+  allowMigrations: boolean,
+) {
   const manifest = json(join(dir, 'version.json')) as {
     server: string
     databaseMigration: string
@@ -289,15 +401,7 @@ function validateExtractedRelease(dir: string, current: string, target: string, 
     (json(join(dir, 'RELEASE.json')) as { version?: string }).version === target,
     'Release manifest version mismatch',
   )
-  check(
-    Bun.spawnSync([
-      '/usr/bin/diff',
-      '-qr',
-      join(current, 'packages/database/migrations'),
-      join(dir, 'packages/database/migrations'),
-    ]).success,
-    'Database migrations changed; manual upgrade required',
-  )
+  validateDatabaseMigrations(current, dir, migration, allowMigrations)
 }
 
 function extractArchive(archive: string, dest: string) {
@@ -450,10 +554,12 @@ export async function prepareCoordinatorRelease(input: {
       policy.allowedChannels.includes(entry.channel),
     'Release channel is not allowed by coordinator policy',
   )
-  check(
-    entry.databaseMigration === manifest.databaseMigration,
-    'Database migrations changed; this release requires manual upgrade',
-  )
+  if (entry.databaseMigration !== manifest.databaseMigration) {
+    check(
+      policy.allowDatabaseMigrations,
+      'Database migrations changed; this release requires manual upgrade',
+    )
+  }
   if (entry.protocolRange)
     check(
       entry.protocolRange.minimum <= 1 && entry.protocolRange.maximum >= 1,
@@ -509,6 +615,7 @@ export async function prepareCoordinatorRelease(input: {
         current,
         entry.version,
         entry.databaseMigration ?? manifest.databaseMigration,
+        policy.allowDatabaseMigrations,
       )
     } finally {
       rmSync(extracted, { recursive: true, force: true })
@@ -652,6 +759,8 @@ export function nativeAdapter(
   const current = join(root, 'current')
   const release = (version: string) => join(root, 'releases', version)
   let baseline = ''
+  let baselineMigration = ''
+  let allowMigrations = false
   let archive = ''
   let plan: Plan | undefined
   let activePreparedId: string | null = null
@@ -694,7 +803,7 @@ export function nativeAdapter(
       (candidate) =>
         candidate.from === manifest.server &&
         candidate.architecture === hostArch &&
-        candidate.migration === manifest.databaseMigration &&
+        (candidate.migration === manifest.databaseMigration || policy.allowDatabaseMigrations) &&
         (!expected?.target || candidate.target === expected.target) &&
         (!expected?.digest || candidate.digest === expected.digest),
     )
@@ -726,6 +835,9 @@ export function nativeAdapter(
     )
     if (actor) {
       baseline = selected.fingerprint
+      baselineMigration = manifest.databaseMigration
+      allowMigrations =
+        selected.migration !== manifest.databaseMigration && policy.allowDatabaseMigrations
       archive = archivePath
       activePreparedId = selected.id
       plan = {
@@ -760,7 +872,7 @@ export function nativeAdapter(
     expected?: { target?: string; digest?: string },
   ): Plan {
     const approved = approval.parse(json(join(inbox, 'approval.json')))
-    const { from, target, digest, migration } = approved
+    const { from, target, digest, migration, recovery } = approved
     check(
       process.platform === 'linux' &&
         ['arm64', 'x64'].includes(process.arch) &&
@@ -794,10 +906,11 @@ export function nativeAdapter(
       agentProtocol: number
       databaseMigration: string
     }
+    check(manifest.server === from && manifest.agentProtocol === 1)
+    const migrationChanged = manifest.databaseMigration !== migration
     check(
-      manifest.server === from &&
-        manifest.agentProtocol === 1 &&
-        manifest.databaseMigration === migration,
+      migrationChanged ? recovery === 'manual-restore' : recovery === 'unchanged-schema',
+      'Approved recovery policy does not match database migration change',
     )
     const storage = statfsSync(state)
     check(storage.bavail * storage.bsize > statSync(source).size * 2 + 67108864)
@@ -806,6 +919,8 @@ export function nativeAdapter(
     const fingerprint = inspectCurrentState(source, current, actor).fingerprint
     if (actor) {
       baseline = fingerprint
+      baselineMigration = manifest.databaseMigration
+      allowMigrations = migrationChanged
       archive = file
       plan = { from, target, digest, migration }
     }
@@ -843,7 +958,7 @@ export function nativeAdapter(
       } finally {
         process.umask(mask)
       }
-      validateExtractedRelease(dir, current, p.target, p.migration)
+      validateExtractedRelease(dir, current, p.target, p.migration, allowMigrations)
       renameSync(dir, dest)
       if (activePreparedId) {
         try {
@@ -857,7 +972,8 @@ export function nativeAdapter(
     },
     stop: () => control('stop'),
     async backup(id) {
-      if (!this.compatible()) throw Error('Database schema changed before backup')
+      if (!database(source, (db) => schema(db) === baseline))
+        throw Error('Database schema changed before backup')
       await runScopedBackup(source, join(state, `${id}.sqlite`), baseline)
     },
     activate(version) {
@@ -870,8 +986,20 @@ export function nativeAdapter(
       await control('start')
       await ready(version)
     },
-    compatible() {
-      return database(source, (db) => schema(db) === baseline)
+    compatible(version) {
+      if (!plan || plan.migration === baselineMigration) {
+        return database(source, (db) => schema(db) === baseline)
+      }
+      if (version === plan.target) {
+        return migrationLedgerMatches(source, release(plan.target), plan.migration)
+      }
+      if (version === plan.from) {
+        return (
+          database(source, (db) => schema(db) === baseline) &&
+          migrationLedgerMatches(source, release(plan.from), baselineMigration)
+        )
+      }
+      return false
     },
   }
 }

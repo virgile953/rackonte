@@ -81,6 +81,7 @@ test('lifecycle awaits async backup and exposes maintenance progress without blo
   const finished = new Promise<void>((resolve) => {
     markFinished = resolve
   })
+  const compatibleCalls: string[] = []
   const adapter = {
     inspect: () => plan,
     prepare() {},
@@ -91,7 +92,10 @@ test('lifecycle awaits async backup and exposes maintenance progress without blo
     },
     activate() {},
     async start() {},
-    compatible: () => true,
+    compatible(version: string) {
+      compatibleCalls.push(version)
+      return true
+    },
   }
   const manager = new Lifecycle(path, adapter)
   try {
@@ -109,6 +113,7 @@ test('lifecycle awaits async backup and exposes maintenance progress without blo
     expect(manager.progress().stage).toBe('completed')
     expect(manager.progress().active).toBe(false)
     expect(manager.status().history).toMatchObject([{ stage: 'completed' }])
+    expect(compatibleCalls).toEqual([plan.target])
   } finally {
     manager.close()
     rmSync(dir, { recursive: true, force: true })

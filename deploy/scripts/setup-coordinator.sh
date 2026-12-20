@@ -41,6 +41,11 @@ if [[ -n "${RACKONTE_COORDINATOR_POLICY:-}" ]]; then
       *) echo "RACKONTE_UPDATE_CHANNELS must be stable, beta or stable,beta" >&2; exit 1 ;;
     esac
     update_catalog_url="${RACKONTE_UPDATE_CATALOG_URL:-https://virgile953.github.io/rackonte/release-catalog.json}"
+    allow_migrations="${RACKONTE_ALLOW_DATABASE_MIGRATIONS:-false}"
+    case "$allow_migrations" in
+      true|false) ;;
+      *) echo "RACKONTE_ALLOW_DATABASE_MIGRATIONS must be true or false" >&2; exit 1 ;;
+    esac
     if [[ "$update_mode" == "dashboard-approved" && ! -f /etc/rackonte/updater/public.pem ]]; then
       if [[ -f "${release_dir}/official-distribution.json" ]]; then
         env KEY_OUT=/etc/rackonte/updater/public.pem DIST_FILE="${release_dir}/official-distribution.json" \
@@ -52,8 +57,8 @@ if [[ -n "${RACKONTE_COORDINATOR_POLICY:-}" ]]; then
       chown root:rackonte-control /etc/rackonte/updater/public.pem
       chmod 0640 /etc/rackonte/updater/public.pem
     fi
-    env MODE="$update_mode" CHANNELS="$update_channels" CATALOG_URL="$update_catalog_url" POLICY_OUT=/etc/rackonte/updater/policy.json \
-      "$bun_bin" -e 'const mode = process.env.MODE; const channels = process.env.CHANNELS.split(","); const policy = { schemaVersion: 1, mode, allowedChannels: channels }; if (mode === "dashboard-approved") { const url = new URL(process.env.CATALOG_URL); if (url.protocol !== "https:") throw new Error("Coordinator catalog URL must use HTTPS"); policy.catalogUrl = url.toString(); policy.trustedKeyFiles = ["public.pem"]; policy.planTtlMinutes = 30; } await Bun.write(process.env.POLICY_OUT, JSON.stringify(policy, null, 2) + "\n", { mode: 0o600 });'
+    env MODE="$update_mode" CHANNELS="$update_channels" CATALOG_URL="$update_catalog_url" ALLOW_MIGRATIONS="$allow_migrations" POLICY_OUT=/etc/rackonte/updater/policy.json \
+      "$bun_bin" -e 'const mode = process.env.MODE; const channels = process.env.CHANNELS.split(","); const policy = { schemaVersion: 1, mode, allowedChannels: channels, allowDatabaseMigrations: process.env.ALLOW_MIGRATIONS === "true" }; if (mode === "dashboard-approved") { const url = new URL(process.env.CATALOG_URL); if (url.protocol !== "https:") throw new Error("Coordinator catalog URL must use HTTPS"); policy.catalogUrl = url.toString(); policy.trustedKeyFiles = ["public.pem"]; policy.planTtlMinutes = 30; } await Bun.write(process.env.POLICY_OUT, JSON.stringify(policy, null, 2) + "\n", { mode: 0o600 });'
     chown root:rackonte-control /etc/rackonte/updater/policy.json
     chmod 0640 /etc/rackonte/updater/policy.json
     echo "Coordinator policy initialized with mode=${update_mode}; operator-owned and not writable by the application."

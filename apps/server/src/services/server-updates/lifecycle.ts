@@ -52,7 +52,7 @@ export interface Adapter {
   backup(id: string): void | Promise<void>
   activate(version: string): void
   start(version: string): Promise<void>
-  compatible(): boolean
+  compatible(version: string): boolean
 }
 export class Lifecycle {
   private db: Database
@@ -198,7 +198,7 @@ export class Lifecycle {
       this.adapter.activate(plan.target)
       mark('checking')
       await this.adapter.start(plan.target)
-      if (!this.adapter.compatible()) throw Error('Migration changed')
+      if (!this.adapter.compatible(plan.target)) throw Error('Migration changed')
       mark('completed')
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -220,7 +220,7 @@ export class Lifecycle {
           JSON.stringify({ msg: 'rackonte.update.recovering', id: row.id, error: message }),
         )
         await this.adapter.stop()
-        if (!this.adapter.compatible()) throw Error('Restore review required')
+        if (!this.adapter.compatible(row.previous)) throw Error('Restore review required')
         this.adapter.activate(row.previous)
         await this.adapter.start(row.previous)
         mark('recovered')

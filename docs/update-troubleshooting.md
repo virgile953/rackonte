@@ -26,8 +26,12 @@ native installation. Both are read-only and never print private key or secret va
 - Dashboard-approved mode requires `/etc/rackonte/updater/policy.json` with
   `mode: "dashboard-approved"`, allowed channels, trusted catalog URL/file and an operator-owned
   public key file. Errors are returned with specific causes (catalog/signature/architecture/
-  migration/storage/active jobs). Migration-changing upgrades intentionally require manual
-  handling while unchanged-schema automatic activation is supported.
+  migration/storage/active jobs). Unchanged-schema activation is always supported;
+  migration-changing releases require the explicit `"allowDatabaseMigrations": true` policy option
+  (or a manual approval with `"recovery": "manual-restore"`). The migration folder must be
+  strictly additive: existing journal entries/SQL files cannot be edited or removed. After a
+  migration commits, automatic rollback is refused and the pre-upgrade backup must be restored
+  manually with the previous release.
 - Coordinator preflight blocks only while provisioning jobs or rollout work is unfinished. Workers
   record terminal rollout state when the final job succeeds or fails, and a stale completed rollout
   no longer blocks server updates. If a paused or failed rollout with unfinished jobs blocks

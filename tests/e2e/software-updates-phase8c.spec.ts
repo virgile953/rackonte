@@ -679,7 +679,7 @@ test('native server preparation review confirmation and schedule use real prefli
   await expect(page.getByText('Rackonte Server 0.2.0 → 0.2.1')).toBeVisible()
   await expect(page.getByText(/download size 42\.0 MiB/i)).toBeVisible()
   await expect(page.getByText('Trusted signed release metadata verified')).toBeVisible()
-  await expect(page.getByText('Compatible database schema (unchanged migrations)')).toBeVisible()
+  await expect(page.getByText('Compatible database schema')).toBeVisible()
   await expect(
     page.getByText('A verified database backup will be created before installation.'),
   ).toBeVisible()

@@ -40,6 +40,7 @@ interface Status {
     mode: string
     dashboardApproved?: boolean
     catalogConfigured?: boolean
+    allowDatabaseMigrations?: boolean
   }
 }
 const url = '/software-updates/server'
@@ -48,7 +49,7 @@ const terminal = ['completed', 'failed', 'recovered', 'cancelled', 'intervention
 const checkLabels: Record<string, string> = {
   'trusted-release-metadata': 'Trusted signed release metadata verified',
   'compatible-architecture': 'Compatible host architecture',
-  'compatible-database-schema': 'Compatible database schema (unchanged migrations)',
+  'compatible-database-schema': 'Compatible database schema',
   'sufficient-disk-space': 'Sufficient coordinator and installation storage',
   'no-conflicting-operations': 'No conflicting provisioning jobs or rollouts',
   'coordinator-available': 'Independent update coordinator available',
@@ -121,6 +122,7 @@ export function ServerControl({ server }: { server: ServerUpdateSummaryDTO }) {
     return () => clearInterval(timer)
   }, [status.error, active])
   const plan = data?.plan
+  const migrationChanged = Boolean(plan && plan.migration !== server.databaseMigration)
   const verified =
     plan &&
     plan.from === server.installedVersion &&
@@ -307,11 +309,23 @@ export function ServerControl({ server }: { server: ServerUpdateSummaryDTO }) {
               </div>
               <p>
                 Signed Linux archive verified. A verified database backup will be created before
-                installation. Migration <span className="font-mono">{plan.migration}</span> must
-                remain unchanged.
-                {dashboardPolicy || plan.planId
-                  ? ' Automatic activation is limited to compatible unchanged-schema upgrades.'
-                  : ''}
+                installation.{' '}
+                {migrationChanged ? (
+                  <>
+                    Database migration <span className="font-mono">{plan.migration}</span> will run
+                    automatically when the new release starts. If verification fails after the
+                    migration commits, automatic rollback is unavailable and the verified backup
+                    must be restored manually with the previous release.
+                  </>
+                ) : (
+                  <>
+                    Migration <span className="font-mono">{plan.migration}</span> must remain
+                    unchanged.
+                    {dashboardPolicy || plan.planId
+                      ? ' Automatic activation is limited to compatible unchanged-schema upgrades.'
+                      : ''}
+                  </>
+                )}
               </p>
               {plan.releaseId ? (
                 <p className="break-all font-mono text-[10px]">Release {plan.releaseId}</p>

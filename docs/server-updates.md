@@ -49,13 +49,17 @@ Operators choose one installation-level policy in operator-owned `/etc/rackonte/
   "allowedChannels": ["stable"],
   "catalogUrl": "https://virgile953.github.io/rackonte/release-catalog.json",
   "trustedKeyFiles": ["public.pem"],
+  "allowDatabaseMigrations": false,
   "planTtlMinutes": 30
 }
 ```
 
-`mode` is `disabled`, `manual` or `dashboard-approved`. Existing installations without a policy
-file keep legacy `manual` behavior with `approval.json`; they are never silently opted into
-dashboard-approved updates. New installs can opt in during setup with
+`mode` is `disabled`, `manual` or `dashboard-approved`. `allowDatabaseMigrations` defaults to
+`false`, keeping migration-changing upgrades manual. Set it to `true` (for setup, pass
+`RACKONTE_ALLOW_DATABASE_MIGRATIONS=true`) to let the coordinator apply additive, forward-only
+database migrations automatically after creating and verifying the pre-upgrade backup. Existing
+installations without a policy file keep legacy `manual` behavior with `approval.json`; they are
+never silently opted into dashboard-approved updates. New installs can opt in during setup with
 `RACKONTE_COORDINATOR_POLICY=dashboard-approved deploy/scripts/setup-coordinator.sh`, which
 initializes `public.pem` from the release's embedded official public keys only when explicitly
 requested. A custom/private installation supplies its own operator-owned `public.pem` (or
@@ -65,7 +69,7 @@ In `dashboard-approved` mode the dashboard does not supply paths, URLs, shell co
 names or public keys. A fresh administrator session requests staging for a specific release
 identity (`releaseId`, `version`, digest and host architecture) through a narrow coordinator
 operation. The coordinator independently loads the operator policy/trusted keys, fetches/verifies
-the signed catalog, checks allowed channel/revocation/architecture/protocol/unchanged database
+the signed catalog, checks allowed channel/revocation/architecture/protocol/database
 migration/active workers and provisioning/rollouts, downloads the exact artifact over HTTPS (HTTP
 allowed only for explicit loopback tests), verifies size and SHA-256, rejects unsafe archive
 paths/links/file types, validates the extracted release layout and migrations, and stores the
@@ -74,8 +78,13 @@ target digest, schema/state fingerprint, preflight checks). Reviewing the plan a
 requires a fresh admin session; revalidation rejects expired/stale plans, changed digest/version,
 revocation, installation changes or conflicting operations. The existing lifecycle then creates a
 verified SQLite backup, atomically activates, starts and verifies health/readiness/version/database,
-and performs one compatible rollback reported as `recovered` (not success). Migration-changing
-upgrades remain manual; no restore occurs automatically.
+and performs one compatible rollback reported as `recovered` (not success). When
+`allowDatabaseMigrations` is enabled, the target release migrations must be a strict forward
+extension of the installed migration journal and SQL files (existing migrations are never modified
+or removed); the server applies them at startup, and the coordinator verifies the complete target
+migration hash/timestamp ledger before reporting `completed`. If verification fails after a
+migration commits, automatic rollback is refused (`intervention`) and the operator restores the
+verified backup manually with the previous release; no database restore occurs automatically.
 
 Legacy `manual` mode remains supported: stage signed `release-catalog.json`, archive and trusted
 `public.pem` in `/etc/rackonte/updater` and write `approval.json` with the exact release identity.
@@ -90,13 +99,18 @@ update operation is active; keep its journal/state compatible and preserve state
 This remains a constrained staging feature: local rehearsals use real local Bun bundles and SQLite
 with a process adapter; verify host service policy, permissions, power-loss recovery and schema
 handling in staging. Supported installations use Linux AMD64 or ARM64, Bun 1.3 or later, GNU tar,
-diff, systemd, one application process, one SQLite database, identical migrations, protocol 1 and
-stable forward releases with no manual actions. An optional `rackonte-provisioner.service` may run
-for SSH provisioning; the coordinator stops it before the application, restarts it only after the
-new version passes readiness, and rejects unfinished provisioning jobs or rollout work during
-preflight. Use
-`workers: true` in approval metadata when the worker is enabled. Treat every migration, credential
-transition and uncertain downgrade path as manual. Unattended automatic installation is not supported; automatic checks remain separate from administrator-approved installation.
+diff, systemd, one application process, one SQLite database, protocol 1 and stable forward releases
+with no manual actions. For unchanged migrations the coordinator requires identical migration files;
+for migration-changing releases it requires the same opt-in policy option or a manual approval with
+`"recovery": "manual-restore"`, validates that migrations only extend the existing journal without
+editing/removing prior files, and verifies the target migration ledger after startup. An optional
+`rackonte-provisioner.service` may run for SSH provisioning; the coordinator stops it before the
+application, restarts it only after the new version passes readiness, and rejects unfinished
+provisioning jobs or rollout work during preflight. Use `workers: true` in approval metadata when
+the worker is enabled. Treat credential transitions and uncertain downgrade paths as manual; if a
+migration commits and post-start verification fails, automatic rollback is refused and the
+verified backup must be restored manually. Unattended automatic installation is not supported;
+automatic checks remain separate from administrator-approved installation.
 
 1. Prepare /opt/rackonte/releases with a verified release unpacked under its exact version and
    /opt/rackonte/current pointing to that directory. Use deploy/systemd/rackonte.service and
@@ -133,10 +147,12 @@ transition and uncertain downgrade path as manual. Unattended automatic installa
    native archive and independently trusted public.pem in /etc/rackonte/updater. Only the operator
    may write here. Review the exact release,
    runtime, free space, worker state, protocol, schema and recovery path before writing
-   approval.json. Set `workers` to true when the provisioner worker is enabled. The following
-   illustrates its fields. Replace the digest with the exact 64 lowercase hexadecimal characters
-   from the verified artifact. The approval is local operator policy in addition to the Ed25519
-   catalog signature.
+   approval.json. Set `workers` to true when the provisioner worker is enabled. Set `recovery` to
+   `"unchanged-schema"` when migrations are identical or `"manual-restore"` when the target changes
+   migrations and you accept that automatic rollback requires a manual backup restore after the
+   migration commits. The following illustrates its fields. Replace the digest with the exact 64
+   lowercase hexadecimal characters from the verified artifact. The approval is local operator
+   policy in addition to the Ed25519 catalog signature.
 
 ```json
 {
@@ -162,8 +178,10 @@ transition and uncertain downgrade path as manual. Unattended automatic installa
    authorization. At execution the coordinator rechecks the administrator role and ban flag,
    approval, signature, digest, storage, migration journal and active jobs. The local coordinator
    can continue scheduled work when the dashboard is down. No session credentials are stored.
-5. The coordinator prepares the release before stopping the service. It compares migrations,
-   then stops the application and serves a temporary maintenance page for browser navigations
+5. The coordinator prepares the release before stopping the service. It compares migrations
+   (requiring identical files unless database migrations are explicitly allowed, in which case only
+   additive forward migrations are accepted), then stops the application and serves a temporary
+   maintenance page for browser navigations
    and a `GET /api/v1/update-progress` JSON endpoint while maintenance is active. Other requests
    receive `503 server_updating` with `retry-after: 2`; responses carry the
    `x-rackonte-maintenance: 1` header so the dashboard can recognise the maintenance listener.
@@ -177,10 +195,12 @@ transition and uncertain downgrade path as manual. Unattended automatic installa
    them through recovery and remove only after explicit operator review. Back up environment
    files and encryption keys separately. Activation uses an atomic symlink rename and stops the
    maintenance listener before starting the new release. Success requires expected health
-   version, protocol, reachable database and unchanged schema. During checks, and during one
-   compatible application recovery, the maintenance page reports the current stage (including
-   rollback and recovered states) until the application is reachable again. Database restore
-   is always manual.
+   version, protocol, reachable database and either the unchanged schema fingerprint or, for an
+   allowed migration upgrade, the complete target migration hash/timestamp ledger applied at
+   startup. During checks, and during one compatible application recovery, the maintenance page
+   reports the current stage (including rollback and recovered states) until the application is
+   reachable again. If a migration has already committed, an older release is not started
+   automatically; the update enters `intervention` and database restore remains manual.
 6. If the dashboard is unavailable, inspect `journalctl -u rackonte-updater.service`,
    `journalctl -u rackonte.service`, the current symlink and the updates and transitions tables
    in /var/lib/rackonte-updater/history.db using a read-only SQLite client. Preserve these files.

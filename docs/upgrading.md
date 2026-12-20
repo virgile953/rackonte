@@ -54,9 +54,16 @@ Server** when the independent coordinator uses the operator-owned `dashboard-app
 review the independently verified signed release and installation plan, then confirm now or schedule
 within the approved window. The coordinator creates and verifies a SQLite backup, stops workers and
 the server, activates the release atomically, restarts, and checks health/readiness/version/schema,
-with one compatible rollback attempt reported as recovery rather than success. Migration changes
-remain manual. Existing installations with only `approval.json` continue to work; see
-[server-updates.md](server-updates.md) for the one-time policy migration.
+with one compatible rollback attempt reported as recovery rather than success. Migration-changing
+releases remain manual by default; set `"allowDatabaseMigrations": true` in the coordinator policy
+(or `RACKONTE_ALLOW_DATABASE_MIGRATIONS=true` when initializing policy) to allow additive
+forward-only migrations automatically. Existing migrations must remain byte-identical, the server
+applies new migrations at startup, and the coordinator verifies the target migration ledger. If a
+migration commits and verification then fails, automatic rollback is refused and the verified
+backup must be restored manually with the previous release; see [rollback.md](rollback.md).
+Existing installations with only `approval.json` continue to work; migration-changing manual
+approvals require `"recovery": "manual-restore"`. See [server-updates.md](server-updates.md) for the
+one-time policy migration.
 
 For manual native upgrades (or coordinator disabled), deployment uses a runtime-dependent prebuilt
 archive (requires Bun >= 1.3; not a standalone executable). Obtain a verified archive and metadata,
