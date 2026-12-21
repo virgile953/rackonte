@@ -35,6 +35,7 @@ export function latestSnapshotBundle(db: AppDatabase, machineId: string) {
         and(
           eq(filesystemSamples.machineId, machineId),
           eq(filesystemSamples.snapshotSequence, snapshot.sequence),
+          eq(filesystemSamples.observedAt, snapshot.observedAt),
         ),
       )
       .all(),
@@ -45,6 +46,7 @@ export function latestSnapshotBundle(db: AppDatabase, machineId: string) {
         and(
           eq(diskIoSamples.machineId, machineId),
           eq(diskIoSamples.snapshotSequence, snapshot.sequence),
+          eq(diskIoSamples.observedAt, snapshot.observedAt),
         ),
       )
       .all(),
@@ -55,6 +57,7 @@ export function latestSnapshotBundle(db: AppDatabase, machineId: string) {
         and(
           eq(networkInterfaceSamples.machineId, machineId),
           eq(networkInterfaceSamples.snapshotSequence, snapshot.sequence),
+          eq(networkInterfaceSamples.observedAt, snapshot.observedAt),
         ),
       )
       .all(),

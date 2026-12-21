@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
+import { latestSnapshotBundle } from '../apps/server/src/services/telemetry/history-reads.ts'
 import {
   machines,
   networkInterfaceSamples,
@@ -145,6 +146,58 @@ describe('telemetry ingestion and network accounting', () => {
     const tx = usage.reduce((sum, row) => sum + row.txBytes, 0)
     expect(rx).toBe(4000)
     expect(tx).toBe(2000)
+  })
+
+  test('scopes latest snapshot child rows to the latest session when sequences restart', () => {
+    context = createTestContext()
+    const enrolled = enrollMachine(context)
+    const now = Date.now()
+    const ingest = (sessionId: string, observedAt: number, device: string, rxBytes: number) =>
+      context.services.telemetry.ingest(
+        {
+          machineId: enrolled.machineId,
+          bootId: 'boot-1',
+          sessionId,
+          receivedAt: now,
+          currentSessionId: null,
+        },
+        1,
+        observedAt,
+        snapshot({
+          filesystems: [
+            {
+              mount: '/',
+              fsType: 'ext4',
+              device,
+              totalBytes: 100,
+              usedBytes: 50,
+              availableBytes: 50,
+              readOnly: false,
+            },
+          ],
+          disks: [
+            {
+              device,
+              readBytes: 1,
+              writeBytes: 1,
+              readOps: 1,
+              writeOps: 1,
+              readBps: 0,
+              writeBps: 0,
+              utilizationPct: 0,
+              latencyMs: 0,
+            },
+          ],
+          network: network(rxBytes, 100),
+        }),
+      )
+    ingest('session-1', now - 10_000, '/dev/old', 1000)
+    ingest('session-2', now, '/dev/new', 2000)
+    const bundle = latestSnapshotBundle(context.runtime.db, enrolled.machineId)
+    expect(bundle?.snapshot.sessionId).toBe('session-2')
+    expect(bundle?.filesystems.map((row) => row.device)).toEqual(['/dev/new'])
+    expect(bundle?.disks.map((row) => row.device)).toEqual(['/dev/new'])
+    expect(bundle?.network.map((row) => row.rxBytes)).toEqual([2000])
   })
 
   test('stores samples only for physical, Tailscale and accounting interfaces', () => {
