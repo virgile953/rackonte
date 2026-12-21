@@ -48,7 +48,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 MemoryMax=256M
-TasksMax=64
+TasksMax=256
 TimeoutStopSec=20s
 
 [Install]

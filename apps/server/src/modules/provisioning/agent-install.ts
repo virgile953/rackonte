@@ -86,6 +86,8 @@ SystemCallErrorNumber=EPERM
 ReadWritePaths=/var/lib/monitoring-agent /etc/monitoring-agent
 CapabilityBoundingSet=
 AmbientCapabilities=
+MemoryMax=256M
+TasksMax=256
 
 [Install]
 WantedBy=multi-user.target

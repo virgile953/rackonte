@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { installScript } from '../apps/server/src/app.ts'
 import {
+  systemdUnit,
   uninstallHelperScript,
   uninstallPathUnit,
   uninstallServiceUnit,
@@ -12,6 +13,11 @@ describe('agent installer', () => {
     'wss://agents.example.com',
     'enr_example',
   )
+
+  test('leaves enough task headroom for process collection on large hosts', () => {
+    expect(script).toContain('TasksMax=256')
+    expect(systemdUnit()).toContain('TasksMax=256')
+  })
 
   test('points the agent at the split agent ingress hostname', () => {
     expect(script).toContain('"serverUrl": "wss://agents.example.com"')
