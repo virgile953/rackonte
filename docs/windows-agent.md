@@ -489,21 +489,51 @@ configuration and data as well.
 
 ## Validation status
 
-Validated on a real elevated Windows 11 VM (VM 101, PowerShell 5.1, isolated
-throwaway dev server) with the final Windows build: isolated foreground
-start/connectivity/stop (no default product directories created), native
-`RackonteAgent`/`RackonteAgentUpdater` service installation, enrollment, doctor,
-telemetry, centralized configuration change, service/inventory/filesystem/
-network/process collection, optional Docker/Tailscale/iPerf3 states, GPU and
-temperature `missing-dependency` reporting without warning loops, invalid
-update/artifact rejection, upgrade and rollback, and clean uninstall/reinstall
-plus `--purge` removal without reboot.
+Validated on a real elevated Windows 11 Pro VM (VM 101, 8 logical CPUs, 8 GiB
+RAM, PowerShell 5.1.26100.9444 and portable PowerShell 7.4.6, isolated throwaway
+HTTPS development server) using the Windows `0.9.0` candidate build. The
+comprehensive lifecycle run used candidate SHA-256
+`6460bb5204fb013198d12b8e773a66d3bc2913cafd0950786050a1dc3ac4ef81`; the final
+candidate SHA-256
+`f4ac2d604b4d6c2ed09add0d2963a5b11294d316cf45e6fafa2c4fe9744c0357` adds the
+Windows service-handler idle-CPU fix and was verified with the targeted checks
+and full 30-minute soak below.
 
-Recorded caveats from that VM run: `diskio` on the virtual storage driver under
-the restricted service account reported `permission-denied` (actionable
-unavailable state, no fabricated disk samples); the 30-minute soak was not
-completed (only a 20-second diagnostic run, reported in the VM report); remote
-self-uninstall, online signed-metadata install, real iperf3 speedtests and a
-physical GPU were not exercised there. The native Windows CI job validates
-build/unit/installer parsing on `windows-latest`; local Linux runs only
-cross-compile and compile Windows tests.
+- Real online signed-metadata split-origin installs (`-ServerUrl` + `-AgentUrl`)
+  passed on PowerShell 5.1 and 7.4.6, including issued-token rejection and
+  idempotent reinstall with trusted custom release key replacement. Invalid
+  token, truncated download, tampered artifact, malformed/missing metadata and
+  unknown helper requests were rejected cleanly.
+- Native `RackonteAgent` (virtual account, protected ACL/owner, Performance
+  Monitor Users membership) and LocalSystem `RackonteAgentUpdater` services
+  passed fresh install/enrollment, doctor, telemetry, centralized configuration,
+  restart identity, stop/start, crash recovery, credential recovery
+  (`--replace-identity`), and real PDH `diskio` samples (including split disk
+  fields and queue length). GPU, Docker Engine and temperature providers absent
+  from the VM were reported as actionable `missing-dependency` states without
+  warning loops; `updates` remains `unsupported-platform`.
+- Lifecycle passed installer upgrade/rollback, server-authorized update followed
+  by an immediate explicit rollback without manual reconciliation, failed-update
+  automatic rollback, local uninstall/reinstall/`--purge` cleanup, remote
+  self-uninstall cleanup, purge-after-update with no `~RF*.TMP` or fixed-path
+  pending-delete leftovers, and reboot autostart verification.
+- Latency history returned live LAN and public ICMP/TCP rows (migration `0018`).
+  iperf3 `3.22.2` real download/upload, cancellation and busy-server port
+  fallback were exercised on the earlier validated candidate with the same
+  speedtest code path; the final candidate verified optional-dependency
+  availability and states. Tailscale was installed but required login, and no
+  physical GPU was present.
+- Mandatory strict 30-minute soak on the final candidate passed: 1,800.9 s
+  requested duration (1,822.3 s harness run), 308 samples, 0 API or telemetry
+  failures, 0 WebSocket reconnects/restarts, 0 lingering child processes, and
+  log growth of 1,933 bytes. Agent CPU averaged **0.095%** of total machine
+  capacity (max 0.437%); updater averaged 0.05% (max 0.163%). Agent working set
+  28.2–39.73 MiB (private 57.57–64.93 MiB), handles 468→480, threads 23→21.
+  Full per-sample and summary data are recorded in the VM report and
+  `docs/benchmarks.md`. Earlier soak runs exposed a busy-spin defect in the
+  Windows service handler (one core); it was fixed and the final soak confirmed
+  idle CPU usage.
+
+The GitHub Actions Windows workflow compiles and tests on `windows-latest` in
+CI; the validation above was performed directly on the real Windows VM, not
+inferred from CI.

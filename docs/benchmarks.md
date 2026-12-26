@@ -240,3 +240,38 @@ request storm.
 Redis was deliberately not added. The application is a single Bun process with one SQLite writer;
 adding Redis would duplicate state, introduce cache invalidation between SQLite and Redis, and cost
 another 50-100 MB on a 1 GiB host without addressing the blocking backup or write amplification.
+
+## Windows agent 30-minute soak (2026-12-26)
+
+Environment: real elevated Windows 11 Pro VM (VM 101, 8 logical CPUs, 8 GiB RAM), final agent
+0.9.0 candidate SHA-256 `f4ac2d604b4d6c2ed09add0d2963a5b11294d316cf45e6fafa2c4fe9744c0357`
+(9,543,680 bytes), native `RackonteAgent` virtual-account service and LocalSystem
+`RackonteAgentUpdater` helper, isolated HTTPS development server, 5.99 s measurement cadence.
+Requested duration 1,800 s; actual soak 1,800.9 s (harness run 1,822.3 s), 308 samples, 53 API
+health/ready checks and 53 telemetry freshness/advance checks with **zero failures**.
+
+| Metric                                 |   Min |   Avg | Median |   P95 |   Max |     Start → End (growth) |
+| -------------------------------------- | ----: | ----: | -----: | ----: | ----: | -----------------------: |
+| Agent CPU (% total machine capacity)   |     0 | 0.095 |  0.067 | 0.231 | 0.437 |                        — |
+| Agent working set (MiB)                | 27.71 | 37.31 |  36.57 | 67.77 | 68.61 |   28.20 → 39.73 (+11.53) |
+| Agent private bytes (MiB)              | 57.27 | 61.11 |  61.01 | 64.83 | 65.03 |    57.57 → 64.93 (+7.36) |
+| Agent handles                          |   468 |     — |      — |     — |   483 |          468 → 480 (+12) |
+| Agent threads                          |    23 |     — |      — |     — |    24 |             23 → 21 (−2) |
+| Updater CPU (% total machine capacity) |     — | 0.050 |      — |     — | 0.163 |                        — |
+| Updater working set (MiB)              | 11.64 | 21.86 |  21.30 | 53.46 | 53.68 |    11.64 → 21.37 (+9.73) |
+| Updater private bytes (MiB)            | 46.87 |     — |      — |     — | 50.61 |    46.87 → 50.61 (+3.74) |
+| Updater handles                        |   138 |     — |      — |     — |   168 |          138 → 168 (+30) |
+| Log bytes                              |     — |     — |      — |     — | 6,827 | 4,894 → 6,827 (+1,933 B) |
+
+Other observations: 0 WebSocket reconnects, 0 agent or updater restarts, 0 persistent child
+processes (one transient `powershell.exe` during optional-provider probing), network delta
+31,314,542 bytes over 30 minutes, all five core collectors advanced through real data, and
+`diskio` also advanced with PDH physical-disk samples. The working-set peaks were transient
+allocations that returned near baseline; private bytes stayed within a 7.4 MiB range.
+
+An earlier run of the same soak harness on candidate `6460bb52…` measured ~12.57% total-machine
+CPU (one full logical core): a closed-channel busy loop in the Windows service handler was found
+and removed in `a86bcde`, and the final run above confirms the handler now sits idle (0.095% avg,
+0.437% max). This is a 30-minute single-host measurement, not a long-term leak guarantee.
+Detailed evidence: `.agent-progress/phase-9.5-vm-report.md` and
+`/tmp/opencode/p95/final9-evidence/results-final9-soak/` (not committed).

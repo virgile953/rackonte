@@ -177,16 +177,21 @@ enabled or presented as complete.
 - Windows Server 2016+ / Windows 10/11 `amd64` agents are supported; `arm64` Windows, Windows
   Update collection/installation, Kubernetes deployment, APT/RPM repository publication, generic
   remote shell and unattended production publication remain out of scope. Windows CI
-  (`windows-latest`) and cross-builds exist. Real Windows 11 VM 101 validation passed isolated
-  foreground, native service install/enroll/telemetry, centralized config change, restart identity,
-  services/inventory/filesystem/network/process collection, optional-dependency states, corrupt
-  update rejection, helper request rejection, upgrade/rollback, and uninstall/reinstall/purge.
-  Recorded caveats: the VM service account received `permission-denied` for `diskio` on virtual
-  storage (actionable unavailable state, no fabricated disk samples); the 30-minute soak was not
-  completed (only a 20-second diagnostic soak: ~19.6 MiB working set, ~22 threads, 269–275 handles,
-  no log growth or subprocesses); remote self-uninstall, online signed-metadata installation,
-  real iperf3 speedtests and GPU-present hardware were not exercised on the VM. Details are in
-  `.agent-progress/phase-9-vm-report.md` and `docs/windows-agent.md`.
+  (`windows-latest`) and cross-builds exist. Real Windows 11 VM 101 validation passed native
+  virtual-account service install/enrollment, online signed split-origin installs on PowerShell
+  5.1 and 7.4.6, telemetry and PDH disk I/O (including Performance Monitor Users membership),
+  centralized configuration, restart/stop/crash recovery, credential recovery, server-authorized
+  update with rapid rollback, failed-update automatic rollback, upgrade/rollback, local and remote
+  uninstall/reinstall/purge, reboot autostart, latency history, and optional-dependency states.
+  A strict 30-minute final-candidate soak passed: agent CPU averaged 0.095% of total machine
+  capacity, working set 27.7–68.6 MiB peak (36.2 MiB end), 468→480 handles, 23→21 threads, no
+  API failures, reconnects, restarts, child processes, or meaningful log growth. On the VM,
+  Docker Engine, a physical GPU and temperature providers were absent (reported as actionable
+  `missing-dependency` states), Tailscale required login, and real iperf3 data transfer/cancel/
+  busy-port fallback was exercised on the earlier validated candidate (same speedtest code path)
+  rather than repeated on the final soak build. Windows `arm64` and Windows Update collection
+  remain out of scope. Details are in `.agent-progress/phase-9.5-vm-report.md` and
+  `docs/windows-agent.md`.
 - No open-source license has been selected yet; Phase 8C maintainers must decide license, repository
   namespace/visibility, security reporting channel, signing key custody/rotation and release
   approval process before official publication.
