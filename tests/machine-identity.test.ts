@@ -190,7 +190,31 @@ describe('machine identity lifecycle', () => {
       createdBy: null,
     })
     const machineId = crypto.randomUUID()
-    context.services.enrollment.enroll(enrollmentInput({ token: firstToken.token, machineId }))
+    const initial = context.services.enrollment.enroll(
+      enrollmentInput({ token: firstToken.token, machineId }),
+    )
+    const recoveryToken = context.services.enrollment.createToken({
+      label: 'recover',
+      ttlSeconds: 600,
+      autoApprove: true,
+      kind: 'recover',
+      machineId,
+      createdBy: null,
+    })
+    expect(() =>
+      context.services.enrollment.enroll(
+        enrollmentInput({ token: recoveryToken.token, machineId: crypto.randomUUID() }),
+      ),
+    ).toThrow(/different machine identity/)
+    const recovered = context.services.enrollment.enroll(
+      enrollmentInput({ token: recoveryToken.token, machineId: '' }),
+    )
+    expect(recovered.machineId).toBe(machineId)
+    expect(recovered.credential).not.toBe(initial.credential)
+    expect(context.services.enrollment.authenticate(initial.credential)).toBeNull()
+    expect(context.services.enrollment.authenticate(recovered.credential)?.machineId).toBe(
+      machineId,
+    )
 
     const secondToken = context.services.enrollment.createToken({
       label: 'duplicate',

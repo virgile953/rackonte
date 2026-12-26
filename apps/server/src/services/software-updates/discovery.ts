@@ -55,29 +55,72 @@ export class SoftwareUpdateDiscoveryService {
     return sourceIdFor(this.settings.effective())
   }
 
-  signedCatalogMetadata(): string | null {
+  private verifiedLocalCatalogMetadata(): string | null {
     const localPath = join(this.config.artifactsDir, 'release-catalog.json')
-    if (existsSync(localPath)) {
-      try {
-        const raw = readFileSync(localPath, 'utf8')
-        verifyCatalogEnvelope(JSON.parse(raw), this.config.releaseCatalogPublicKey)
-        return raw
-      } catch {
-        // Fall through to a cached remote signed envelope.
-      }
-    }
+    if (!existsSync(localPath)) return null
     try {
-      const row = this.db
-        .select()
-        .from(releaseCatalogCache)
-        .where(eq(releaseCatalogCache.sourceId, this.currentSourceId()))
-        .get()
-      if (!row) return null
-      verifyCatalogEnvelope(JSON.parse(row.catalogJson), this.config.releaseCatalogPublicKey)
-      return row.catalogJson
+      const raw = readFileSync(localPath, 'utf8')
+      verifyCatalogEnvelope(JSON.parse(raw), this.config.releaseCatalogPublicKey)
+      return raw
     } catch {
       return null
     }
+  }
+
+  /**
+   * Verified signed catalog envelopes in source precedence order. When a
+   * remote source is active its cached envelope comes first, followed by a
+   * verified local catalog and other verified cached remote envelopes. Each
+   * envelope is independently verified before being exposed.
+   */
+  signedCatalogMetadataCandidates(): string[] {
+    const local = this.verifiedLocalCatalogMetadata()
+    const cached = this.db
+      .select()
+      .from(releaseCatalogCache)
+      .all()
+      .flatMap((row) => {
+        try {
+          verifyCatalogEnvelope(JSON.parse(row.catalogJson), this.config.releaseCatalogPublicKey)
+          return [{ sourceId: row.sourceId, raw: row.catalogJson, fetchedAt: row.fetchedAt }]
+        } catch {
+          return []
+        }
+      })
+    let effectiveSource: EffectiveSettings['effectiveSource'] = 'local'
+    let activeSourceId = 'local'
+    if (this.config.demoMode) {
+      activeSourceId = 'demo'
+    } else {
+      const effective = this.settings.effective()
+      effectiveSource = effective.effectiveSource
+      activeSourceId = sourceIdFor({
+        ...effective,
+        effectiveSource:
+          effective.effectiveSource === 'offline'
+            ? effective.activeSource
+            : effective.effectiveSource,
+      })
+    }
+    const activeCached = cached.find((row) => row.sourceId === activeSourceId)
+    const otherCached = cached
+      .filter((row) => row !== activeCached)
+      .sort((left, right) => right.fetchedAt - left.fetchedAt)
+    const ordered: string[] = []
+    if (effectiveSource === 'local') {
+      if (local) ordered.push(local)
+      if (activeCached) ordered.push(activeCached.raw)
+      for (const row of otherCached) ordered.push(row.raw)
+    } else {
+      if (activeCached) ordered.push(activeCached.raw)
+      if (local) ordered.push(local)
+      for (const row of otherCached) ordered.push(row.raw)
+    }
+    return [...new Set(ordered)]
+  }
+
+  signedCatalogMetadata(): string | null {
+    return this.signedCatalogMetadataCandidates()[0] ?? null
   }
 
   listStoredEntries(sourceId?: string): ReleaseCatalogEntry[] {

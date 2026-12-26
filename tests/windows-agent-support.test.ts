@@ -24,6 +24,7 @@ import {
   agentReleases,
   machineCollectors,
   machines,
+  releaseCatalogCache,
 } from '../packages/database/src/index.ts'
 import {
   AGENT_UPDATE_CAPABILITY,
@@ -587,6 +588,52 @@ describe('Windows release catalog, availability and downloads', () => {
     expect(() =>
       validateCatalogPayload({ schemaVersion: 1, generatedAt: 1, releases: [unsupported] }),
     ).toThrow(/unsupported platform/i)
+
+    const windowsArm = mixedAgentEntry({ version: '0.9.0' })
+    const armArtifact = windowsArm.artifacts.find(
+      (artifact) => artifact.platform === 'linux' && artifact.architecture === 'arm64',
+    )!
+    armArtifact.platform = 'windows'
+    armArtifact.name = `${armArtifact.name.replace(/\.exe$/i, '')}.exe`
+    expect(() =>
+      validateCatalogPayload({ schemaVersion: 1, generatedAt: 1, releases: [windowsArm] }),
+    ).toThrow(/Windows release artifact.*amd64/i)
+
+    const missingExe = mixedAgentEntry({ version: '0.9.0' })
+    const windowsArtifact = missingExe.artifacts.find(
+      (artifact) => artifact.platform === 'windows',
+    )!
+    windowsArtifact.name = windowsArtifact.name.replace(/\.exe$/i, '')
+    expect(() =>
+      validateCatalogPayload({ schemaVersion: 1, generatedAt: 1, releases: [missingExe] }),
+    ).toThrow(/must end with \.exe/i)
+
+    for (const missingRange of [undefined, null]) {
+      const agentWithoutRange = mixedAgentEntry({ version: '0.9.0' }) as Record<string, unknown>
+      agentWithoutRange.protocolRange = missingRange
+      expect(() =>
+        validateCatalogPayload({
+          schemaVersion: 1,
+          generatedAt: 1,
+          releases: [agentWithoutRange],
+        }),
+      ).toThrow(/protocolRange/i)
+    }
+    const serverArtifacts = serverReleaseWithWindowsArtifact().artifacts
+    const serverEntry = validateCatalogPayload({
+      schemaVersion: 1,
+      generatedAt: 1,
+      releases: [
+        {
+          ...serverReleaseWithWindowsArtifact(),
+          platforms: ['linux'],
+          architectures: ['amd64'],
+          artifacts: [serverArtifacts[0]!],
+          protocolRange: null,
+        },
+      ],
+    })
+    expect(serverEntry.releases[0]?.protocolRange).toBeNull()
   })
 
   test('compatibility selects platform-specific artifacts and Linux-only SSH provisioning', () => {
@@ -940,6 +987,322 @@ describe('Windows release catalog, availability and downloads', () => {
     expect(linuxMetadata.status).toBe(200)
   })
 
+  test('release-manifest selects the signed metadata document covering the target', async () => {
+    const identity = createTestSigningIdentity()
+    const context = contextWithCleanup({
+      agentSigningPublicKey: identity.publicKey,
+      releaseCatalogPublicKey: identity.publicKey,
+    })
+    const artifactsDir = path.join(context.dir, 'artifacts')
+    mkdirSync(artifactsDir, { recursive: true })
+    const linuxEntries = [
+      {
+        version: '0.9.0',
+        platform: 'linux',
+        arch: 'amd64',
+        checksum: 'c'.repeat(64),
+        sizeBytes: 123,
+        protocolVersion: 1,
+        buildTimestamp: Date.parse('2026-01-01T00:00:00Z'),
+        notes: 'linux only',
+        channel: 'stable',
+        artifactFile: 'monitoring-agent-0.9.0-linux-amd64',
+      },
+    ]
+    const manifestText = JSON.stringify({
+      releases: linuxEntries,
+      signature: sign(
+        null,
+        Buffer.from(JSON.stringify(linuxEntries)),
+        identity.privateKey,
+      ).toString('base64'),
+    })
+    writeFileSync(path.join(artifactsDir, 'manifest.json'), manifestText)
+    const catalogPayload = {
+      schemaVersion: 1,
+      generatedAt: Date.parse('2026-01-01T00:00:00Z'),
+      releases: [
+        {
+          component: 'agent',
+          version: '0.9.0',
+          channel: 'stable',
+          releaseId: 'agent-0.9.0-windows',
+          publishedAt: Date.parse('2026-01-01T00:00:00Z'),
+          sourceRevision: 'abcdef1234567890',
+          notes: null,
+          platforms: ['windows'],
+          architectures: ['amd64'],
+          artifacts: [
+            {
+              id: 'windows-amd64',
+              name: 'monitoring-agent-0.9.0-windows-amd64.exe',
+              platform: 'windows',
+              architecture: 'amd64',
+              checksum: 'd'.repeat(64),
+              sizeBytes: 456,
+            },
+          ],
+          minimumServerVersion: null,
+          protocolRange: { minimum: 1, maximum: 1 },
+          databaseMigration: null,
+          upgradeNotes: null,
+          rollbackNotes: null,
+        },
+      ],
+    }
+    const catalogText = JSON.stringify({
+      schemaVersion: 1,
+      payload: catalogPayload,
+      signature: sign(
+        null,
+        Buffer.from(JSON.stringify(catalogPayload)),
+        identity.privateKey,
+      ).toString('base64'),
+    })
+    writeFileSync(path.join(artifactsDir, 'release-catalog.json'), catalogText)
+    const token = context.services.enrollment.createToken({
+      label: 'manifest-catalog',
+      ttlSeconds: 600,
+      autoApprove: true,
+      createdBy: null,
+    })
+    const app = createApp({
+      config: context.services.config,
+      services: context.services,
+      auth: fakeAuth(null),
+      logger: context.services.logger,
+    })
+    const linuxResponse = await app.request(
+      `/api/v1/agents/release-manifest?platform=linux&arch=amd64&token=${token.token}`,
+    )
+    expect(linuxResponse.status).toBe(200)
+    expect(await linuxResponse.text()).toBe(manifestText)
+    const windowsResponse = await app.request(
+      '/api/v1/agents/release-manifest?platform=windows&arch=amd64',
+      { headers: { 'X-Rackonte-Enrollment-Token': token.token } },
+    )
+    expect(windowsResponse.status).toBe(200)
+    expect(await windowsResponse.text()).toBe(catalogText)
+    // Metadata-first publication is intentional in the release model: the
+    // signed catalog may advertise a release before the server has downloaded
+    // and verified its artifact. The download route then fails clearly.
+    const notDownloaded = await app.request(
+      '/api/v1/agents/download?platform=windows&arch=amd64&version=0.9.0',
+      { headers: { 'X-Rackonte-Enrollment-Token': token.token } },
+    )
+    expect(notDownloaded.status).toBe(404)
+    expect(((await notDownloaded.json()) as { error: { code: string } }).error.code).toBe(
+      'release_not_found',
+    )
+
+    const incompatiblePayload = {
+      ...catalogPayload,
+      releases: [{ ...catalogPayload.releases[0]!, protocolRange: { minimum: 2, maximum: 2 } }],
+    }
+    writeFileSync(
+      path.join(artifactsDir, 'release-catalog.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        payload: incompatiblePayload,
+        signature: sign(
+          null,
+          Buffer.from(JSON.stringify(incompatiblePayload)),
+          identity.privateKey,
+        ).toString('base64'),
+      }),
+    )
+    const incompatible = await app.request(
+      '/api/v1/agents/release-manifest?platform=windows&arch=amd64',
+      { headers: { 'X-Rackonte-Enrollment-Token': token.token } },
+    )
+    expect(incompatible.status).toBe(404)
+    expect(((await incompatible.json()) as { error: { code: string } }).error.code).toBe(
+      'release_manifest_not_found',
+    )
+
+    const missingProtocolRangePayload = {
+      ...catalogPayload,
+      releases: catalogPayload.releases.map((entry) => {
+        const { protocolRange: _protocolRange, ...withoutRange } = entry
+        return withoutRange
+      }),
+    }
+    writeFileSync(
+      path.join(artifactsDir, 'release-catalog.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        payload: missingProtocolRangePayload,
+        signature: sign(
+          null,
+          Buffer.from(JSON.stringify(missingProtocolRangePayload)),
+          identity.privateKey,
+        ).toString('base64'),
+      }),
+    )
+    const missingProtocolRange = await app.request(
+      '/api/v1/agents/release-manifest?platform=windows&arch=amd64',
+      { headers: { 'X-Rackonte-Enrollment-Token': token.token } },
+    )
+    expect(missingProtocolRange.status).toBe(404)
+  })
+
+  test('release-manifest prefers the active cached remote catalog over an older local catalog', async () => {
+    const identity = createTestSigningIdentity()
+    const context = contextWithCleanup({
+      agentSigningPublicKey: identity.publicKey,
+      releaseCatalogPublicKey: identity.publicKey,
+    })
+    const artifactsDir = path.join(context.dir, 'artifacts')
+    mkdirSync(artifactsDir, { recursive: true })
+    const localPayload = {
+      schemaVersion: 1,
+      generatedAt: Date.parse('2026-01-01T00:00:00Z'),
+      releases: [],
+    }
+    writeFileSync(
+      path.join(artifactsDir, 'release-catalog.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        payload: localPayload,
+        signature: sign(
+          null,
+          Buffer.from(JSON.stringify(localPayload)),
+          identity.privateKey,
+        ).toString('base64'),
+      }),
+    )
+    const remotePayload = {
+      schemaVersion: 1,
+      generatedAt: Date.parse('2026-01-02T00:00:00Z'),
+      releases: [
+        {
+          component: 'agent',
+          version: '0.9.0',
+          channel: 'stable',
+          releaseId: 'agent-0.9.0-remote',
+          publishedAt: Date.parse('2026-01-02T00:00:00Z'),
+          sourceRevision: 'abcdef1234567890',
+          notes: null,
+          platforms: ['windows'],
+          architectures: ['amd64'],
+          artifacts: [
+            {
+              id: 'windows-amd64',
+              name: 'monitoring-agent-0.9.0-windows-amd64.exe',
+              platform: 'windows',
+              architecture: 'amd64',
+              checksum: 'e'.repeat(64),
+              sizeBytes: 789,
+            },
+          ],
+          minimumServerVersion: null,
+          protocolRange: { minimum: 1, maximum: 1 },
+          databaseMigration: null,
+          upgradeNotes: null,
+          rollbackNotes: null,
+        },
+      ],
+    }
+    const remoteText = JSON.stringify({
+      schemaVersion: 1,
+      payload: remotePayload,
+      signature: sign(
+        null,
+        Buffer.from(JSON.stringify(remotePayload)),
+        identity.privateKey,
+      ).toString('base64'),
+    })
+    const sourceUrl = 'https://releases.example.test/catalog.json'
+    const settings = context.services.softwareUpdates.settings.dto()
+    context.services.softwareUpdates.updateSettings(
+      {
+        expectedVersion: settings.version,
+        activeSource: 'http',
+        sourceUrl,
+        sourceName: 'Remote manifest catalog',
+      },
+      'admin',
+    )
+    context.runtime.db
+      .insert(releaseCatalogCache)
+      .values({
+        sourceId: `http:${createHash('sha256').update(sourceUrl).digest('hex').slice(0, 16)}`,
+        catalogJson: remoteText,
+        fetchedAt: Date.now(),
+      })
+      .run()
+    const token = context.services.enrollment.createToken({
+      label: 'remote-manifest',
+      ttlSeconds: 600,
+      autoApprove: true,
+      createdBy: null,
+    })
+    const app = createApp({
+      config: context.services.config,
+      services: context.services,
+      auth: fakeAuth(null),
+      logger: context.services.logger,
+    })
+    const response = await app.request(
+      '/api/v1/agents/release-manifest?platform=windows&arch=amd64',
+      { headers: { 'X-Rackonte-Enrollment-Token': token.token } },
+    )
+    expect(response.status).toBe(200)
+    expect(await response.text()).toBe(remoteText)
+  })
+
+  test('pinned download accepts non-stable semantic versions and rejects malformed versions', async () => {
+    const context = contextWithCleanup()
+    const artifactsDir = path.join(context.dir, 'pinned-artifacts')
+    mkdirSync(artifactsDir, { recursive: true })
+    const bytes = Buffer.from('windows-beta-binary')
+    const file = path.join(artifactsDir, 'monitoring-agent-0.9.0-beta.1-windows-amd64.exe')
+    writeFileSync(file, bytes)
+    context.services.releases.registerVerifiedArtifact({
+      version: '0.9.0-beta.1',
+      arch: 'amd64',
+      platform: 'windows',
+      checksum: createHash('sha256').update(bytes).digest('hex'),
+      sizeBytes: bytes.byteLength,
+      protocolVersion: 1,
+      buildTimestamp: Date.now(),
+      notes: null,
+      channel: 'beta',
+      artifactFile: path.basename(file),
+      artifactPath: file,
+    })
+    const token = context.services.enrollment.createToken({
+      label: 'pinned',
+      ttlSeconds: 600,
+      autoApprove: true,
+      createdBy: null,
+    })
+    const app = createApp({
+      config: context.services.config,
+      services: context.services,
+      auth: fakeAuth(null),
+      logger: context.services.logger,
+    })
+    const pinned = await app.request(
+      `/api/v1/agents/download?platform=windows&arch=amd64&version=0.9.0-beta.1&token=${token.token}`,
+    )
+    expect(pinned.status).toBe(200)
+    expect(pinned.headers.get('content-disposition')).toContain(
+      'monitoring-agent-0.9.0-beta.1-windows-amd64.exe',
+    )
+    const latestStable = await app.request(
+      `/api/v1/agents/download?platform=windows&arch=amd64&token=${token.token}`,
+    )
+    expect(latestStable.status).toBe(404)
+    const malformed = await app.request(
+      `/api/v1/agents/download?platform=windows&arch=amd64&version=${'x'.repeat(80)}&token=${token.token}`,
+    )
+    expect(malformed.status).toBe(400)
+    expect(((await malformed.json()) as { error: { code: string } }).error.code).toBe(
+      'invalid_version',
+    )
+  })
+
   test('install-info and public install.ps1 expose platform commands without secrets', async () => {
     const context = contextWithCleanup()
     const app = createApp({
@@ -956,6 +1319,17 @@ describe('Windows release catalog, availability and downloads', () => {
     expect(script).toContain('$EnrollmentTokenFile')
     expect(script).toContain('$ArtifactPath')
     expect(script).toContain('$ServerUrl')
+    expect(script).toContain('$AgentUrl')
+    expect(script).toContain('Assert-AgentUrl')
+    expect(script).toContain('trusted-release-keys.pem')
+    expect(script).toContain('Assert-TrustedOwner')
+    expect(script).toContain('Get-PersistedCustomReleaseKeyBlocks')
+    expect(script).toContain('Test-DedicatedRackontePath')
+    expect(script).toContain(
+      '[System.IO.File]::Replace($tempKeyPath, $script:TrustedReleaseKeysPath, $keyReplaceBackupPath)',
+    )
+    expect(script).not.toMatch(/\[System\.IO\.File\]::Replace\([^\r\n]*,\s*\$null\s*\)/i)
+    expect(script).toContain('Stop-RackonteServiceIfRunning -Name $script:HelperServiceName')
     expect(script).toContain('X-Rackonte-Enrollment-Token')
     expect(script).toContain('platform=windows&arch=')
     expect(script).toContain('RackonteAgent')
@@ -987,9 +1361,63 @@ describe('Windows release catalog, availability and downloads', () => {
     expect(linux.architectures).toEqual(['amd64', 'arm64'])
     expect(linux.installCommand).toBe(info.installCommand)
     expect(windows.architectures).toEqual(['amd64'])
+    const configuredBase = context.services.config.appUrl.replace(/\/+$/, '')
+    const configuredAgent = context.services.config.agentPublicUrl.replace(/\/+$/, '')
     expect(windows.installCommand).toContain('/install.ps1')
-    expect(windows.installCommand).toContain('-ServerUrl')
+    expect(windows.installCommand).toContain('-ExecutionPolicy Bypass')
+    expect(windows.installCommand).toContain("Join-Path $env:TEMP 'install-rackonte.ps1'")
+    expect(windows.installCommand).toContain(`-ServerUrl '${configuredBase}'`)
+    if (configuredAgent !== configuredBase) {
+      expect(windows.installCommand).toContain(`-AgentUrl '${configuredAgent}'`)
+    }
     expect(windows.uninstallCommand).toContain('service uninstall --purge')
+
+    const sameOriginContext = contextWithCleanup({
+      appUrl: 'https://monitor.example.com/',
+      agentPublicUrl: 'https://monitor.example.com',
+    })
+    const sameOriginApp = createApp({
+      config: { ...sameOriginContext.services.config, dashboardPublic: true },
+      services: sameOriginContext.services,
+      auth: fakeAuth('viewer'),
+      logger: sameOriginContext.services.logger,
+    })
+    const sameOriginInfo = (await (
+      await sameOriginApp.request('/api/v1/agents/install-info')
+    ).json()) as {
+      platforms: Array<{ platform: string; installCommand: string }>
+    }
+    const sameOriginWindows = sameOriginInfo.platforms.find((item) => item.platform === 'windows')!
+    expect(sameOriginWindows.installCommand).toContain(
+      "Invoke-WebRequest -UseBasicParsing 'https://monitor.example.com/install.ps1'",
+    )
+    expect(sameOriginWindows.installCommand).toContain("-ServerUrl 'https://monitor.example.com'")
+    expect(sameOriginWindows.installCommand).not.toContain('-AgentUrl')
+
+    const splitOriginContext = contextWithCleanup({
+      appUrl: "https://monitor.example.com/base's/",
+      agentPublicUrl: "https://agents.example.com/a'b/",
+    })
+    const splitOriginApp = createApp({
+      config: { ...splitOriginContext.services.config, dashboardPublic: true },
+      services: splitOriginContext.services,
+      auth: fakeAuth('viewer'),
+      logger: splitOriginContext.services.logger,
+    })
+    const splitOriginInfo = (await (
+      await splitOriginApp.request('/api/v1/agents/install-info')
+    ).json()) as {
+      platforms: Array<{ platform: string; installCommand: string }>
+    }
+    const splitWindows = splitOriginInfo.platforms.find((item) => item.platform === 'windows')!
+    expect(splitWindows.installCommand).toContain(
+      "Invoke-WebRequest -UseBasicParsing 'https://monitor.example.com/base''s/install.ps1'",
+    )
+    expect(splitWindows.installCommand).toContain(
+      "-ServerUrl 'https://monitor.example.com/base''s'",
+    )
+    expect(splitWindows.installCommand).toContain("-AgentUrl 'https://agents.example.com/a''b'")
+    expect(splitWindows.installCommand).toContain('-ExecutionPolicy Bypass')
   })
 })
 
@@ -1338,6 +1766,22 @@ describe('Windows capability and Linux provisioning boundaries', () => {
       managementError = error
     }
     expect((managementError as { code?: string })?.code).toBe('unsupported_platform')
+    // Windows can toggle per-machine remote management without SSH fields.
+    const toggledOff = context.services.operations.updateManagement(
+      win.machineId,
+      { enabled: false },
+      'admin',
+    )
+    expect(toggledOff.enabled).toBe(false)
+    const toggledOn = context.services.operations.updateManagement(
+      win.machineId,
+      { enabled: true },
+      'admin',
+    )
+    expect(toggledOn.enabled).toBe(true)
+    expect(context.services.operations.updateManagement(win.machineId, {}, 'admin').enabled).toBe(
+      true,
+    )
 
     const artifactDir = path.join(context.dir, 'artifact')
     mkdirSync(artifactDir, { recursive: true })
@@ -1420,6 +1864,207 @@ describe('Windows capability and Linux provisioning boundaries', () => {
       .where(eq(agentCommands.id, allowedId))
       .get()
     expect(allowed?.status).toBe('sent')
+    expect(sent).toHaveLength(1)
+  })
+
+  test('self_uninstall dispatch requires per-machine remote management on Windows only', async () => {
+    const context = contextWithCleanup({ operatingMode: 'managed' })
+    const sent: unknown[] = []
+    context.services.commands.attach((_machineId, message) => {
+      sent.push(message)
+      return true
+    })
+    const win = context.services.enrollment.enroll({
+      token: context.services.enrollment.createToken({
+        label: 'win-self-uninstall',
+        ttlSeconds: 600,
+        autoApprove: true,
+        createdBy: null,
+      }).token,
+      machineId: crypto.randomUUID(),
+      hostname: 'win-self-uninstall',
+      arch: 'x86_64',
+      os: 'Windows 11 Pro',
+      osVersion: '10.0.22631',
+      kernel: '10.0.22631',
+      agentVersion: '0.8.0',
+      protocolVersion: 1,
+      platform: 'windows',
+    })
+    context.runtime.db
+      .update(machines)
+      .set({
+        status: 'online',
+        monitoringEnabled: true,
+        managementEnabled: false,
+        platform: 'windows',
+        capabilities: ['commands', 'self-uninstall'],
+      })
+      .where(eq(machines.id, win.machineId))
+      .run()
+    const blockedId = context.services.commands.enqueue({
+      machineId: win.machineId,
+      kind: 'self_uninstall',
+      payload: { requestedBy: 'admin' },
+    })
+    await context.services.commands.dispatch()
+    const blocked = context.runtime.db
+      .select()
+      .from(agentCommands)
+      .where(eq(agentCommands.id, blockedId))
+      .get()
+    expect(blocked?.status).toBe('failed')
+    expect(blocked?.error).toContain('remote management')
+    expect(sent).toHaveLength(0)
+
+    context.runtime.db
+      .update(machines)
+      .set({ managementEnabled: true })
+      .where(eq(machines.id, win.machineId))
+      .run()
+    const allowedId = context.services.commands.enqueue({
+      machineId: win.machineId,
+      kind: 'self_uninstall',
+      payload: { requestedBy: 'admin' },
+    })
+    await context.services.commands.dispatch()
+    const allowed = context.runtime.db
+      .select()
+      .from(agentCommands)
+      .where(eq(agentCommands.id, allowedId))
+      .get()
+    expect(allowed?.status).toBe('sent')
+    expect(sent).toHaveLength(1)
+
+    const linux = enrollMachine(context)
+    context.runtime.db
+      .update(machines)
+      .set({
+        status: 'online',
+        monitoringEnabled: true,
+        managementEnabled: false,
+        platform: 'linux',
+        capabilities: ['commands', 'self-uninstall'],
+      })
+      .where(eq(machines.id, linux.machineId))
+      .run()
+    const linuxId = context.services.commands.enqueue({
+      machineId: linux.machineId,
+      kind: 'self_uninstall',
+      payload: { requestedBy: 'admin' },
+    })
+    await context.services.commands.dispatch()
+    const linuxCommand = context.runtime.db
+      .select()
+      .from(agentCommands)
+      .where(eq(agentCommands.id, linuxId))
+      .get()
+    expect(linuxCommand?.status).toBe('sent')
+    expect(sent).toHaveLength(2)
+  })
+
+  test('global management disable fails queued update/uninstall commands closed', async () => {
+    const context = contextWithCleanup({ operatingMode: 'managed' })
+    const sent: unknown[] = []
+    context.services.commands.attach((_machineId, message) => {
+      sent.push(message)
+      return true
+    })
+    const win = context.services.enrollment.enroll({
+      token: context.services.enrollment.createToken({
+        label: 'win-global-gate',
+        ttlSeconds: 600,
+        autoApprove: true,
+        createdBy: null,
+      }).token,
+      machineId: crypto.randomUUID(),
+      hostname: 'win-global-gate',
+      arch: 'x86_64',
+      os: 'Windows 11 Pro',
+      osVersion: '10.0.22631',
+      kernel: '10.0.22631',
+      agentVersion: '0.8.0',
+      protocolVersion: 1,
+      platform: 'windows',
+    })
+    context.runtime.db
+      .update(machines)
+      .set({
+        status: 'online',
+        monitoringEnabled: true,
+        managementEnabled: true,
+        platform: 'windows',
+        architecture: 'x86_64',
+        capabilities: ['commands', AGENT_UPDATE_CAPABILITY, 'self-uninstall'],
+      })
+      .where(eq(machines.id, win.machineId))
+      .run()
+    const linux = enrollMachine(context)
+    context.runtime.db
+      .update(machines)
+      .set({
+        status: 'online',
+        monitoringEnabled: true,
+        managementEnabled: false,
+        platform: 'linux',
+        capabilities: ['commands', 'self-uninstall'],
+      })
+      .where(eq(machines.id, linux.machineId))
+      .run()
+    const updateId = context.services.commands.enqueue({
+      machineId: win.machineId,
+      kind: 'agent_update',
+      payload: {
+        requestId: 'command-agent-update',
+        version: '0.9.0',
+        platform: 'windows',
+        arch: 'amd64',
+        checksum: 'a'.repeat(64),
+      },
+    })
+    const windowsUninstallId = context.services.commands.enqueue({
+      machineId: win.machineId,
+      kind: 'self_uninstall',
+      payload: { requestedBy: 'admin' },
+    })
+    const linuxUninstallId = context.services.commands.enqueue({
+      machineId: linux.machineId,
+      kind: 'self_uninstall',
+      payload: { requestedBy: 'admin' },
+    })
+    Object.assign(context.services.config, {
+      operatingMode: 'monitoring',
+      managementEnabled: false,
+    })
+    await context.services.commands.dispatch()
+    for (const id of [updateId, windowsUninstallId, linuxUninstallId]) {
+      const row = context.runtime.db
+        .select()
+        .from(agentCommands)
+        .where(eq(agentCommands.id, id))
+        .get()
+      expect(row?.status).toBe('failed')
+      expect(row?.error).toContain('remote management')
+    }
+    expect(sent).toHaveLength(0)
+
+    Object.assign(context.services.config, {
+      operatingMode: 'managed',
+      managementEnabled: true,
+    })
+    const allowedLinuxId = context.services.commands.enqueue({
+      machineId: linux.machineId,
+      kind: 'self_uninstall',
+      payload: { requestedBy: 'admin' },
+    })
+    await context.services.commands.dispatch()
+    expect(
+      context.runtime.db
+        .select()
+        .from(agentCommands)
+        .where(eq(agentCommands.id, allowedLinuxId))
+        .get()?.status,
+    ).toBe('sent')
     expect(sent).toHaveLength(1)
   })
 })

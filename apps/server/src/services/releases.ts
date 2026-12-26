@@ -57,7 +57,7 @@ function validateEntryMetadata(raw: unknown): {
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { reason: 'not_object' }
   const value = raw as Record<string, unknown>
-  if (typeof value.version !== 'string' || !isSemVer(value.version)) {
+  if (typeof value.version !== 'string' || value.version.length > 64 || !isSemVer(value.version)) {
     return { reason: 'invalid_version' }
   }
   if (value.arch !== 'amd64' && value.arch !== 'arm64') return { reason: 'unsupported_arch' }
@@ -67,6 +67,9 @@ function validateEntryMetadata(raw: unknown): {
       return { reason: 'unsupported_platform' }
     }
     platform = value.platform
+  }
+  if (platform === 'windows' && value.arch !== 'amd64') {
+    return { reason: 'unsupported_arch' }
   }
   if (typeof value.checksum !== 'string' || !CHECKSUM_PATTERN.test(value.checksum.toLowerCase())) {
     return { reason: 'invalid_checksum' }
@@ -97,6 +100,10 @@ function validateEntryMetadata(raw: unknown): {
   ) {
     return { reason: 'invalid_artifact_file' }
   }
+  const windowsFileName = /\.exe$/i.test(value.artifactFile)
+  if ((platform === 'windows') !== windowsFileName) {
+    return { reason: 'invalid_artifact_file' }
+  }
   if (
     value.notes !== undefined &&
     value.notes !== null &&
@@ -106,10 +113,17 @@ function validateEntryMetadata(raw: unknown): {
   }
   let channel: string
   try {
-    channel =
-      typeof value.channel === 'string'
-        ? normalizeReleaseChannel(value.channel)
-        : channelForVersion(value.version)
+    if (value.channel === undefined || value.channel === null) {
+      channel = channelForVersion(value.version)
+    } else if (typeof value.channel === 'string') {
+      channel = normalizeReleaseChannel(value.channel)
+    } else {
+      return { reason: 'invalid_channel' }
+    }
+    const derivedChannel = channelForVersion(value.version)
+    if ((channel === 'stable' || channel === 'beta') && channel !== derivedChannel) {
+      return { reason: 'invalid_channel' }
+    }
   } catch {
     return { reason: 'invalid_channel' }
   }
@@ -413,13 +427,22 @@ export class AgentReleaseService {
     if (!isSemVer(input.version) || input.version.startsWith('v')) {
       throw new Error(`Invalid agent release version: ${input.version}`)
     }
-    if (!basename(input.artifactFile)) throw new Error('Invalid agent artifact filename')
+    if (
+      !ARTIFACT_FILE_PATTERN.test(input.artifactFile) ||
+      input.artifactFile.includes('..') ||
+      basename(input.artifactFile) !== input.artifactFile
+    ) {
+      throw new Error('Invalid agent artifact filename')
+    }
     if (process.env.NODE_ENV === 'production' && !this.signingPublicKey) {
       throw new Error('AGENT_SIGNING_PUBLIC_KEY is required to register verified agent releases')
     }
     const platform: ReleasePlatform = input.platform ?? 'linux'
     if (platform !== 'linux' && platform !== 'windows') {
       throw new Error(`Unsupported agent release platform: ${String(platform)}`)
+    }
+    if ((platform === 'windows') !== /\.exe$/i.test(input.artifactFile)) {
+      throw new Error(`Invalid agent artifact filename for ${platform}`)
     }
     const channel =
       input.channel === 'beta' || input.channel === 'legacy' ? input.channel : 'stable'
@@ -659,6 +682,8 @@ export class AgentReleaseService {
     platform: ReleasePlatform = 'linux',
     protocolVersion = 1,
   ) {
+    // Explicitly pinned versions may target beta/legacy channels as well as
+    // stable; only the unversioned "latest" lookup is restricted to stable.
     return this.db
       .select()
       .from(agentReleases)
@@ -667,7 +692,6 @@ export class AgentReleaseService {
           eq(agentReleases.version, version),
           eq(agentReleases.arch, normalizeArch(arch) ?? arch),
           eq(agentReleases.platform, platform),
-          eq(agentReleases.channel, 'stable'),
           eq(agentReleases.protocolVersion, protocolVersion),
         ),
       )

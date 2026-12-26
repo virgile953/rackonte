@@ -98,18 +98,41 @@ export class OperationsService {
       throw new OperationsError('management_disabled', permission.message, 403)
     }
     const machine = this.requireMachine(machineId)
-    if (
-      resolvePlatform({
-        platform: machine.platform,
-        os: machine.os,
-        capabilities: machine.capabilities,
-      }) !== 'linux'
-    ) {
-      throw new OperationsError(
-        'unsupported_platform',
-        'SSH remote management is supported only for Linux machines',
-        422,
+    const platform = resolvePlatform({
+      platform: machine.platform,
+      os: machine.os,
+      capabilities: machine.capabilities,
+    })
+    if (platform !== 'linux') {
+      const hasSshFields =
+        input.host !== undefined ||
+        input.port !== undefined ||
+        input.username !== undefined ||
+        input.credentialRef !== undefined ||
+        input.network !== undefined
+      if (hasSshFields) {
+        throw new OperationsError(
+          'unsupported_platform',
+          'SSH remote management is supported only for Linux machines',
+          422,
+        )
+      }
+      validateManagementInput(input)
+      if (input.enabled === undefined) return this.management(machine)
+      const now = Date.now()
+      this.db
+        .update(machines)
+        .set({ managementEnabled: input.enabled, updatedAt: now })
+        .where(eq(machines.id, machineId))
+        .run()
+      this.audit.log(
+        { type: 'user', id: actor },
+        'management.configure',
+        { type: 'machine', id: machineId },
+        { enabled: input.enabled, platform },
       )
+      this.bus.emit('machine.changed', { machineId })
+      return this.management(this.requireMachine(machineId))
     }
     validateManagementInput(input)
     const next = managementUpdate(machine, input, Date.now())

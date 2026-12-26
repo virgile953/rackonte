@@ -14,6 +14,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import type { AppDatabase } from '@monitoring/database'
 import {
   agentReleases,
+  agentUpdateJobs,
   appSettings,
   artifactDownloads,
   machines,
@@ -30,6 +31,7 @@ import { compareSemVer } from '@monitoring/shared/semver.ts'
 import { and, eq, inArray } from 'drizzle-orm'
 import type { AppConfig } from '../../config.ts'
 import type { Logger } from '../../logger.ts'
+import { AGENT_UPDATE_ACTIVE_STATES } from '../agent-updates/eligibility.ts'
 import { resolvePlatform } from '../platform.ts'
 import { SoftwareUpdateError } from './errors.ts'
 
@@ -786,6 +788,17 @@ export class ArtifactCacheService {
           release.arch === row.architecture
         ) {
           return 'Artifact is required by an active deployment'
+        }
+      }
+      const activeAgentUpdateJobs = this.db
+        .select()
+        .from(agentUpdateJobs)
+        .where(inArray(agentUpdateJobs.state, [...AGENT_UPDATE_ACTIVE_STATES]))
+        .all()
+      for (const job of activeAgentUpdateJobs) {
+        if (job.platform !== row.platform || job.arch !== row.architecture) continue
+        if (job.version === row.version || job.previousVersion === row.version) {
+          return 'Artifact is required by an active Windows agent update'
         }
       }
       const rollbackMachines = this.db.select().from(machines).all()

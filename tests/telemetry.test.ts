@@ -11,6 +11,7 @@ import {
   processStates,
   telemetrySnapshots,
 } from '../packages/database/src/index.ts'
+import type { TelemetrySnapshot } from '../packages/protocol/src/index.ts'
 import { createTestContext, enrollMachine, snapshot, type TestContext } from './helpers.ts'
 
 function network(rxBytes: number, txBytes: number) {
@@ -199,6 +200,157 @@ describe('telemetry ingestion and network accounting', () => {
     expect(bundle?.filesystems.map((row) => row.device)).toEqual(['/dev/new'])
     expect(bundle?.disks.map((row) => row.device)).toEqual(['/dev/new'])
     expect(bundle?.network.map((row) => row.rxBytes)).toEqual([2000])
+  })
+
+  test('persists per-disk live metrics and round-trips absent legacy fields as null', () => {
+    context = createTestContext()
+    const enrolled = enrollMachine(context)
+    const now = Date.now()
+    const result = context.services.telemetry.ingest(
+      {
+        machineId: enrolled.machineId,
+        bootId: 'boot-1',
+        sessionId: 'session-1',
+        receivedAt: now,
+        currentSessionId: null,
+      },
+      1,
+      now,
+      snapshot({
+        disks: [
+          {
+            device: 'legacy-disk',
+            readBytes: 10,
+            writeBytes: 20,
+            readOps: 1,
+            writeOps: 2,
+            readBps: null,
+            writeBps: null,
+            utilizationPct: null,
+            latencyMs: null,
+          },
+          {
+            device: 'modern-disk',
+            readBytes: 30,
+            writeBytes: 40,
+            readOps: 3,
+            writeOps: 4,
+            readBps: 1000,
+            writeBps: 2000,
+            utilizationPct: 12.5,
+            latencyMs: 1.5,
+            readIops: 25,
+            writeIops: 26,
+            readLatencyMs: 0.75,
+            writeLatencyMs: 1.25,
+            queueLength: 2,
+          },
+          {
+            device: 'null-metrics-disk',
+            readBytes: 50,
+            writeBytes: 60,
+            readOps: 5,
+            writeOps: 6,
+            readBps: 200,
+            writeBps: 300,
+            utilizationPct: null,
+            latencyMs: null,
+            readIops: null,
+            writeIops: null,
+            readLatencyMs: null,
+            writeLatencyMs: null,
+            queueLength: null,
+          },
+        ],
+      }),
+    )
+    expect(result.accepted).toBe(true)
+    const bundle = latestSnapshotBundle(context.runtime.db, enrolled.machineId)
+    expect(bundle).not.toBeNull()
+    const legacy = bundle?.disks.find((disk) => disk.device === 'legacy-disk')
+    expect(legacy).toMatchObject({
+      readBps: null,
+      writeBps: null,
+      readIops: null,
+      writeIops: null,
+      readLatencyMs: null,
+      writeLatencyMs: null,
+      queueLength: null,
+    })
+    const modern = bundle?.disks.find((disk) => disk.device === 'modern-disk')
+    expect(modern).toMatchObject({
+      readBps: 1000,
+      writeBps: 2000,
+      readIops: 25,
+      writeIops: 26,
+      readLatencyMs: 0.75,
+      writeLatencyMs: 1.25,
+      queueLength: 2,
+    })
+    const nullMetrics = bundle?.disks.find((disk) => disk.device === 'null-metrics-disk')
+    expect(nullMetrics).toMatchObject({
+      readBps: 200,
+      writeBps: 300,
+      readIops: null,
+      writeIops: null,
+      readLatencyMs: null,
+      writeLatencyMs: null,
+      queueLength: null,
+    })
+  })
+
+  test('aggregates disk throughput only over finite rates and preserves null when unavailable', () => {
+    context = createTestContext()
+    const enrolled = enrollMachine(context)
+    const now = Date.now()
+    const ingest = (sequence: number, disks: TelemetrySnapshot['disks']) =>
+      context.services.telemetry.ingest(
+        {
+          machineId: enrolled.machineId,
+          bootId: 'boot-1',
+          sessionId: 'session-1',
+          receivedAt: now,
+          currentSessionId: null,
+        },
+        sequence,
+        now + sequence,
+        snapshot({ disks }),
+      )
+    const disk = (
+      device: string,
+      readBps: number | null,
+      writeBps: number | null,
+    ): TelemetrySnapshot['disks'][number] => ({
+      device,
+      readBytes: 1,
+      writeBytes: 1,
+      readOps: 1,
+      writeOps: 1,
+      readBps,
+      writeBps,
+      utilizationPct: null,
+      latencyMs: null,
+    })
+    expect(ingest(1, []).accepted).toBe(true)
+    expect(ingest(2, [disk('sda', null, null), disk('sdb', null, null)]).accepted).toBe(true)
+    expect(
+      ingest(3, [
+        disk('sda', null, 200),
+        disk('sdb', 500, null),
+        disk('sdc', 250, 50),
+        disk('sdd', Number.NaN, Number.POSITIVE_INFINITY),
+      ]).accepted,
+    ).toBe(true)
+    const rows = context.runtime.db
+      .select()
+      .from(telemetrySnapshots)
+      .all()
+      .sort((a, b) => a.sequence - b.sequence)
+    expect(rows.map((row) => [row.sequence, row.diskReadBps, row.diskWriteBps])).toEqual([
+      [1, null, null],
+      [2, null, null],
+      [3, 750, 250],
+    ])
   })
 
   test('stores samples only for physical, Tailscale and accounting interfaces', () => {

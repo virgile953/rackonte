@@ -159,7 +159,7 @@ export function operationDecision(
     )
   }
   return evaluateMachineOperation({
-    machine,
+    machine: { ...machine, platform },
     action,
     context: {
       managementEnabled: context.managementEnabled ?? true,

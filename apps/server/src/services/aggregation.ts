@@ -26,7 +26,9 @@ interface BucketAccumulator {
   netTxSum: number
   netTxMax: number
   diskReadSum: number
+  diskReadCount: number
   diskWriteSum: number
+  diskWriteCount: number
   tempSum: number
   tempCount: number
   tempMax: number | null
@@ -229,8 +231,10 @@ export class AggregationService {
             netRxMax: bucket.netRxMax,
             netTxAvg: bucket.netTxSum / bucket.sampleCount,
             netTxMax: bucket.netTxMax,
-            diskReadAvg: bucket.diskReadSum / bucket.sampleCount,
-            diskWriteAvg: bucket.diskWriteSum / bucket.sampleCount,
+            diskReadAvg: bucket.diskReadCount ? bucket.diskReadSum / bucket.diskReadCount : null,
+            diskWriteAvg: bucket.diskWriteCount
+              ? bucket.diskWriteSum / bucket.diskWriteCount
+              : null,
             temperatureAvg: bucket.tempCount ? bucket.tempSum / bucket.tempCount : null,
             temperatureMax: bucket.tempMax,
           })
@@ -257,8 +261,10 @@ export class AggregationService {
               netRxMax: bucket.netRxMax,
               netTxAvg: bucket.netTxSum / bucket.sampleCount,
               netTxMax: bucket.netTxMax,
-              diskReadAvg: bucket.diskReadSum / bucket.sampleCount,
-              diskWriteAvg: bucket.diskWriteSum / bucket.sampleCount,
+              diskReadAvg: bucket.diskReadCount ? bucket.diskReadSum / bucket.diskReadCount : null,
+              diskWriteAvg: bucket.diskWriteCount
+                ? bucket.diskWriteSum / bucket.diskWriteCount
+                : null,
               temperatureAvg: bucket.tempCount ? bucket.tempSum / bucket.tempCount : null,
               temperatureMax: bucket.tempMax,
             },
@@ -323,7 +329,9 @@ function createBucket(
     netTxSum: 0,
     netTxMax: 0,
     diskReadSum: 0,
+    diskReadCount: 0,
     diskWriteSum: 0,
+    diskWriteCount: 0,
     tempSum: 0,
     tempCount: 0,
     tempMax: null,
@@ -369,10 +377,13 @@ function accumulate(
     bucket.netTxSum += value.netTx * weight
     bucket.netTxMax = Math.max(bucket.netTxMax, value.netTx)
   }
-  if (value.diskRead !== null && value.diskRead !== undefined)
+  if (typeof value.diskRead === 'number' && Number.isFinite(value.diskRead)) {
     bucket.diskReadSum += value.diskRead * weight
-  if (value.diskWrite !== null && value.diskWrite !== undefined) {
+    bucket.diskReadCount += weight
+  }
+  if (typeof value.diskWrite === 'number' && Number.isFinite(value.diskWrite)) {
     bucket.diskWriteSum += value.diskWrite * weight
+    bucket.diskWriteCount += weight
   }
   if (value.temperature !== null && value.temperature !== undefined) {
     bucket.tempSum += value.temperature * weight

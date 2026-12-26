@@ -21,7 +21,7 @@ export function registerSystemRoutes(app: Hono<AppEnv>, deps: AppDependencies): 
         remoteOperations: config.managementEnabled,
         sshManagement: config.managementEnabled,
         provisioning: config.provisioningEnabled,
-        agentUpdates: config.provisioningEnabled,
+        agentUpdates: config.managementEnabled,
         speedtests: config.speedtestEnabled,
         syntheticMonitors: true,
       },

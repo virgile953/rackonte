@@ -141,7 +141,14 @@ export const latencyRollups = sqliteTable(
   },
   (t) => [
     primaryKey({
-      columns: [t.sourceMachineId, t.targetMachineId, t.method, t.resolution, t.bucket],
+      columns: [
+        t.sourceMachineId,
+        t.targetMachineId,
+        t.transport,
+        t.method,
+        t.resolution,
+        t.bucket,
+      ],
     }),
     index('latency_rollups_bucket_idx').on(t.resolution, t.bucket),
   ],

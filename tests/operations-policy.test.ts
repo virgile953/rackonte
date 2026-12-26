@@ -186,6 +186,45 @@ describe('operations availability policy', () => {
     ).toBe('Agent does not accept commands')
   })
 
+  test('Windows agent actions require per-machine remote management; Linux stays capability-only', () => {
+    expect(
+      actionAvailability(
+        machine({
+          platform: 'windows',
+          os: 'Windows 11 Pro',
+          capabilities: ['commands'],
+          managementEnabled: false,
+        }),
+        agentRefresh,
+        context(),
+      ),
+    ).toBe('Remote management is not enabled')
+    expect(
+      actionAvailability(
+        machine({
+          platform: 'windows',
+          os: 'Windows 11 Pro',
+          capabilities: ['commands'],
+          managementEnabled: true,
+        }),
+        agentRefresh,
+        context(),
+      ),
+    ).toBeNull()
+    expect(
+      actionAvailability(
+        machine({
+          platform: 'linux',
+          os: 'Ubuntu 24.04',
+          capabilities: ['commands'],
+          managementEnabled: false,
+        }),
+        agentRefresh,
+        context(),
+      ),
+    ).toBeNull()
+  })
+
   test('Windows rejects refresh_updates before queueing', () => {
     const refreshUpdates = ACTION_MAP.get('agent.refresh_updates')!
     expect(

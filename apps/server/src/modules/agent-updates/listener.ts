@@ -14,7 +14,16 @@ export interface AgentUpdateListenerDeps {
 }
 
 function errorResponse(status: number, code: string, message: string): Response {
-  return Response.json({ error: { code, message } }, { status })
+  return Response.json(
+    { error: { code, message } },
+    {
+      status,
+      headers: {
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      },
+    },
+  )
 }
 
 /**
@@ -34,6 +43,20 @@ export function handleAgentUpdateListenerRequest(
       403,
       'demo_mode',
       'This action is disabled in demonstration mode because it could contact real infrastructure.',
+    )
+  }
+  if (request.method !== 'GET') {
+    return new Response(
+      JSON.stringify({ error: { code: 'method_not_allowed', message: 'Use GET' } }),
+      {
+        status: 405,
+        headers: {
+          allow: 'GET',
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        },
+      },
     )
   }
   const authorization = request.headers.get('authorization') ?? ''
@@ -59,6 +82,7 @@ export function handleAgentUpdateListenerRequest(
         headers: {
           'content-type': 'application/json; charset=utf-8',
           'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
         },
       })
     }
@@ -70,6 +94,7 @@ export function handleAgentUpdateListenerRequest(
         'content-disposition': `attachment; filename="monitoring-agent-${artifact.version}-windows-amd64.exe"`,
         'x-checksum-sha256': artifact.checksum,
         'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
       },
     })
   } catch (error) {

@@ -377,14 +377,34 @@ function archivePaths(archive: string) {
   }
 }
 
-function validateExtractedRelease(
+function requireExtractedReleaseFile(dir: string, name: string): string {
+  const file = join(dir, name)
+  let stats: ReturnType<typeof statSync>
+  try {
+    stats = statSync(file)
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'code' in error ? String(error.code) : 'unknown'
+    const detail =
+      code === 'ENOENT' ? `missing required file "${name}"` : `cannot inspect file "${name}"`
+    throw Error(`Release archive layout is incomplete: ${detail} at ${file} (${code})`)
+  }
+  check(
+    stats.isFile(),
+    `Release archive layout is incomplete: "${name}" is not a regular file at ${file}`,
+  )
+  return file
+}
+
+export function validateExtractedRelease(
   dir: string,
   current: string,
   target: string,
   migration: string,
   allowMigrations: boolean,
 ) {
-  const manifest = json(join(dir, 'version.json')) as {
+  const versionFile = requireExtractedReleaseFile(dir, 'version.json')
+  const manifest = json(versionFile) as {
     server: string
     databaseMigration: string
     agentProtocol: number
@@ -395,10 +415,12 @@ function validateExtractedRelease(
       manifest.agentProtocol === 1,
     'Release metadata does not match the approved plan',
   )
-  for (const name of ['apps/server/dist/index.js', 'apps/web/dist/index.html', 'RELEASE.json'])
-    check(statSync(join(dir, name)).isFile(), 'Release archive layout is incomplete')
+  for (const name of ['apps/server/dist/index.js', 'apps/web/dist/index.html', 'RELEASE.json']) {
+    requireExtractedReleaseFile(dir, name)
+  }
   check(
-    (json(join(dir, 'RELEASE.json')) as { version?: string }).version === target,
+    (json(requireExtractedReleaseFile(dir, 'RELEASE.json')) as { version?: string }).version ===
+      target,
     'Release manifest version mismatch',
   )
   validateDatabaseMigrations(current, dir, migration, allowMigrations)

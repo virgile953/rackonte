@@ -91,6 +91,71 @@ describe('agent operations', () => {
     }
   })
 
+  test('Windows agent actions require per-machine remote management in policy and enqueue', () => {
+    const context = createTestContext({ operatingMode: 'managed' })
+    try {
+      const machine = enrollMachine(context)
+      context.services.db
+        .update(machines)
+        .set({
+          platform: 'windows',
+          os: 'Windows 11 Pro',
+          status: 'online',
+          monitoringEnabled: true,
+          managementEnabled: false,
+          capabilities: ['commands'],
+        })
+        .where(eq(machines.id, machine.machineId))
+        .run()
+      const blockedRow = context.services.machines.requireRow(machine.machineId)
+      expect(
+        context.services.operations
+          .actionsFor(blockedRow)
+          .find((item) => item.id === 'agent.refresh_inventory'),
+      ).toMatchObject({ available: false, reason: 'Remote management is not enabled' })
+      let error: unknown
+      try {
+        context.services.operations.createOperation({
+          machineId: machine.machineId,
+          actionId: 'agent.refresh_inventory',
+          params: {},
+          actor: 'admin',
+        })
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toMatchObject({ code: 'machine_management_disabled', status: 422 })
+      expect(
+        context.services.db
+          .select()
+          .from(agentCommands)
+          .where(eq(agentCommands.machineId, machine.machineId))
+          .all(),
+      ).toHaveLength(0)
+
+      context.services.db
+        .update(machines)
+        .set({ managementEnabled: true })
+        .where(eq(machines.id, machine.machineId))
+        .run()
+      const allowedRow = context.services.machines.requireRow(machine.machineId)
+      expect(
+        context.services.operations
+          .actionsFor(allowedRow)
+          .find((item) => item.id === 'agent.refresh_inventory'),
+      ).toMatchObject({ available: true })
+      const job = context.services.operations.createOperation({
+        machineId: machine.machineId,
+        actionId: 'agent.refresh_inventory',
+        params: {},
+        actor: 'admin',
+      })
+      expect(job.action).toBe('agent.refresh_inventory')
+    } finally {
+      context.close()
+    }
+  })
+
   test('queues a scoped agent command with active-operation protection', () => {
     const context = createTestContext({ operatingMode: 'managed' })
     try {

@@ -17,6 +17,7 @@ import type {
   EnqueueAgentUpdateRequest,
 } from '@monitoring/protocol'
 import { AgentUpdateCommandPayloadSchema } from '@monitoring/protocol'
+import { redactText } from '@monitoring/shared/redact.ts'
 import { compareSemVer, isSemVer } from '@monitoring/shared/semver.ts'
 import { and, desc, eq, inArray } from 'drizzle-orm'
 import type { AppConfig } from '../../config.ts'
@@ -41,16 +42,71 @@ type JobRow = typeof agentUpdateJobs.$inferSelect
 type ReleaseRow = typeof agentReleases.$inferSelect
 type MachineRow = typeof machines.$inferSelect
 
+interface PreparedAgentUpdateJob {
+  id: string
+  machineId: string
+  releaseId: string
+  version: string
+  previousVersion: string
+  operation: AgentUpdateOperation
+  checksum: string
+  sizeBytes: number
+  downloadExpiresAt: number
+  createdAt: number
+  actor: string
+  payload: Record<string, unknown>
+}
+
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/
 const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 const DOWNLOAD_GRANT_TTL_MS = 15 * 60_000
+export const AGENT_UPDATE_CONFIRMATION_TIMEOUT_MS = 15 * 60_000
+const ACTIVE_RECONCILE_INTERVAL_MS = 2_000
+const COMMAND_RETRY_BASE_MS = 500
+const COMMAND_RETRY_MAX_MS = 10_000
+const STALE_JOB_AGE_MS = 24 * 60 * 60_000
 const MAX_DETAIL_LENGTH = 500
+const POST_INSTALL_STATES: readonly AgentUpdateJobState[] = [
+  'installing',
+  'restarting',
+  'awaiting_confirmation',
+  'rolling_back',
+]
 
 function sanitizeDetail(value: string | null | undefined): string | null {
   if (!value) return null
-  const cleaned = value.replace(/[\r\n]+/g, ' ').trim()
+  const cleaned = redactText(value.replace(/[\r\n]+/g, ' ').trim())
   if (!cleaned) return null
   return cleaned.length > MAX_DETAIL_LENGTH ? cleaned.slice(0, MAX_DETAIL_LENGTH) : cleaned
+}
+
+function isRetryableAgentUpdateBusyError(error: string | null | undefined): boolean {
+  if (!error) return false
+  return /another agent update|update lock busy|already (?:active|in progress|pending)|confirmation.*(?:in progress|pending|busy)|update.*in progress/i.test(
+    error,
+  )
+}
+
+function isDuplicateUpdateReplayError(error: string | null | undefined): boolean {
+  if (!error) return false
+  return /duplicate update request|update request.*already/i.test(error)
+}
+
+function shouldReplaceAgentPreviousVersion(
+  existing: string | null | undefined,
+  candidate: string,
+): boolean {
+  if (!existing) return true
+  if (!isSemVer(existing)) return true
+  try {
+    return compareSemVer(candidate, existing) > 0
+  } catch {
+    return true
+  }
+}
+
+function awaitingConfirmationDetail(agentVersion: string): string {
+  return `Agent version ${agentVersion} connected after restart; awaiting confirmation`
 }
 
 function linearRank(state: AgentUpdateJobState): number {
@@ -66,6 +122,9 @@ function linearRank(state: AgentUpdateJobState): number {
 }
 
 export class AgentUpdatesService {
+  private reconcileTimer: ReturnType<typeof setInterval> | null = null
+  private readonly commandRetryAttempts = new Map<string, number>()
+
   constructor(
     private readonly db: AppDatabase,
     private readonly config: AppConfig,
@@ -77,7 +136,190 @@ export class AgentUpdatesService {
     private readonly logger: Logger,
   ) {}
 
+  start(): void {
+    if (this.reconcileTimer) return
+    this.runActiveReconcile()
+    this.reconcileTimer = setInterval(() => {
+      this.runActiveReconcile()
+    }, ACTIVE_RECONCILE_INTERVAL_MS)
+    this.reconcileTimer.unref?.()
+  }
+
+  stop(): void {
+    if (this.reconcileTimer) clearInterval(this.reconcileTimer)
+    this.reconcileTimer = null
+  }
+
+  private runActiveReconcile(): void {
+    try {
+      this.reconcileActive()
+    } catch (error) {
+      this.logger.warn('agent_update.reconcile_active_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+
+  /**
+   * Bounded background reconciliation for active Windows update jobs. It
+   * completes jobs whose authenticated agent is already running the target
+   * version and fails jobs that exceeded the confirmation deadline so an
+   * abandoned operation cannot block future updates indefinitely.
+   */
+  reconcileActive(now = Date.now()): number {
+    const rows = this.db
+      .select({ id: agentUpdateJobs.id })
+      .from(agentUpdateJobs)
+      .where(inArray(agentUpdateJobs.state, [...AGENT_UPDATE_ACTIVE_STATES]))
+      .all()
+    let changed = 0
+    for (const row of rows) {
+      try {
+        const before = this.requireRow(row.id)
+        const after = this.reconcileJob(row.id, 'system', now)
+        if (after.state !== before.state) changed += 1
+      } catch (error) {
+        this.logger.warn('agent_update.reconcile_failed', {
+          jobId: row.id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    return changed
+  }
+
   enqueueJob(input: EnqueueAgentUpdateRequest & { actor: string }): AgentUpdateJobDTO {
+    const prepared = this.prepareJob(input)
+    this.insertPreparedJobs([prepared])
+    this.publishPreparedJobs([prepared])
+    return this.dto(this.requireRow(prepared.id))
+  }
+
+  /**
+   * Validates a batch without mutating state. Soft-deployment routes call this
+   * before creating a rollout so deterministic target errors cannot leave a
+   * partial rollout behind.
+   */
+  validateJobs(inputs: Array<EnqueueAgentUpdateRequest & { actor: string }>): void {
+    this.prepareJobs(inputs)
+  }
+
+  /**
+   * Enqueues all jobs, transitions and command rows in one SQLite transaction.
+   * Either every job becomes pending or none do.
+   */
+  enqueueJobs(inputs: Array<EnqueueAgentUpdateRequest & { actor: string }>): AgentUpdateJobDTO[] {
+    const prepared = this.prepareJobs(inputs)
+    if (prepared.length === 0) return []
+    this.insertPreparedJobs(prepared)
+    this.publishPreparedJobs(prepared)
+    return prepared.map((job) => this.dto(this.requireRow(job.id)))
+  }
+
+  private prepareJobs(
+    inputs: Array<EnqueueAgentUpdateRequest & { actor: string }>,
+  ): PreparedAgentUpdateJob[] {
+    const prepared = inputs.map((input) => this.prepareJob(input))
+    const seen = new Set<string>()
+    for (const job of prepared) {
+      if (seen.has(job.machineId)) {
+        throw new AgentUpdateError(
+          'update_in_progress',
+          'Only one agent update per machine can be queued in a single batch',
+          409,
+        )
+      }
+      seen.add(job.machineId)
+    }
+    return prepared
+  }
+
+  private insertPreparedJobs(prepared: PreparedAgentUpdateJob[]): void {
+    if (prepared.length === 0) return
+    this.db.transaction((tx) => {
+      for (const job of prepared) {
+        tx.insert(agentUpdateJobs)
+          .values({
+            id: job.id,
+            machineId: job.machineId,
+            releaseId: job.releaseId,
+            version: job.version,
+            previousVersion: job.previousVersion,
+            operation: job.operation,
+            platform: 'windows',
+            arch: 'amd64',
+            checksum: job.checksum,
+            sizeBytes: job.sizeBytes,
+            state: 'pending',
+            detail: 'Update job queued',
+            commandId: job.id,
+            requestedBy: job.actor,
+            downloadExpiresAt: job.downloadExpiresAt,
+            createdAt: job.createdAt,
+            updatedAt: job.createdAt,
+          })
+          .run()
+        tx.insert(agentUpdateTransitions)
+          .values({
+            jobId: job.id,
+            state: 'pending',
+            detail: 'Update job queued',
+            at: job.createdAt,
+          })
+          .run()
+        tx.insert(agentCommands)
+          .values({
+            id: job.id,
+            machineId: job.machineId,
+            jobId: null,
+            kind: 'agent_update',
+            payload: job.payload,
+            status: 'pending',
+            createdAt: job.createdAt,
+            expiresAt: job.downloadExpiresAt,
+          })
+          .run()
+      }
+    })
+  }
+
+  private publishPreparedJobs(prepared: PreparedAgentUpdateJob[]): void {
+    if (prepared.length === 0) return
+    for (const job of prepared) {
+      this.audit.log(
+        { type: 'user', id: job.actor },
+        'agent.update.queued',
+        { type: 'agent_update_job', id: job.id },
+        {
+          machineId: job.machineId,
+          operation: job.operation,
+          version: job.version,
+          previousVersion: job.previousVersion,
+          checksum: job.checksum,
+          releaseId: job.releaseId,
+        },
+      )
+    }
+    void this.commands.dispatch().then(() => {
+      for (const job of prepared) {
+        const command = this.db
+          .select({ status: agentCommands.status })
+          .from(agentCommands)
+          .where(eq(agentCommands.id, job.id))
+          .get()
+        if (command?.status === 'sent') {
+          const current = this.requireRow(job.id)
+          if (current.state === 'pending') {
+            this.transitionJob(job.id, 'downloading', 'Update command dispatched to agent', {
+              actor: { type: 'system', id: 'agent-updates' },
+            })
+          }
+        }
+      }
+    })
+  }
+
+  private prepareJob(input: EnqueueAgentUpdateRequest & { actor: string }): PreparedAgentUpdateJob {
     assertExternalExecutionAllowed(this.config, 'agent-command')
     if (this.config.demoMode) {
       throw new AgentUpdateError(
@@ -175,7 +417,7 @@ export class AgentUpdatesService {
     let targetVersion: string
     let rollbackVersion: string | null = null
     if (operation === 'update') {
-      if (!input.version || !SEMVER_PATTERN.test(input.version)) {
+      if (!input.version || input.version.length > 64 || !SEMVER_PATTERN.test(input.version)) {
         throw new AgentUpdateError(
           'invalid_version',
           'A valid target agent version is required',
@@ -236,9 +478,7 @@ export class AgentUpdatesService {
       rollbackVersion = installedVersion
     }
 
-    const approved = this.resolveApprovedRelease(targetVersion, operation)
-    const release = approved.release
-    const metadata = approved.metadata
+    const release = this.resolveApprovedRelease(targetVersion)
     const now = Date.now()
     const jobId = randomUUID()
     const downloadExpiresAt = now + DOWNLOAD_GRANT_TTL_MS
@@ -268,96 +508,20 @@ export class AgentUpdatesService {
         422,
       )
     }
-    if (
-      !metadataContainsWindowsRelease(metadata, {
-        version: targetVersion,
-        checksum: release.checksum,
-        sizeBytes: release.sizeBytes,
-      })
-    ) {
-      throw new AgentUpdateError(
-        'signed_metadata_missing_release',
-        'Signed release metadata on this server does not contain the requested immutable release identity',
-        409,
-      )
+    return {
+      id: jobId,
+      machineId: machine.id,
+      releaseId: release.id,
+      version: targetVersion,
+      previousVersion: installedVersion,
+      operation,
+      checksum: release.checksum,
+      sizeBytes: release.sizeBytes,
+      downloadExpiresAt,
+      createdAt: now,
+      actor: input.actor,
+      payload: parsedPayload.data as unknown as Record<string, unknown>,
     }
-
-    this.db.transaction((tx) => {
-      tx.insert(agentUpdateJobs)
-        .values({
-          id: jobId,
-          machineId: machine.id,
-          releaseId: release.id,
-          version: targetVersion,
-          previousVersion: installedVersion,
-          operation,
-          platform: 'windows',
-          arch: 'amd64',
-          checksum: release.checksum,
-          sizeBytes: release.sizeBytes,
-          state: 'pending',
-          detail: 'Update job queued',
-          commandId: jobId,
-          requestedBy: input.actor,
-          downloadExpiresAt,
-          createdAt: now,
-          updatedAt: now,
-        })
-        .run()
-      tx.insert(agentUpdateTransitions)
-        .values({
-          jobId,
-          state: 'pending',
-          detail: 'Update job queued',
-          at: now,
-        })
-        .run()
-    })
-
-    try {
-      this.commands.enqueue({
-        id: jobId,
-        machineId: machine.id,
-        kind: 'agent_update',
-        payload: parsedPayload.data as unknown as Record<string, unknown>,
-        expiresAt: downloadExpiresAt,
-      })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.transitionJob(jobId, 'failed', `Unable to enqueue agent update command: ${message}`, {
-        actor: { type: 'system', id: 'agent-updates' },
-      })
-      throw error
-    }
-    this.audit.log(
-      { type: 'user', id: input.actor },
-      'agent.update.queued',
-      { type: 'agent_update_job', id: jobId },
-      {
-        machineId: machine.id,
-        operation,
-        version: targetVersion,
-        previousVersion: installedVersion,
-        checksum: release.checksum,
-        releaseId: release.id,
-      },
-    )
-    void this.commands.dispatch().then(() => {
-      const command = this.db
-        .select({ status: agentCommands.status })
-        .from(agentCommands)
-        .where(eq(agentCommands.id, jobId))
-        .get()
-      if (command?.status === 'sent') {
-        const job = this.requireRow(jobId)
-        if (job.state === 'pending') {
-          this.transitionJob(jobId, 'downloading', 'Update command dispatched to agent', {
-            actor: { type: 'system', id: 'agent-updates' },
-          })
-        }
-      }
-    })
-    return this.dto(this.requireRow(jobId))
   }
 
   private assertNoActiveWork(machineId: string): void {
@@ -415,10 +579,35 @@ export class AgentUpdatesService {
     }
   }
 
-  private resolveApprovedRelease(
-    version: string,
-    operation: AgentUpdateOperation,
-  ): { release: ReleaseRow; metadata: string } {
+  private signedMetadataCandidates(): string[] {
+    const candidates: string[] = []
+    const manifest = this.releases.signedManifest()
+    if (manifest) candidates.push(manifest)
+    for (const catalog of this.softwareUpdates.discovery.signedCatalogMetadataCandidates()) {
+      candidates.push(catalog)
+    }
+    return [...new Set(candidates)]
+  }
+
+  /**
+   * Select the first signed metadata document that contains the immutable
+   * release identity. A legacy manifest may only list Linux releases while a
+   * signed catalog envelope carries the Windows artifact, so never assume the
+   * manifest is a superset of the catalog. Catalog candidates follow the
+   * active discovery source with verified local/cached fallbacks.
+   */
+  private selectSignedMetadataForRelease(identity: {
+    version: string
+    checksum: string
+    sizeBytes: number
+  }): string | null {
+    for (const candidate of this.signedMetadataCandidates()) {
+      if (metadataContainsWindowsRelease(candidate, identity)) return candidate
+    }
+    return null
+  }
+
+  private resolveApprovedRelease(version: string): ReleaseRow {
     const release = this.db
       .select()
       .from(agentReleases)
@@ -479,38 +668,38 @@ export class AgentUpdatesService {
         )
       }
     }
-    const metadata =
-      this.releases.signedManifest() ?? this.softwareUpdates.discovery.signedCatalogMetadata()
-    if (!metadata) {
+    const identity = {
+      version,
+      checksum: release.checksum,
+      sizeBytes: release.sizeBytes,
+    }
+    const metadataCandidates = this.signedMetadataCandidates()
+    if (
+      metadataCandidates.some((candidate) => metadataContainsWindowsRelease(candidate, identity))
+    ) {
+      return release
+    }
+    if (metadataCandidates.length === 0) {
       throw new AgentUpdateError(
         'signed_metadata_unavailable',
         'No signed agent release metadata is available on the server; configure the release signing public key',
         409,
       )
     }
-    if (
-      !metadataContainsWindowsRelease(metadata, {
-        version,
-        checksum: release.checksum,
-        sizeBytes: release.sizeBytes,
-      })
-    ) {
-      throw new AgentUpdateError(
-        'signed_metadata_missing_release',
-        `Signed release metadata does not contain approved Windows/amd64 agent ${version}`,
-        409,
-      )
-    }
-    void operation
-    return { release, metadata }
+    throw new AgentUpdateError(
+      'signed_metadata_missing_release',
+      `Signed release metadata does not contain approved Windows/amd64 agent ${version}`,
+      409,
+    )
   }
 
   listJobs(limit = 100): AgentUpdateJobDTO[] {
+    const safeLimit = Number.isFinite(limit) ? Math.floor(Math.min(Math.max(limit, 1), 200)) : 100
     const rows = this.db
       .select()
       .from(agentUpdateJobs)
       .orderBy(desc(agentUpdateJobs.createdAt))
-      .limit(Math.min(Math.max(limit, 1), 200))
+      .limit(safeLimit)
       .all()
     const names = new Map(
       this.db
@@ -579,7 +768,8 @@ export class AgentUpdatesService {
       .get()
     if (!job || isAgentUpdateTerminal(job.state)) return
     if (completion.ok) {
-      if (job.state === 'pending' || job.state === 'downloading' || job.state === 'verifying') {
+      this.commandRetryAttempts.delete(job.id)
+      if (job.state === 'pending' || job.state === 'downloading') {
         this.transitionJob(
           job.id,
           'verifying',
@@ -589,6 +779,39 @@ export class AgentUpdatesService {
       }
       return
     }
+    if (isRetryableAgentUpdateBusyError(completion.error)) {
+      const earlyState =
+        job.state === 'pending' || job.state === 'downloading' || job.state === 'verifying'
+      if (earlyState) {
+        const outcome = this.handleBusyCommandRetry(job, completion.error, Date.now())
+        if (outcome === 'scheduled') return
+        if (outcome === 'expired') {
+          this.transitionJob(job.id, 'failed', 'Agent update command expired before completion', {
+            actor: { type: 'agent', id: completion.machineId },
+          })
+          return
+        }
+      }
+      this.commandRetryAttempts.delete(job.id)
+      this.logger.warn('agent_update.busy_rejection_ignored', {
+        jobId: job.id,
+        machineId: completion.machineId,
+        state: job.state,
+        error: sanitizeDetail(completion.error),
+      })
+      return
+    }
+    if (isDuplicateUpdateReplayError(completion.error)) {
+      this.commandRetryAttempts.delete(job.id)
+      this.logger.warn('agent_update.replay_rejection_ignored', {
+        jobId: job.id,
+        machineId: completion.machineId,
+        state: job.state,
+        error: sanitizeDetail(completion.error),
+      })
+      return
+    }
+    this.commandRetryAttempts.delete(job.id)
     if (job.state === 'pending' || job.state === 'downloading' || job.state === 'verifying') {
       this.transitionJob(
         job.id,
@@ -597,6 +820,96 @@ export class AgentUpdatesService {
         { actor: { type: 'agent', id: completion.machineId } },
       )
     }
+  }
+
+  /**
+   * Retries a command rejected only because the agent/helper has not finished
+   * a previous update or confirmation yet. The same command/request identity
+   * and payload are reused so replays stay idempotent; exponential backoff is
+   * bounded by the original command expiry.
+   */
+  private handleBusyCommandRetry(
+    job: JobRow,
+    error: string | null,
+    now: number,
+  ): 'scheduled' | 'expired' | 'unavailable' {
+    if (!job.commandId) return 'unavailable'
+    const command = this.db
+      .select()
+      .from(agentCommands)
+      .where(eq(agentCommands.id, job.commandId))
+      .get()
+    if (!command || command.machineId !== job.machineId || command.status !== 'failed') {
+      return 'unavailable'
+    }
+    if (command.expiresAt <= now || command.expiresAt <= Date.now()) return 'expired'
+    const attempt = (this.commandRetryAttempts.get(job.id) ?? 0) + 1
+    const delayMs = Math.min(
+      COMMAND_RETRY_BASE_MS * 2 ** Math.min(attempt - 1, 5),
+      COMMAND_RETRY_MAX_MS,
+    )
+    const scheduled = this.commands.scheduleRetry({
+      machineId: job.machineId,
+      commandId: command.id,
+      delayMs,
+    })
+    if (!scheduled) {
+      return command.expiresAt <= Date.now() ? 'expired' : 'unavailable'
+    }
+    this.commandRetryAttempts.set(job.id, attempt)
+    this.logger.warn('agent_update.command_retry_scheduled', {
+      jobId: job.id,
+      machineId: job.machineId,
+      operation: job.operation,
+      version: job.version,
+      attempt,
+      retryInMs: delayMs,
+      error: sanitizeDetail(error),
+    })
+    return 'scheduled'
+  }
+
+  private ensureFailedUpdateBaseline(
+    machineId: string,
+    agentVersion: string,
+    at = Date.now(),
+  ): void {
+    const machine = this.db.select().from(machines).where(eq(machines.id, machineId)).get()
+    if (!machine) return
+    const failedJobs = this.db
+      .select({ previousVersion: agentUpdateJobs.previousVersion })
+      .from(agentUpdateJobs)
+      .where(
+        and(
+          eq(agentUpdateJobs.machineId, machineId),
+          eq(agentUpdateJobs.operation, 'update'),
+          eq(agentUpdateJobs.version, agentVersion),
+          eq(agentUpdateJobs.state, 'failed'),
+        ),
+      )
+      .all()
+    let candidate: string | null = null
+    for (const job of failedJobs) {
+      const previous = job.previousVersion
+      if (!previous || !isSemVer(previous)) continue
+      if (candidate === null) {
+        candidate = previous
+        continue
+      }
+      try {
+        if (compareSemVer(previous, candidate) > 0) candidate = previous
+      } catch {
+        // Ignore malformed historical baseline candidates.
+      }
+    }
+    if (!candidate) return
+    if (!shouldReplaceAgentPreviousVersion(machine.agentPreviousVersion, candidate)) return
+    this.db
+      .update(machines)
+      .set({ agentPreviousVersion: candidate, updatedAt: at })
+      .where(eq(machines.id, machineId))
+      .run()
+    this.bus.emit('machine.changed', { machineId })
   }
 
   handleAnnouncement(input: {
@@ -611,6 +924,7 @@ export class AgentUpdatesService {
     at?: number
   }): AgentUpdateJobDTO | null {
     const now = input.at ?? Date.now()
+    this.ensureFailedUpdateBaseline(input.machineId, input.agentVersion, now)
     const report = input.report
     if (report) {
       const job = this.db
@@ -639,6 +953,15 @@ export class AgentUpdatesService {
         return this.dto(job)
       }
       const nextState = report.state as AgentUpdateJobState
+      if (nextState === 'completed' && job.operation !== 'update') {
+        this.logger.warn('agent_update.invalid_terminal_state', {
+          jobId: job.id,
+          machineId: input.machineId,
+          operation: job.operation,
+          reportedState: nextState,
+        })
+        return this.dto(job)
+      }
       if (nextState === 'completed' && input.agentVersion !== job.version) {
         this.logger.warn('agent_update.completion_version_mismatch', {
           jobId: job.id,
@@ -660,13 +983,37 @@ export class AgentUpdatesService {
           return this.dto(job)
         }
       }
-      if (this.canTransition(job.state as AgentUpdateJobState, nextState)) {
-        return this.transitionJob(job.id, nextState, sanitizeDetail(report.detail), {
-          actor: { type: 'agent', id: input.machineId },
+      const actor: AuditActor = { type: 'agent', id: input.machineId }
+      let current = job
+      if (nextState !== current.state) {
+        if (!this.canTransition(current.state as AgentUpdateJobState, nextState)) {
+          return this.dto(current)
+        }
+        const updated = this.transitionJob(job.id, nextState, sanitizeDetail(report.detail), {
+          actor,
           at: now,
+          installedAgentVersion: input.agentVersion,
         })
+        if (isAgentUpdateTerminal(nextState)) return updated
+        current = this.requireRow(job.id)
       }
-      return this.dto(job)
+      // The helper may persist restarting/installing and start the new agent
+      // just before it writes awaiting_confirmation. The authenticated new
+      // version announcement is enough to advance to the pre-confirmation
+      // state; hello_ok delivery then confirms the job.
+      if (
+        current.state !== 'awaiting_confirmation' &&
+        current.state !== 'rolling_back' &&
+        input.agentVersion === current.version
+      ) {
+        return this.transitionJob(
+          job.id,
+          'awaiting_confirmation',
+          awaitingConfirmationDetail(input.agentVersion),
+          { actor, at: now },
+        )
+      }
+      return this.dto(current)
     }
     const active = this.activeJobForMachine(input.machineId)
     if (
@@ -678,7 +1025,7 @@ export class AgentUpdatesService {
       return this.transitionJob(
         active.id,
         'awaiting_confirmation',
-        `Agent version ${input.agentVersion} connected after restart; awaiting confirmation`,
+        awaitingConfirmationDetail(input.agentVersion),
         { actor: { type: 'agent', id: input.machineId }, at: now },
       )
     }
@@ -697,27 +1044,39 @@ export class AgentUpdatesService {
   ): AgentUpdateJobDTO | null {
     const active = this.activeJobForMachine(machineId)
     if (!active) return null
-    if (active.state !== 'awaiting_confirmation') return this.dto(active)
+    if (active.state === 'rolling_back') return this.dto(active)
     if (agentVersion !== active.version) return this.dto(active)
+    if (active.state !== 'awaiting_confirmation') {
+      this.transitionJob(
+        active.id,
+        'awaiting_confirmation',
+        awaitingConfirmationDetail(agentVersion),
+        { actor: { type: 'agent', id: machineId }, at },
+      )
+    }
+    const rollback = active.operation === 'rollback'
     return this.transitionJob(
       active.id,
-      'completed',
-      `Server confirmed agent version ${active.version} connected`,
+      rollback ? 'rolled_back' : 'completed',
+      rollback
+        ? `Server confirmed rollback to agent version ${active.version} connected`
+        : `Server confirmed agent version ${active.version} connected`,
       { actor: { type: 'system', id: 'agent-updates' }, at },
     )
   }
 
   private canTransition(current: AgentUpdateJobState, next: AgentUpdateJobState): boolean {
     if (isAgentUpdateTerminal(current)) return false
-    if (isAgentUpdateTerminal(next)) return true
+    if (current === next) return false
     if (next === 'rolling_back') {
-      return (
-        current === 'installing' || current === 'restarting' || current === 'awaiting_confirmation'
-      )
+      // The privileged helper may begin rolling back before the server has
+      // observed the intermediate installing/restarting announcements.
+      return !isAgentUpdateTerminal(current)
     }
     if (current === 'rolling_back') {
-      return false
+      return next === 'rolled_back' || next === 'failed'
     }
+    if (isAgentUpdateTerminal(next)) return true
     if (next === 'awaiting_confirmation') return true
     if (
       next === 'installing' ||
@@ -731,14 +1090,39 @@ export class AgentUpdatesService {
     return true
   }
 
-  reconcileJob(jobId: string, actor = 'system'): AgentUpdateJobDTO {
+  reconcileJob(jobId: string, actor = 'system', now = Date.now()): AgentUpdateJobDTO {
     const job = this.requireRow(jobId)
-    if (isAgentUpdateTerminal(job.state)) return this.dto(job)
     const machine = this.db.select().from(machines).where(eq(machines.id, job.machineId)).get()
+    const auditActor: AuditActor =
+      actor === 'system' ? { type: 'system', id: 'agent-updates' } : { type: 'user', id: actor }
+    if (isAgentUpdateTerminal(job.state)) {
+      if (job.state === 'failed' && machine && machine.agentVersion === job.version) {
+        this.ensureFailedUpdateBaseline(job.machineId, job.version, now)
+      }
+      return this.dto(job)
+    }
     if (!machine) {
       return this.transitionJob(job.id, 'failed', 'Machine no longer exists', {
-        actor: { type: 'system', id: actor },
+        actor: auditActor,
+        at: now,
       })
+    }
+    if (
+      POST_INSTALL_STATES.includes(job.state as AgentUpdateJobState) &&
+      job.updatedAt <= now - AGENT_UPDATE_CONFIRMATION_TIMEOUT_MS
+    ) {
+      return this.transitionJob(
+        job.id,
+        'failed',
+        job.operation === 'rollback'
+          ? 'Server confirmation timed out before the agent reported rollback completion'
+          : 'Server confirmation timed out before the agent reported update completion',
+        {
+          actor: auditActor,
+          at: now,
+          installedAgentVersion: machine.agentVersion ?? undefined,
+        },
+      )
     }
     const online = machine.status === 'online' || machine.status === 'degraded'
     if (
@@ -747,17 +1131,21 @@ export class AgentUpdatesService {
       AGENT_UPDATE_ACTIVE_STATES.includes(job.state as AgentUpdateJobState) &&
       job.state !== 'rolling_back'
     ) {
+      const rollback = job.operation === 'rollback'
+      const terminalState = rollback ? 'rolled_back' : 'completed'
       const updated = this.transitionJob(
         job.id,
-        'completed',
-        `Server confirmed agent version ${job.version} is connected`,
-        { actor: { type: 'user', id: actor }, recordAudit: true },
+        terminalState,
+        rollback
+          ? `Server confirmed rollback to agent version ${job.version} is connected`
+          : `Server confirmed agent version ${job.version} is connected`,
+        { actor: auditActor, at: now },
       )
       this.audit.log(
-        { type: 'user', id: actor },
+        auditActor,
         'agent.update.reconciled',
         { type: 'agent_update_job', id: job.id },
-        { machineId: job.machineId, version: job.version, state: 'completed' },
+        { machineId: job.machineId, version: job.version, state: terminalState },
       )
       return updated
     }
@@ -769,32 +1157,78 @@ export class AgentUpdatesService {
         .get()
       if (!command) {
         return this.transitionJob(job.id, 'failed', 'Update command record is missing', {
-          actor: { type: 'system', id: actor },
+          actor: auditActor,
+          at: now,
+          installedAgentVersion: machine.agentVersion ?? undefined,
         })
       }
       if (command.status === 'failed' || command.status === 'cancelled') {
+        if (command.status === 'failed' && isRetryableAgentUpdateBusyError(command.error)) {
+          const outcome = this.handleBusyCommandRetry(job, command.error, now)
+          if (outcome === 'scheduled') return this.dto(job)
+          if (outcome === 'expired') {
+            return this.transitionJob(
+              job.id,
+              'failed',
+              'Agent update command expired before completion',
+              {
+                actor: auditActor,
+                at: now,
+                installedAgentVersion: machine.agentVersion ?? undefined,
+              },
+            )
+          }
+          return this.dto(job)
+        }
+        if (command.status === 'failed' && isDuplicateUpdateReplayError(command.error)) {
+          if (command.expiresAt <= now) {
+            return this.transitionJob(
+              job.id,
+              'failed',
+              'Agent update job became stale without agent confirmation',
+              {
+                actor: auditActor,
+                at: now,
+                installedAgentVersion: machine.agentVersion ?? undefined,
+              },
+            )
+          }
+          return this.dto(job)
+        }
         return this.transitionJob(
           job.id,
           'failed',
           sanitizeDetail(command.error ?? 'Agent update command failed'),
-          { actor: { type: 'system', id: actor } },
+          {
+            actor: auditActor,
+            at: now,
+            installedAgentVersion: machine.agentVersion ?? undefined,
+          },
         )
       }
-      if (['pending', 'sent'].includes(command.status) && command.expiresAt < Date.now()) {
+      if (['pending', 'sent'].includes(command.status) && command.expiresAt < now) {
         return this.transitionJob(
           job.id,
           'failed',
           'Agent update command expired before completion',
-          { actor: { type: 'system', id: actor } },
+          {
+            actor: auditActor,
+            at: now,
+            installedAgentVersion: machine.agentVersion ?? undefined,
+          },
         )
       }
     }
-    if (online && machine.agentVersion === job.version && job.state === 'restarting') {
+    if (job.updatedAt <= now - STALE_JOB_AGE_MS) {
       return this.transitionJob(
         job.id,
-        'awaiting_confirmation',
-        'Agent reported target version after restart',
-        { actor: { type: 'agent', id: job.machineId } },
+        'failed',
+        'Agent update job became stale without agent confirmation',
+        {
+          actor: auditActor,
+          at: now,
+          installedAgentVersion: machine.agentVersion ?? undefined,
+        },
       )
     }
     return this.dto(job)
@@ -803,16 +1237,12 @@ export class AgentUpdatesService {
   serveMetadata(requestId: string, machineId: string): string {
     const job = this.authorizeDownload(requestId, machineId)
     const release = this.requireReleaseForJob(job)
-    const metadata =
-      this.releases.signedManifest() ?? this.softwareUpdates.discovery.signedCatalogMetadata()
-    if (
-      !metadata ||
-      !metadataContainsWindowsRelease(metadata, {
-        version: release.version,
-        checksum: release.checksum,
-        sizeBytes: release.sizeBytes,
-      })
-    ) {
+    const metadata = this.selectSignedMetadataForRelease({
+      version: release.version,
+      checksum: release.checksum,
+      sizeBytes: release.sizeBytes,
+    })
+    if (!metadata) {
       throw new AgentUpdateError(
         'signed_metadata_unavailable',
         'Signed release metadata is unavailable for this update job',
@@ -851,6 +1281,20 @@ export class AgentUpdatesService {
         403,
       )
     }
+    if (this.config.operatingMode === 'monitoring') {
+      throw new AgentUpdateError(
+        'operating_mode_monitoring',
+        'Agent updates require the managed or provisioning operating mode',
+        403,
+      )
+    }
+    if (!this.config.managementEnabled) {
+      throw new AgentUpdateError(
+        'management_disabled',
+        'Remote management is disabled: this installation is in monitoring-only mode',
+        403,
+      )
+    }
     if (!REQUEST_ID_PATTERN.test(requestId)) {
       throw new AgentUpdateError('update_not_found', 'Update job not found', 404)
     }
@@ -877,6 +1321,47 @@ export class AgentUpdatesService {
     }
     if (job.platform !== 'windows' || job.arch !== 'amd64') {
       throw new AgentUpdateError('invalid_payload', 'Unsupported update job target', 422)
+    }
+    const machine = this.db.select().from(machines).where(eq(machines.id, machineId)).get()
+    if (!machine) {
+      throw new AgentUpdateError('update_not_found', 'Machine for update job not found', 404)
+    }
+    if (!machine.monitoringEnabled || machine.status === 'disabled') {
+      throw new AgentUpdateError('machine_disabled', 'Machine is not accepting agent commands', 409)
+    }
+    if (!machine.managementEnabled) {
+      throw new AgentUpdateError(
+        'machine_management_disabled',
+        'Remote management is not enabled for this machine',
+        422,
+      )
+    }
+    const platform = resolvePlatform({
+      platform: machine.platform,
+      os: machine.os,
+      capabilities: machine.capabilities,
+    })
+    if (platform !== 'windows') {
+      throw new AgentUpdateError(
+        'unsupported_platform',
+        'Windows agent_update.v1 transport is only available for Windows machines; Linux agents use SSH provisioning updates',
+        422,
+      )
+    }
+    const arch = normalizeMachineArchitecture(machine.architecture, platform)
+    if (arch !== 'x86_64' && arch !== 'amd64' && arch !== 'x64') {
+      throw new AgentUpdateError(
+        'unsupported_architecture',
+        'Windows agent updates require an amd64 agent',
+        422,
+      )
+    }
+    if (machine.protocolVersion !== 1) {
+      throw new AgentUpdateError(
+        'protocol_incompatible',
+        `Agent protocol v${machine.protocolVersion ?? '?'} is not compatible with server protocol v1`,
+        422,
+      )
     }
     return job
   }
@@ -915,7 +1400,7 @@ export class AgentUpdatesService {
     jobId: string,
     nextState: AgentUpdateJobState,
     detail: string | null,
-    options: { actor?: AuditActor; at?: number; recordAudit?: boolean } = {},
+    options: { actor?: AuditActor; at?: number; installedAgentVersion?: string } = {},
   ): AgentUpdateJobDTO {
     const now = options.at ?? Date.now()
     const actor = options.actor ?? { type: 'system', id: 'agent-updates' }
@@ -923,6 +1408,12 @@ export class AgentUpdatesService {
     if (isAgentUpdateTerminal(current.state)) return this.dto(current)
     const sanitized = sanitizeDetail(detail)
     const terminal = isAgentUpdateTerminal(nextState)
+    const failedAfterInstall =
+      terminal &&
+      nextState === 'failed' &&
+      current.operation === 'update' &&
+      options.installedAgentVersion === current.version &&
+      current.previousVersion !== null
     this.db.transaction((tx) => {
       const update: Partial<typeof agentUpdateJobs.$inferInsert> = {
         state: nextState,
@@ -937,11 +1428,24 @@ export class AgentUpdatesService {
       tx.insert(agentUpdateTransitions)
         .values({ jobId, state: nextState, detail: sanitized, at: now })
         .run()
-      if (terminal && nextState === 'completed' && current.operation === 'update') {
-        tx.update(machines)
-          .set({ agentPreviousVersion: current.previousVersion, updatedAt: now })
+      if (
+        ((terminal && nextState === 'completed' && current.operation === 'update') ||
+          failedAfterInstall) &&
+        current.previousVersion
+      ) {
+        const machine = tx
+          .select({ agentPreviousVersion: machines.agentPreviousVersion })
+          .from(machines)
           .where(eq(machines.id, current.machineId))
-          .run()
+          .get()
+        if (
+          shouldReplaceAgentPreviousVersion(machine?.agentPreviousVersion, current.previousVersion)
+        ) {
+          tx.update(machines)
+            .set({ agentPreviousVersion: current.previousVersion, updatedAt: now })
+            .where(eq(machines.id, current.machineId))
+            .run()
+        }
       }
       if (terminal && nextState === 'rolled_back') {
         tx.update(machines)
@@ -950,6 +1454,16 @@ export class AgentUpdatesService {
           .run()
       }
     })
+    if (terminal) {
+      this.commandRetryAttempts.delete(jobId)
+      if (current.commandId) {
+        this.commands.cancelForJob(
+          current.machineId,
+          current.commandId,
+          `Update job ${nextState} before the command completed`,
+        )
+      }
+    }
     this.audit.log(
       actor,
       'agent.update.state_changed',

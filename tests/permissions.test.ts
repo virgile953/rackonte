@@ -256,6 +256,51 @@ describe('machine operation permission evaluation', () => {
     ).toBe(true)
   })
 
+  test('Windows agent actions require per-machine remote management; Linux stays capability-only', () => {
+    const agentAction = action({ id: 'agent.refresh_inventory', executor: 'agent' })
+    expect(
+      evaluateMachineOperation({
+        machine: machine({
+          platform: 'windows',
+          managementEnabled: false,
+          status: 'online',
+          capabilities: ['commands'],
+        }),
+        action: agentAction,
+        context: operationContext(),
+      }),
+    ).toMatchObject({
+      allowed: false,
+      code: 'machine_management_disabled',
+      category: 'configuration',
+      status: 422,
+    })
+    expect(
+      evaluateMachineOperation({
+        machine: machine({
+          platform: 'windows',
+          managementEnabled: true,
+          status: 'online',
+          capabilities: ['commands'],
+        }),
+        action: agentAction,
+        context: operationContext(),
+      }).allowed,
+    ).toBe(true)
+    expect(
+      evaluateMachineOperation({
+        machine: machine({
+          platform: 'linux',
+          managementEnabled: false,
+          status: 'online',
+          capabilities: ['commands'],
+        }),
+        action: agentAction,
+        context: operationContext(),
+      }).allowed,
+    ).toBe(true)
+  })
+
   test('SSH actions require machine configuration, trust and allowlists', () => {
     expect(
       evaluateMachineOperation({
@@ -466,6 +511,22 @@ describe('operating mode HTTP enforcement', () => {
         sshManagement: false,
         provisioning: false,
         agentUpdates: false,
+      },
+    })
+
+    context.close()
+    context = createTestContext({ operatingMode: 'managed' })
+    const managed = await call(makeApp('admin'), 'GET', '/api/v1/system/mode')
+    expect(managed.status).toBe(200)
+    expect(managed.body).toMatchObject({
+      operatingMode: 'managed',
+      managementEnabled: true,
+      provisioningEnabled: false,
+      features: {
+        remoteOperations: true,
+        sshManagement: true,
+        provisioning: false,
+        agentUpdates: true,
       },
     })
   })

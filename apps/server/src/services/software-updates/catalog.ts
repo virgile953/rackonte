@@ -69,6 +69,27 @@ function validateArtifact(raw: unknown, component: 'server' | 'agent'): ReleaseC
       422,
     )
   }
+  if (raw.platform === 'windows' && raw.architecture !== 'amd64') {
+    throw new SoftwareUpdateError(
+      'unsupported_architecture',
+      `Windows release artifact ${name} must target amd64, not "${String(raw.architecture)}"`,
+      422,
+    )
+  }
+  if (raw.platform === 'windows' && !/\.exe$/i.test(name)) {
+    throw new SoftwareUpdateError(
+      'invalid_catalog',
+      `Windows release artifact ${name} must end with .exe`,
+      422,
+    )
+  }
+  if (raw.platform === 'linux' && /\.exe$/i.test(name)) {
+    throw new SoftwareUpdateError(
+      'invalid_catalog',
+      `Linux release artifact ${name} must not use the Windows .exe suffix`,
+      422,
+    )
+  }
   if (typeof raw.checksum !== 'string' || !CHECKSUM_PATTERN.test(raw.checksum)) {
     throw new SoftwareUpdateError(
       'invalid_catalog',
@@ -158,7 +179,12 @@ function validateEntry(raw: unknown): ReleaseCatalogEntry {
       422,
     )
   }
-  if (typeof raw.version !== 'string' || !isSemVer(raw.version) || raw.version.startsWith('v')) {
+  if (
+    typeof raw.version !== 'string' ||
+    raw.version.length > 64 ||
+    !isSemVer(raw.version) ||
+    raw.version.startsWith('v')
+  ) {
     throw new SoftwareUpdateError(
       'invalid_catalog',
       `Release ${raw.component} has an invalid semantic version "${String(raw.version)}"`,
@@ -315,6 +341,16 @@ function validateEntry(raw: unknown): ReleaseCatalogEntry {
     throw new SoftwareUpdateError(
       'invalid_catalog',
       `Release ${raw.version} has invalid minimumServerVersion`,
+      422,
+    )
+  }
+  if (
+    raw.component === 'agent' &&
+    (raw.protocolRange === null || raw.protocolRange === undefined)
+  ) {
+    throw new SoftwareUpdateError(
+      'invalid_catalog',
+      `Agent release ${raw.version} is missing protocolRange metadata`,
       422,
     )
   }

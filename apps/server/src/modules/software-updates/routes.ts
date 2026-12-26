@@ -444,28 +444,59 @@ export function registerSoftwareUpdateRoutes(app: Hono<AppEnv>, deps: AppDepende
             422,
           )
         }
+        if (body.canaryMachineId && !releaseByMachine.has(body.canaryMachineId)) {
+          throw new SoftwareUpdateError(
+            'invalid_canary',
+            'The canary must be an eligible Linux rollout target',
+            422,
+          )
+        }
+        const actor = actorOf(c)
+        const agentUpdateRequests = agentUpdateTargets.map((target) => ({
+          machineId: target.machineId,
+          operation: 'update' as const,
+          version: body.version,
+          actor,
+        }))
+        // Validate every Windows target before creating the Linux rollout so
+        // deterministic enqueue errors cannot leave a partial rollout behind.
+        if (releaseByMachine.size > 0 && agentUpdateRequests.length > 0) {
+          services.agentUpdates.validateJobs(agentUpdateRequests)
+        }
         const rollout =
           releaseByMachine.size > 0
             ? await services.rollouts.create({
                 name: body.name,
-                releaseId: current.releaseInventoryId,
+                releaseId: releaseByMachine.values().next().value ?? current.releaseInventoryId,
                 releaseByMachine,
                 machineIds: [...releaseByMachine.keys()],
                 canaryMachineId: body.canaryMachineId ?? null,
                 stopOnFailure: body.stopOnFailure,
-                actor: actorOf(c),
+                actor,
               })
             : null
-        const agentUpdateJobs = agentUpdateTargets.map((target) =>
-          services.agentUpdates.enqueueJob({
-            machineId: target.machineId,
-            operation: 'update',
-            version: body.version,
-            actor: actorOf(c),
-          }),
-        )
+        let agentUpdateJobs: ReturnType<typeof services.agentUpdates.enqueueJobs>
+        try {
+          // One transaction: either every Windows job/command exists or none do.
+          agentUpdateJobs =
+            agentUpdateRequests.length > 0
+              ? services.agentUpdates.enqueueJobs(agentUpdateRequests)
+              : []
+        } catch (error) {
+          if (rollout) {
+            try {
+              services.rollouts.cancel(rollout.id, actor)
+            } catch (cancelError) {
+              deps.logger.warn('software_updates.agent_updates.rollout_rollback_failed', {
+                rolloutId: rollout.id,
+                error: cancelError instanceof Error ? cancelError.message : String(cancelError),
+              })
+            }
+          }
+          throw error
+        }
         services.audit.log(
-          { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+          { type: 'user', id: actor, ip: c.get('clientIp') },
           'software_updates.agent_updates.apply',
           rollout
             ? { type: 'rollout', id: rollout.id }

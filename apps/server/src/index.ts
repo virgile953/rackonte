@@ -134,6 +134,18 @@ const agentServer = Bun.serve<SocketData>({
     if (url.pathname === '/api/v1/agents/enroll') {
       return app.fetch(request, { remoteAddress: remoteAddressOf(server, request) })
     }
+    // Public installer/download entry points are served on the agent ingress
+    // too so split app/agent origins work out of the box. Only exact GET paths
+    // are forwarded; all middleware, token checks and rate limits stay in app.
+    if (
+      request.method === 'GET' &&
+      (url.pathname === '/install.ps1' ||
+        url.pathname === '/install.sh' ||
+        url.pathname === '/api/v1/agents/download' ||
+        url.pathname === '/api/v1/agents/release-manifest')
+    ) {
+      return app.fetch(request, { remoteAddress: remoteAddressOf(server, request) })
+    }
     if (url.pathname.startsWith('/api/v1/agent-updates/')) {
       return handleAgentUpdateListenerRequest(request, url, { config, services, logger })
     }
@@ -187,6 +199,7 @@ services.monitors.start()
 services.commands.start()
 services.agentConfiguration.start()
 services.softwareUpdates.start()
+services.agentUpdates.start()
 services.latency.start()
 services.speedtests.startWorker()
 services.backups.start()
@@ -254,6 +267,7 @@ async function shutdown(signal: string) {
   services.commands.stop()
   services.agentConfiguration.stop()
   services.softwareUpdates.stop()
+  services.agentUpdates.stop()
   services.latency.stop()
   services.speedtests.stopWorker()
   services.backups.stop()

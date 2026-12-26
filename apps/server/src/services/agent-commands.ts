@@ -11,9 +11,11 @@ import { AgentUpdateCommandPayloadSchema, serverCommand } from '@monitoring/prot
 import { AGENT_UPDATE_CAPABILITY } from '@monitoring/shared'
 import { and, asc, eq, inArray, isNull, lt } from 'drizzle-orm'
 import type { AppConfig } from '../config.ts'
+import { changesOf } from '../db-utils.ts'
 import type { EventBus } from '../events.ts'
 import type { Logger } from '../logger.ts'
 import { assertExternalExecutionAllowed, externalExecutionAllowed } from './execution.ts'
+import { normalizeMachineArchitecture, resolvePlatform } from './platform.ts'
 
 type Sender = (machineId: string, message: ServerToAgentMessage) => boolean
 export interface AgentCommandCompletion {
@@ -47,6 +49,7 @@ export class AgentCommandService {
   private completionListener: CompletionListener | null = null
   private readonly completionListeners = new Set<CompletionListener>()
   private readonly waiters = new Map<string, CommandWaiter>()
+  private readonly retryTimers = new Set<ReturnType<typeof setTimeout>>()
   private timer: ReturnType<typeof setInterval> | null = null
   private busy = false
 
@@ -54,8 +57,14 @@ export class AgentCommandService {
     private readonly db: AppDatabase,
     private readonly bus: EventBus,
     private readonly logger: Logger,
-    private readonly config: Pick<AppConfig, 'demoMode'>,
+    private readonly config: Pick<AppConfig, 'demoMode'> &
+      Partial<Pick<AppConfig, 'managementEnabled' | 'operatingMode'>>,
   ) {}
+
+  private globalManagementEnabled(): boolean {
+    if (this.config.operatingMode === 'monitoring') return false
+    return this.config.managementEnabled !== false
+  }
 
   attach(sender: Sender): void {
     this.sender = sender
@@ -82,6 +91,8 @@ export class AgentCommandService {
   stop(): void {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    for (const timer of this.retryTimers) clearTimeout(timer)
+    this.retryTimers.clear()
   }
 
   enqueue(input: {
@@ -181,11 +192,20 @@ export class AgentCommandService {
         if (command.status === 'sent' && command.sentAt && now - command.sentAt < SENT_RETRY_MS) {
           continue
         }
+        // Pending commands with a future sentAt are delayed retries; keep the
+        // backoff deadline across reconnect/restart instead of resending early.
+        if (command.status === 'pending' && command.sentAt !== null && command.sentAt > now) {
+          continue
+        }
         const machine = this.db
           .select({
             status: machines.status,
             monitoringEnabled: machines.monitoringEnabled,
+            managementEnabled: machines.managementEnabled,
             capabilities: machines.capabilities,
+            platform: machines.platform,
+            os: machines.os,
+            architecture: machines.architecture,
           })
           .from(machines)
           .where(eq(machines.id, command.machineId))
@@ -214,12 +234,66 @@ export class AgentCommandService {
           )
           continue
         }
+        if (command.kind === 'agent_update') {
+          if (!this.globalManagementEnabled()) {
+            this.finish(
+              command.id,
+              false,
+              null,
+              'Agent update requires remote management to be enabled on the server',
+            )
+            continue
+          }
+          const platform = resolvePlatform({
+            platform: machine.platform,
+            os: machine.os,
+            capabilities,
+          })
+          if (
+            platform !== 'windows' ||
+            !machine.managementEnabled ||
+            normalizeMachineArchitecture(machine.architecture, platform) !== 'x86_64'
+          ) {
+            this.finish(
+              command.id,
+              false,
+              null,
+              'Agent update requires a managed Windows amd64 agent',
+            )
+            continue
+          }
+        }
         if (
           command.kind === 'self_uninstall' &&
           (!capabilities.includes('commands') || !capabilities.includes('self-uninstall'))
         ) {
           this.finish(command.id, false, null, 'Agent does not advertise self-uninstall capability')
           continue
+        }
+        if (command.kind === 'self_uninstall') {
+          if (!this.globalManagementEnabled()) {
+            this.finish(
+              command.id,
+              false,
+              null,
+              'Self-uninstall requires remote management to be enabled on the server',
+            )
+            continue
+          }
+          const platform = resolvePlatform({
+            platform: machine.platform,
+            os: machine.os,
+            capabilities,
+          })
+          if (platform === 'windows' && !machine.managementEnabled) {
+            this.finish(
+              command.id,
+              false,
+              null,
+              'Self-uninstall requires remote management to be enabled for this Windows machine',
+            )
+            continue
+          }
         }
         const sent = this.sender?.(
           command.machineId,
@@ -279,6 +353,72 @@ export class AgentCommandService {
       .where(and(eq(agentCommands.machineId, machineId), eq(agentCommands.status, 'sent')))
       .run()
     void this.dispatch()
+  }
+
+  /**
+   * Requeues a terminally failed command after a bounded delay. While pending,
+   * sentAt stores the earliest eligible dispatch time so the delay survives
+   * reconnects/restarts; the command's original expiry still bounds retries.
+   */
+  scheduleRetry(input: { machineId: string; commandId: string; delayMs: number }): boolean {
+    const command = this.db
+      .select()
+      .from(agentCommands)
+      .where(
+        and(eq(agentCommands.id, input.commandId), eq(agentCommands.machineId, input.machineId)),
+      )
+      .get()
+    if (command?.status !== 'failed') return false
+    const now = Date.now()
+    const remaining = command.expiresAt - now
+    if (remaining <= 0) return false
+    const delayMs = Math.max(0, Math.min(input.delayMs, remaining - 1))
+    const nextAttemptAt = now + delayMs
+    const updated = this.db
+      .update(agentCommands)
+      .set({
+        status: 'pending',
+        sentAt: nextAttemptAt,
+        result: null,
+        error: null,
+        completedAt: null,
+      })
+      .where(
+        and(
+          eq(agentCommands.id, input.commandId),
+          eq(agentCommands.machineId, input.machineId),
+          eq(agentCommands.status, 'failed'),
+        ),
+      )
+      .run()
+    if (changesOf(updated) === 0) return false
+    this.scheduleRetryDispatch(nextAttemptAt)
+    return true
+  }
+
+  /** Prevents a pending/sent command from being delivered for a terminal job. */
+  cancelForJob(machineId: string, commandId: string, reason: string): void {
+    this.db
+      .update(agentCommands)
+      .set({ status: 'cancelled', error: reason, completedAt: Date.now() })
+      .where(
+        and(
+          eq(agentCommands.id, commandId),
+          eq(agentCommands.machineId, machineId),
+          inArray(agentCommands.status, ['pending', 'sent']),
+        ),
+      )
+      .run()
+  }
+
+  private scheduleRetryDispatch(at: number): void {
+    const delay = Math.max(0, at - Date.now())
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer)
+      void this.dispatch()
+    }, delay)
+    timer.unref?.()
+    this.retryTimers.add(timer)
   }
 
   private finish(

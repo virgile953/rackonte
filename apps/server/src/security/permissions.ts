@@ -177,6 +177,7 @@ export function evaluateProvisioningEnabled(
 
 export interface MachineOperationMachine {
   status: string
+  platform?: string | null
   managementEnabled: boolean
   capabilities: string[]
   sshHost: string | null
@@ -219,6 +220,14 @@ export function evaluateMachineOperation(input: MachineOperationInput): Permissi
     )
   }
   if (action.executor === 'agent') {
+    if (machine.platform === 'windows' && !machine.managementEnabled) {
+      return permissionDenied(
+        'machine_management_disabled',
+        'Remote management is not enabled',
+        'configuration',
+        422,
+      )
+    }
     if (machine.status !== 'online' && machine.status !== 'degraded') {
       return permissionDenied('agent_offline', 'Agent is not connected', 'availability', 422)
     }

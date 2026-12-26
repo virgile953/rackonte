@@ -220,6 +220,10 @@ describe('machine deletion', () => {
   })
 
   test('default deletion sends self_uninstall and deletes only after acknowledgement', async () => {
+    Object.assign(context.services.config, {
+      operatingMode: 'managed',
+      managementEnabled: true,
+    })
     const token = context.services.enrollment.createToken({
       label: 'uninstall',
       ttlSeconds: 600,
@@ -279,7 +283,126 @@ describe('machine deletion', () => {
     expect(audit?.details).toEqual({ agentUninstalled: true, localOnly: false })
   })
 
+  test('Windows remote self-uninstall requires per-machine remote management; force remains local-only', async () => {
+    Object.assign(context.services.config, {
+      operatingMode: 'managed',
+      managementEnabled: true,
+    })
+    const token = context.services.enrollment.createToken({
+      label: 'windows-unmanaged',
+      ttlSeconds: 600,
+      autoApprove: true,
+      createdBy: null,
+    })
+    const machineId = crypto.randomUUID()
+    context.services.enrollment.enroll(
+      enrollmentInput(machineId, {
+        token: token.token,
+        os: 'Windows 11 Pro',
+        platform: 'windows',
+      }),
+    )
+    context.runtime.db
+      .update(machines)
+      .set({
+        status: 'online',
+        monitoringEnabled: true,
+        managementEnabled: false,
+        platform: 'windows',
+        capabilities: ['commands', 'self-uninstall'],
+      })
+      .where(eq(machines.id, machineId))
+      .run()
+    let sent = 0
+    context.services.commands.attach(() => {
+      sent += 1
+      return true
+    })
+
+    const blocked = await app().request(`/api/v1/machines/${machineId}`, { method: 'DELETE' })
+    expect(blocked.status).toBe(422)
+    expect(await blocked.json()).toMatchObject({
+      error: { code: 'machine_management_disabled' },
+    })
+    expect(
+      context.runtime.db.select().from(machines).where(eq(machines.id, machineId)).get(),
+    ).toBeDefined()
+    expect(sent).toBe(0)
+    expect(
+      context.runtime.sqlite.prepare(`SELECT count(*) AS count FROM agent_commands`).get(),
+    ).toEqual({ count: 0 })
+
+    const forced = await app().request(`/api/v1/machines/${machineId}`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    })
+    expect(forced.status).toBe(200)
+    expect(await forced.json()).toEqual({
+      removed: true,
+      agentUninstalled: false,
+      localOnly: true,
+    })
+    expect(
+      context.runtime.db.select().from(machines).where(eq(machines.id, machineId)).get(),
+    ).toBeUndefined()
+  })
+
+  test('remote self-uninstall is disabled in monitoring mode even when the machine is managed; force stays allowed', async () => {
+    const token = context.services.enrollment.createToken({
+      label: 'monitoring-delete',
+      ttlSeconds: 600,
+      autoApprove: true,
+      createdBy: null,
+    })
+    const machineId = crypto.randomUUID()
+    context.services.enrollment.enroll(enrollmentInput(machineId, { token: token.token }))
+    context.runtime.db
+      .update(machines)
+      .set({
+        status: 'online',
+        monitoringEnabled: true,
+        managementEnabled: true,
+        capabilities: ['commands', 'self-uninstall'],
+      })
+      .where(eq(machines.id, machineId))
+      .run()
+    let sent = 0
+    context.services.commands.attach(() => {
+      sent += 1
+      return true
+    })
+    const blocked = await app().request(`/api/v1/machines/${machineId}`, { method: 'DELETE' })
+    expect(blocked.status).toBe(403)
+    expect(await blocked.json()).toMatchObject({
+      error: { code: 'management_disabled' },
+    })
+    expect(sent).toBe(0)
+    expect(
+      context.runtime.db.select().from(machines).where(eq(machines.id, machineId)).get(),
+    ).toBeDefined()
+    expect(
+      context.runtime.sqlite.prepare(`SELECT count(*) AS count FROM agent_commands`).get(),
+    ).toEqual({ count: 0 })
+
+    const forced = await app().request(`/api/v1/machines/${machineId}`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    })
+    expect(forced.status).toBe(200)
+    expect(await forced.json()).toEqual({
+      removed: true,
+      agentUninstalled: false,
+      localOnly: true,
+    })
+  })
+
   test('agent refusal keeps the machine and reports the failure', async () => {
+    Object.assign(context.services.config, {
+      operatingMode: 'managed',
+      managementEnabled: true,
+    })
     const token = context.services.enrollment.createToken({
       label: 'refuse',
       ttlSeconds: 600,

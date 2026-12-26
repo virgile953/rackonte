@@ -69,7 +69,7 @@ describe('database migrations', () => {
       ])
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(17)
+      expect(migrationCount(handle.sqlite)).toBe(19)
 
       const stored = handle.sqlite
         .query("SELECT value FROM app_settings WHERE key = 'general'")
@@ -82,7 +82,7 @@ describe('database migrations', () => {
       expect(integrity.integrity_check).toBe('ok')
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(17)
+      expect(migrationCount(handle.sqlite)).toBe(19)
     } finally {
       closeDatabase(handle)
     }
@@ -110,7 +110,7 @@ describe('database migrations', () => {
       )
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(17)
+      expect(migrationCount(handle.sqlite)).toBe(19)
       const release = handle.sqlite
         .query('SELECT platform FROM agent_releases WHERE id = ?')
         .get('release-old') as { platform: string }
@@ -174,7 +174,7 @@ describe('database migrations', () => {
         ['release-win', '0.9.0', 'amd64', 'windows', 'a'.repeat(64), 10, 1, now, '/tmp/win.exe'],
       )
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(17)
+      expect(migrationCount(handle.sqlite)).toBe(19)
       handle.sqlite.run(
         'INSERT INTO agent_update_jobs (id, machine_id, release_id, version, operation, platform, arch, checksum, size_bytes, state, download_expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
@@ -238,14 +238,123 @@ describe('database migrations', () => {
     }
   })
 
+  test('0018 keys latency rollups by transport, preserving existing rows', async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'monitoring-migrations-'))
+    const partial = path.join(directory, 'migrations')
+    await writePartialMigrations(partial, 18)
+    const handle = openDatabase(path.join(directory, 'latency.sqlite'))
+    try {
+      runMigrations(handle.db, partial)
+      expect(migrationCount(handle.sqlite)).toBe(18)
+      const now = Date.now()
+      handle.sqlite.run(
+        "INSERT INTO machines (id, display_name, hostname, created_at, updated_at) VALUES ('a', 'a', 'a', ?, ?)",
+        [now, now],
+      )
+      handle.sqlite.run(
+        "INSERT INTO machines (id, display_name, hostname, created_at, updated_at) VALUES ('b', 'b', 'b', ?, ?)",
+        [now, now],
+      )
+      const insertRollup = handle.sqlite.prepare(
+        `INSERT INTO latency_rollups (
+          source_machine_id, target_machine_id, transport, method, resolution, bucket,
+          min_rtt_ms, avg_rtt_ms, max_rtt_ms, probe_count, success_count, reachable_count,
+          sample_count, coverage_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      insertRollup.run('a', 'b', 'lan', 'icmp', '5m', now, 1, 2, 3, 5, 5, 1, 1, 0)
+      insertRollup.run('a', 'b', 'tailscale', 'tailscale', '5m', now, 4, 5, 6, 7, 7, 1, 1, 0)
+      insertRollup.run('a', 'b', 'public', 'icmp', '5m', now + 300_000, 10, 20, 30, 9, 8, 0, 2, 100)
+      // The old key omits transport and therefore rejects a second transport
+      // for the same method/bucket.
+      expect(() =>
+        insertRollup.run('a', 'b', 'public', 'icmp', '5m', now, 7, 8, 9, 1, 1, 1, 1, 0),
+      ).toThrow()
+
+      const rowsBefore = handle.sqlite
+        .query('SELECT * FROM latency_rollups ORDER BY transport, method, bucket')
+        .all()
+      runMigrations(handle.db)
+      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(
+        handle.sqlite
+          .query('SELECT * FROM latency_rollups ORDER BY transport, method, bucket')
+          .all(),
+      ).toEqual(rowsBefore)
+
+      const primaryKeyColumns = (
+        handle.sqlite.query("PRAGMA table_info('latency_rollups')").all() as Array<{
+          name: string
+          pk: number
+        }>
+      )
+        .filter((column) => column.pk > 0)
+        .sort((left, right) => left.pk - right.pk)
+        .map((column) => column.name)
+      expect(primaryKeyColumns).toEqual([
+        'source_machine_id',
+        'target_machine_id',
+        'transport',
+        'method',
+        'resolution',
+        'bucket',
+      ])
+
+      // Different transports now coexist for the same method/bucket, while
+      // duplicate rows for the same transport remain rejected.
+      insertRollup.run('a', 'b', 'public', 'icmp', '5m', now, 7, 8, 9, 1, 1, 1, 1, 0)
+      expect(() =>
+        insertRollup.run('a', 'b', 'public', 'icmp', '5m', now, 7, 8, 9, 1, 1, 1, 1, 0),
+      ).toThrow()
+      const icmpRows = handle.sqlite
+        .query(
+          "SELECT transport FROM latency_rollups WHERE source_machine_id = 'a' AND target_machine_id = 'b' AND method = 'icmp' AND resolution = '5m' AND bucket = ? ORDER BY transport",
+        )
+        .all(now) as Array<{ transport: string }>
+      expect(icmpRows).toEqual([{ transport: 'lan' }, { transport: 'public' }])
+      const indexes = handle.sqlite
+        .query(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'latency_rollups' AND sql IS NOT NULL",
+        )
+        .all() as Array<{ name: string }>
+      expect(indexes.map((index) => index.name)).toContain('latency_rollups_bucket_idx')
+      expect(
+        (
+          handle.sqlite.query('PRAGMA integrity_check').get() as {
+            integrity_check: string
+          }
+        ).integrity_check,
+      ).toBe('ok')
+      expect(handle.sqlite.query('PRAGMA foreign_key_check').all()).toEqual([])
+    } finally {
+      closeDatabase(handle)
+    }
+  })
+
+  test('journal timestamps are strictly increasing and not in the future', async () => {
+    const journal = JSON.parse(
+      await readFile(path.join(MIGRATIONS_FOLDER, 'meta', '_journal.json'), 'utf8'),
+    ) as Journal
+    expect(journal.entries.length).toBeGreaterThan(0)
+    const now = Date.now()
+    // Allow only small clock skew; future-dated entries let Drizzle skip new migrations.
+    const clockSkewMarginMs = 60_000
+    let previous = Number.NEGATIVE_INFINITY
+    for (const entry of journal.entries) {
+      expect(entry.when).toBeGreaterThan(previous)
+      expect(entry.when).toBeLessThanOrEqual(now + clockSkewMarginMs)
+      previous = entry.when
+    }
+  })
+
   test('fresh migration applies every migration once', async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'monitoring-migrations-'))
     const handle = openDatabase(path.join(directory, 'fresh.sqlite'))
     try {
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(17)
+      expect(migrationCount(handle.sqlite)).toBe(19)
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(17)
+      expect(migrationCount(handle.sqlite)).toBe(19)
     } finally {
       closeDatabase(handle)
     }

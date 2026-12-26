@@ -92,6 +92,13 @@ export const diskIoSamples = sqliteTable(
     writeOps: integer('write_ops').notNull(),
     utilizationPct: real('utilization_pct'),
     latencyMs: real('latency_ms'),
+    readBps: real('read_bps'),
+    writeBps: real('write_bps'),
+    readIops: real('read_iops'),
+    writeIops: real('write_iops'),
+    readLatencyMs: real('read_latency_ms'),
+    writeLatencyMs: real('write_latency_ms'),
+    queueLength: real('queue_length'),
   },
   (t) => [
     index('disk_io_machine_time_idx').on(t.machineId, t.observedAt),

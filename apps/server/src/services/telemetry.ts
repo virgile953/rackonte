@@ -58,6 +58,18 @@ interface LatestProcessSnapshot {
   processes: ProcessSample[]
 }
 
+function sumFiniteRates(values: Array<number | null | undefined>): number | null {
+  let total = 0
+  let seen = false
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      total += value
+      seen = true
+    }
+  }
+  return seen ? total : null
+}
+
 export class TelemetryService {
   private readonly latestProcessState = new Map<string, LatestProcessSnapshot>()
 
@@ -146,8 +158,8 @@ export class TelemetryService {
           memoryCommitPeakBytes: snapshot.memory.commitPeakBytes ?? null,
           netRxBps: netRates.rx,
           netTxBps: netRates.tx,
-          diskReadBps: snapshot.disks.reduce((sum, disk) => sum + (disk.readBps ?? 0), 0),
-          diskWriteBps: snapshot.disks.reduce((sum, disk) => sum + (disk.writeBps ?? 0), 0),
+          diskReadBps: sumFiniteRates(snapshot.disks.map((disk) => disk.readBps)),
+          diskWriteBps: sumFiniteRates(snapshot.disks.map((disk) => disk.writeBps)),
           storagePct: storage.pct,
           storageUsedBytes: storage.used,
           storageTotalBytes: storage.total,
@@ -190,6 +202,13 @@ export class TelemetryService {
             writeBytes: disk.writeBytes,
             readOps: disk.readOps,
             writeOps: disk.writeOps,
+            readBps: disk.readBps ?? null,
+            writeBps: disk.writeBps ?? null,
+            readIops: disk.readIops ?? null,
+            writeIops: disk.writeIops ?? null,
+            readLatencyMs: disk.readLatencyMs ?? null,
+            writeLatencyMs: disk.writeLatencyMs ?? null,
+            queueLength: disk.queueLength ?? null,
             utilizationPct: disk.utilizationPct ?? null,
             latencyMs: disk.latencyMs ?? null,
           })

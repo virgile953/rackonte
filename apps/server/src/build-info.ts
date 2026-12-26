@@ -16,11 +16,11 @@ export interface VersionManifest {
 
 const FALLBACK_VERSION: VersionManifest = {
   schemaVersion: 1,
-  server: '0.3.6',
-  agent: '0.8.0',
+  server: '0.5.0',
+  agent: '0.9.0',
   api: 'v1',
   agentProtocol: 1,
-  databaseMigration: '0016_telemetry_windows_metadata',
+  databaseMigration: '0018_latency_rollup_transport',
   releaseCatalogSchema: 1,
   releaseManifestSchema: 1,
 }

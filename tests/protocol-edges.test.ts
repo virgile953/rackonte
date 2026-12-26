@@ -4,6 +4,7 @@ import {
   AgentMessageSchema,
   AgentUpdateCommandPayloadSchema,
   CollectorConfigSchema,
+  DiskSampleSchema,
   EnrollmentRequestSchema,
   PLATFORM_WINDOWS_CAPABILITY,
   ServerToAgentMessageSchema,
@@ -261,6 +262,43 @@ describe('protocol optional and null semantics', () => {
       ],
     }
     expect(AgentMessageSchema.safeParse(report).success).toBe(false)
+  })
+
+  test('disk live metrics are additive nullable optional fields', () => {
+    const legacyDisk = {
+      device: 'sda',
+      readBytes: 100,
+      writeBytes: 200,
+      readOps: 1,
+      writeOps: 2,
+      readBps: null,
+      writeBps: 50,
+      utilizationPct: null,
+      latencyMs: null,
+    }
+    const legacy = DiskSampleSchema.parse(legacyDisk)
+    expect(legacy.readIops).toBeUndefined()
+    expect(legacy.writeLatencyMs).toBeUndefined()
+    expect(legacy.queueLength).toBeUndefined()
+    const modern = DiskSampleSchema.parse({
+      ...legacyDisk,
+      readIops: 10.5,
+      writeIops: null,
+      readLatencyMs: 1.25,
+      writeLatencyMs: null,
+      queueLength: 3,
+    })
+    expect(modern).toMatchObject({
+      readIops: 10.5,
+      writeIops: null,
+      readLatencyMs: 1.25,
+      writeLatencyMs: null,
+      queueLength: 3,
+    })
+    expect(DiskSampleSchema.safeParse({ ...legacyDisk, queueLength: Number.NaN }).success).toBe(
+      false,
+    )
+    expect(DiskSampleSchema.safeParse({ ...legacyDisk, readIops: Infinity }).success).toBe(false)
   })
 
   test('platform fields and collector support metadata are additive optional wire fields', () => {

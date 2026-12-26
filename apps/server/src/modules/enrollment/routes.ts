@@ -1,10 +1,9 @@
-import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { enrollmentTokens } from '@monitoring/database'
 import { type EnrollmentRequest, EnrollmentRequestSchema } from '@monitoring/protocol'
 import { PROTOCOL_VERSION } from '@monitoring/shared'
 import { hashToken } from '@monitoring/shared/crypto.ts'
-import { compareSemVer } from '@monitoring/shared/semver.ts'
+import { compareSemVer, isSemVer } from '@monitoring/shared/semver.ts'
 import { eq } from 'drizzle-orm'
 import type { Hono } from 'hono'
 import { requireAuth } from '../../auth/middleware.ts'
@@ -37,9 +36,23 @@ function signedMetadataCoverage(raw: string | null, platform: string, arch: stri
           component?: string
           version?: string
           revokedAt?: unknown
+          protocolRange?: { minimum?: number; maximum?: number } | null
           artifacts?: Array<{ platform?: string; architecture?: string; arch?: string }>
         }
         if (entry.component !== 'agent' || entry.revokedAt != null) continue
+        if (!entry.protocolRange) continue
+        const minimum = entry.protocolRange.minimum
+        const maximum = entry.protocolRange.maximum
+        if (
+          typeof minimum !== 'number' ||
+          typeof maximum !== 'number' ||
+          !Number.isInteger(minimum) ||
+          !Number.isInteger(maximum) ||
+          1 < minimum ||
+          1 > maximum
+        ) {
+          continue
+        }
         const artifacts = Array.isArray(entry.artifacts) ? entry.artifacts : []
         if (
           artifacts.some(
@@ -109,7 +122,7 @@ export function registerEnrollmentRoutes(app: Hono<AppEnv>, deps: AppDependencie
     try {
       const result = await services.enrollment.enroll({
         token: request.token,
-        machineId: request.machineId ?? randomUUID(),
+        machineId: request.machineId ?? '',
         hostname: request.hostname,
         os: request.os,
         osVersion: request.osVersion ?? '',
@@ -198,6 +211,9 @@ export function registerEnrollmentRoutes(app: Hono<AppEnv>, deps: AppDependencie
       )
     }
     const requestedVersion = c.req.query('version')?.trim()
+    if (requestedVersion && (requestedVersion.length > 64 || !isSemVer(requestedVersion))) {
+      throw new ApiError(400, 'invalid_version', 'Agent version must be a valid semantic version')
+    }
     const release = requestedVersion
       ? services.releases.releaseForVersion(requestedVersion, arch, platform)
       : services.releases.latest(arch, platform)
@@ -264,7 +280,7 @@ export function registerEnrollmentRoutes(app: Hono<AppEnv>, deps: AppDependencie
     const metadata = chooseSignedMetadataForTarget(
       [
         services.releases.signedManifest(),
-        services.softwareUpdates.discovery.signedCatalogMetadata(),
+        ...services.softwareUpdates.discovery.signedCatalogMetadataCandidates(),
       ],
       platform,
       arch,
@@ -296,18 +312,21 @@ export function registerEnrollmentRoutes(app: Hono<AppEnv>, deps: AppDependencie
     await tokenForDownload(token)
     const base = config.appUrl.replace(/\/$/, '')
     const agentServer = (config.agentPublicUrl || base).replace(/\/$/, '')
-    const script = installScript(base, agentServer, token ?? '')
+    const script = installScript(base, agentServer, token ?? '', c.req.query('recover') === '1')
     return new Response(script, {
       headers: { 'content-type': 'text/x-shellscript; charset=utf-8', 'cache-control': 'no-store' },
     })
   })
 
   app.get('/api/v1/agents/install-info', requireAuth(), (c) => {
-    const base = config.appUrl.replace(/\/$/, '')
+    const base = config.appUrl.replace(/\/+$/, '')
+    const agentUrl = config.agentPublicUrl.replace(/\/+$/, '') || base
+    const powerShellLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`
     const linuxInstallCommand = `curl -fsSL '${base}/install.sh?token=<ENROLLMENT_TOKEN>' | sudo sh`
     const linuxUninstallCommand =
       'sudo systemctl disable --now monitoring-agent.service rackonte-agent-uninstall.path && sudo rm -f /etc/systemd/system/monitoring-agent.service /etc/systemd/system/rackonte-agent.service /etc/systemd/system/rackonte-agent-uninstall.service /etc/systemd/system/rackonte-agent-uninstall.path /usr/local/bin/monitoring-agent /usr/local/bin/rackonte-agent && sudo rm -rf /etc/monitoring-agent /var/lib/monitoring-agent /usr/local/lib/rackonte-agent && sudo systemctl daemon-reload && sudo userdel monitoring-agent'
-    const windowsInstallCommand = `powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = Join-Path $env:TEMP 'install-rackonte.ps1'; Invoke-WebRequest -UseBasicParsing '${base}/install.ps1' -OutFile $p; & $p -ServerUrl '${base}'"`
+    const agentUrlArgument = agentUrl !== base ? ` -AgentUrl ${powerShellLiteral(agentUrl)}` : ''
+    const windowsInstallCommand = `powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = Join-Path $env:TEMP 'install-rackonte.ps1'; Invoke-WebRequest -UseBasicParsing ${powerShellLiteral(`${base}/install.ps1`)} -OutFile $p; & $p -ServerUrl ${powerShellLiteral(base)}${agentUrlArgument}"`
     const windowsUninstallCommand = `powershell -NoProfile -Command "& (Join-Path (Join-Path (Join-Path $env:ProgramFiles 'Rackonte') 'Agent') 'monitoring-agent.exe') service uninstall --purge"`
     return c.json({
       appUrl: base,
@@ -330,7 +349,7 @@ export function registerEnrollmentRoutes(app: Hono<AppEnv>, deps: AppDependencie
           uninstallCommand: windowsUninstallCommand,
         },
       ],
-      rotateCommand: 'Create a recovery token for the machine, then run the install command again.',
+      rotateCommand: `Create a machine-bound recovery token for the machine, then rerun the installer with recovery enabled (Linux: curl -fsSL '${base}/install.sh?token=<RECOVERY_TOKEN>&recover=1' | sudo sh; Windows: install-rackonte.ps1 -RecoverIdentity).`,
     })
   })
 }

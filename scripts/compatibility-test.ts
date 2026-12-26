@@ -19,11 +19,13 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  AGENT_UPDATE_CAPABILITY,
   COLLECTOR_CATALOG,
   HEARTBEAT_INTERVAL_SETTINGS,
   MONITORING_CONFIG_CAPABILITY,
   type MonitoringConfig,
   monitoringDigestPayload,
+  PLATFORM_WINDOWS_CAPABILITY,
   stableJson,
 } from '../packages/protocol/src/agent-configuration.ts'
 import { hashToken } from '../packages/shared/src/crypto.ts'
@@ -152,6 +154,7 @@ async function startServer(
     ENCRYPTION_KEY: SECRET,
     LOG_LEVEL: 'error',
     SIMULATOR_ENABLED: 'false',
+    OPERATING_MODE: 'managed',
     PROVISIONING_ENABLED: 'false',
     LATENCY_ENABLED: 'false',
     SPEEDTEST_ENABLED: 'false',
@@ -529,17 +532,23 @@ async function runCombination(input: {
       }
     }
 
+    // Give in-flight telemetry/ack frames a brief chance to drain so the
+    // graceful shutdown envelope is not queued behind a backlog under CPU load.
+    await Bun.sleep(300)
     agent.kill('SIGTERM')
     const exitCode = await Promise.race([
       agent.exited,
-      Bun.sleep(10_000).then(() => {
+      Bun.sleep(15_000).then(() => {
         agent?.kill('SIGKILL')
         return 137
       }),
     ])
     assert(exitCode === 0, `agent exit code ${exitCode}:\n${agentOutput()}`)
     agent = null
-    const shutdownEvent = await waitFor('agent shutdown event', 10_000, () =>
+    // The shutdown event is written by the server after processing the frame;
+    // allow a generous bounded wait so a busy machine cannot turn a slow
+    // acknowledgement into a false regression while a missing event still fails.
+    const shutdownEvent = await waitFor('agent shutdown event', 30_000, () =>
       readDb<{ id: number }>(
         server?.dbPath as string,
         "SELECT id FROM availability_events WHERE machine_id = ? AND type = 'agent.shutdown' ORDER BY id DESC LIMIT 1",
@@ -555,6 +564,367 @@ async function runCombination(input: {
     throw new Error(`${error}\n${result.details.join('\n')}`)
   } finally {
     if (agent && agent.exitCode === null) agent.kill('SIGKILL')
+    if (server) await stopServer(server)
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+interface WindowsWireProbeResult {
+  label: string
+  enrollment: string
+  announcement: string
+  storage: string
+  commandGating: string
+  heartbeat: string
+}
+
+function readDbAll<T>(dbPath: string, sql: string, ...params: string[]): T[] {
+  const db = new Database(dbPath, { readonly: true })
+  try {
+    return db.query(sql).all(...params) as T[]
+  } finally {
+    db.close()
+  }
+}
+
+function insertAgentUpdateCommand(
+  dbPath: string,
+  input: { id: string; machineId: string; version: string },
+): void {
+  const db = new Database(dbPath)
+  try {
+    db.exec('PRAGMA busy_timeout = 5000')
+    const now = Date.now()
+    const payload = {
+      requestId: input.id,
+      version: input.version,
+      platform: 'windows',
+      arch: 'amd64',
+      checksum: 'a'.repeat(64),
+    }
+    db.query(
+      `INSERT INTO agent_commands
+        (id, machine_id, kind, payload, status, created_at, expires_at)
+       VALUES (?, ?, 'agent_update', ?, 'pending', ?, ?)`,
+    ).run(input.id, input.machineId, JSON.stringify(payload), now, now + 60_000)
+  } finally {
+    db.close()
+  }
+}
+
+function openAgentSocket(url: string, credential: string): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, {
+      headers: { Authorization: `Bearer ${credential}` },
+    } as never)
+    const timer = setTimeout(() => {
+      socket.close()
+      reject(new Error('Timed out opening agent WebSocket'))
+    }, 10_000)
+    socket.onopen = () => {
+      clearTimeout(timer)
+      resolve(socket)
+    }
+    socket.onerror = () => {
+      clearTimeout(timer)
+      reject(new Error('Agent WebSocket connection failed'))
+    }
+  })
+}
+
+/**
+ * Drives the additive Windows protocol surface (platform fields, collector
+ * support metadata, agentUpdate report and agent_update capability) against a
+ * real compiled server binary. The Go Windows binary cannot execute on Linux,
+ * so this wire probe exercises the same JSON contract against each server
+ * version alongside the compiled Linux agent matrix.
+ */
+async function runWindowsWireProbe(input: {
+  serverRoot: string
+  label: string
+  supportsAgentUpdate: boolean
+}): Promise<WindowsWireProbeResult> {
+  const root = await mkdtemp(path.join(tmpdir(), 'monitoring-compat-win-'))
+  const token = `enr_${crypto.randomUUID().replaceAll('-', '')}`
+  const machineId = crypto.randomUUID()
+  const bootId = 'boot-win-compat-0001'
+  const sessionId = 'session-win-compat-0001'
+  let server: ServerProcess | null = null
+  let socket: WebSocket | null = null
+  try {
+    server = await startServer(input.serverRoot, root)
+    insertEnrollmentToken(server.dbPath, token)
+    const enrolledResponse = await fetch(`${server.agentUrl}/api/v1/agents/enroll`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        token,
+        machineId,
+        hostname: 'win-compat',
+        os: 'Windows 11 Pro',
+        osVersion: '10.0.22631',
+        kernel: '10.0.22631',
+        arch: 'x86_64',
+        agentVersion: '0.8.0',
+        protocolVersion: 1,
+        platform: 'windows',
+      }),
+    })
+    const enrolledText = await enrolledResponse.text()
+    assert(
+      enrolledResponse.ok,
+      `Windows enrollment failed (${enrolledResponse.status}): ${enrolledText}`,
+    )
+    const enrolled = JSON.parse(enrolledText) as { machineId?: string; credential?: string }
+    assert(enrolled.machineId === machineId, 'Windows enrollment returned wrong machine id')
+    assert(
+      typeof enrolled.credential === 'string' && enrolled.credential.startsWith('mch_'),
+      'Windows enrollment did not return a machine credential',
+    )
+
+    const messages: Array<Record<string, unknown>> = []
+    socket = await openAgentSocket(
+      `ws://127.0.0.1:${new URL(server.agentUrl).port}/ws/agent`,
+      enrolled.credential,
+    )
+    socket.onmessage = (event) => {
+      try {
+        messages.push(JSON.parse(String(event.data)) as Record<string, unknown>)
+      } catch {
+        messages.push({ type: 'invalid_json' })
+      }
+    }
+    socket.send(
+      JSON.stringify({
+        type: 'announce',
+        seq: 1,
+        protocolVersion: 1,
+        agentVersion: '0.8.0',
+        machineId,
+        bootId,
+        sessionId,
+        hostname: 'win-compat',
+        startedAt: Date.now() - 1_000,
+        os: {
+          distribution: 'Windows 11 Pro',
+          distributionVersion: '10.0.22631',
+          kernel: '10.0.22631',
+          arch: 'x86_64',
+          platform: 'windows',
+        },
+        hardwareSummary: {
+          cpuModel: 'Compatibility CPU',
+          physicalCores: 4,
+          logicalCores: 8,
+          totalMemoryBytes: 8 * 1024 ** 3,
+        },
+        collectors: [
+          {
+            key: 'updates',
+            available: false,
+            supported: false,
+            reason: 'unsupported-platform',
+            detail: 'Unsupported on Windows',
+            lastSuccessAt: null,
+            lastErrorAt: null,
+            lastError: null,
+          },
+        ],
+        interfaces: [],
+        capabilities: ['commands', PLATFORM_WINDOWS_CAPABILITY, AGENT_UPDATE_CAPABILITY],
+        agentUpdate: {
+          requestId: 'win-compat-update-0001',
+          state: 'failed',
+          version: '0.8.0',
+          detail: 'no update in progress',
+        },
+      }),
+    )
+    const hello = await waitFor('Windows hello_ok', 10_000, () =>
+      messages.find((message) => message.type === 'hello_ok'),
+    )
+    assert(hello.machineId === machineId, 'hello_ok machine id mismatch')
+    assert(!messages.some((message) => message.type === 'error'), 'server returned an error')
+
+    socket.send(
+      JSON.stringify({
+        type: 'heartbeat',
+        seq: 2,
+        bootId,
+        sessionId,
+        sentAt: Date.now(),
+        uptimeSeconds: 10,
+      }),
+    )
+    await waitFor('Windows heartbeat ack', 5_000, () =>
+      messages.find((message) => message.type === 'ack' && message.ackSeq === 2),
+    )
+    socket.send(
+      JSON.stringify({
+        type: 'inventory',
+        seq: 3,
+        bootId,
+        sessionId,
+        observedAt: Date.now(),
+        inventory: {
+          hardware: {
+            cpuModel: 'Compatibility CPU',
+            physicalCores: 4,
+            logicalCores: 8,
+            totalMemoryBytes: 8 * 1024 ** 3,
+          },
+          system: {
+            hostname: 'win-compat',
+            distribution: 'Windows 11 Pro',
+            distributionVersion: '10.0.22631',
+            kernel: '10.0.22631',
+            arch: 'x86_64',
+            bootTime: null,
+            timezone: null,
+            processCount: null,
+            platform: 'windows',
+          },
+          collectedAt: Date.now(),
+        },
+        tailscale: null,
+      }),
+    )
+    await Bun.sleep(200)
+    assert(
+      !messages.some((message) => message.type === 'error'),
+      `server rejected the Windows inventory: ${JSON.stringify(messages)}`,
+    )
+    assert(
+      !messages.some((message) => message.type === 'command'),
+      'legacy/current server sent an unsolicited command to an idle Windows agent',
+    )
+
+    const row = readDb<{ capabilities: string; os: string; architecture: string }>(
+      server.dbPath,
+      'SELECT capabilities, os, architecture FROM machines WHERE id = ?',
+      machineId,
+    )
+    assert(row, 'Windows machine row was not stored')
+    const capabilities = JSON.parse(row.capabilities) as string[]
+    assert(
+      capabilities.includes('commands') &&
+        capabilities.includes(PLATFORM_WINDOWS_CAPABILITY) &&
+        capabilities.includes(AGENT_UPDATE_CAPABILITY),
+      `Windows capabilities not persisted: ${row.capabilities}`,
+    )
+    assert(row.os === 'Windows 11 Pro', `Windows OS not persisted: ${row.os}`)
+    assert(
+      row.architecture === 'x86_64',
+      `Windows architecture not normalized: ${row.architecture}`,
+    )
+    const columns = readDbAll<{ name: string }>(server.dbPath, 'PRAGMA table_info(machines)')
+    const hasPlatformColumn = columns.some((column) => column.name === 'platform')
+    let storage: string
+    if (hasPlatformColumn) {
+      const platformRow = readDb<{ platform: string | null }>(
+        server.dbPath,
+        'SELECT platform FROM machines WHERE id = ?',
+        machineId,
+      )
+      assert(
+        platformRow?.platform === 'windows',
+        `platform not persisted: ${platformRow?.platform}`,
+      )
+      storage = 'platform=windows persisted'
+    } else {
+      storage = 'legacy schema ignored additive platform field; OS/capabilities stored'
+    }
+
+    let commandGating = 'legacy server has no agent_update transport'
+    if (input.supportsAgentUpdate) {
+      const writable = new Database(server.dbPath)
+      try {
+        writable.exec('PRAGMA busy_timeout = 5000')
+        writable
+          .query('UPDATE machines SET management_enabled = 1, capabilities = ? WHERE id = ?')
+          .run(JSON.stringify(['commands', PLATFORM_WINDOWS_CAPABILITY]), machineId)
+      } finally {
+        writable.close()
+      }
+      const blockedId = 'compat-agent-update-blocked'
+      insertAgentUpdateCommand(server.dbPath, {
+        id: blockedId,
+        machineId,
+        version: '0.9.0',
+      })
+      const blocked = await waitFor('blocked agent_update command', 8_000, () => {
+        const command = readDb<{ status: string; error: string | null }>(
+          server!.dbPath,
+          'SELECT status, error FROM agent_commands WHERE id = ?',
+          blockedId,
+        )
+        return command?.status === 'failed' ? command : null
+      })
+      assert(
+        blocked.error?.includes(AGENT_UPDATE_CAPABILITY),
+        `missing capability did not reject agent_update: ${blocked.error}`,
+      )
+      assert(
+        !messages.some((message) => message.type === 'command' && message.requestId === blockedId),
+        'agent_update was sent without agent_update.v1',
+      )
+
+      const writable2 = new Database(server.dbPath)
+      try {
+        writable2.exec('PRAGMA busy_timeout = 5000')
+        writable2
+          .query('UPDATE machines SET capabilities = ? WHERE id = ?')
+          .run(
+            JSON.stringify(['commands', PLATFORM_WINDOWS_CAPABILITY, AGENT_UPDATE_CAPABILITY]),
+            machineId,
+          )
+      } finally {
+        writable2.close()
+      }
+      const allowedId = 'compat-agent-update-allowed'
+      insertAgentUpdateCommand(server.dbPath, {
+        id: allowedId,
+        machineId,
+        version: '0.9.0',
+      })
+      await waitFor('allowed agent_update command sent', 8_000, () => {
+        const command = readDb<{ status: string }>(
+          server!.dbPath,
+          'SELECT status FROM agent_commands WHERE id = ?',
+          allowedId,
+        )
+        return command?.status === 'sent' ? command : null
+      })
+      const frame = await waitFor('allowed agent_update frame', 5_000, () =>
+        messages.find((message) => message.type === 'command' && message.requestId === allowedId),
+      )
+      assert(frame.command === 'agent_update', 'agent_update command kind mismatch')
+      const payload = frame.payload as Record<string, unknown>
+      assert(
+        Object.keys(payload).sort().join(',') === 'arch,checksum,platform,requestId,version',
+        `agent_update payload was not strict: ${Object.keys(payload).join(',')}`,
+      )
+      assert(payload.requestId === allowedId, 'agent_update payload requestId mismatch')
+      commandGating = 'missing capability rejected; capable agent received strict payload'
+    }
+    socket.close()
+    socket = null
+    return {
+      label: input.label,
+      enrollment: 'Windows enrollment accepted additive platform field',
+      announcement: `hello_ok + heartbeat ack; additive Windows fields accepted`,
+      storage,
+      commandGating,
+      heartbeat: 'ack received',
+    }
+  } finally {
+    if (socket) {
+      try {
+        socket.close()
+      } catch {
+        // best effort
+      }
+    }
     if (server) await stopServer(server)
     await rm(root, { recursive: true, force: true })
   }
@@ -634,7 +1004,33 @@ async function main(): Promise<void> {
       )
     }
     log('')
-    log('All compiled-binary interoperability combinations passed.')
+
+    const windowsProbes: WindowsWireProbeResult[] = []
+    for (const probe of [
+      {
+        serverRoot: baseline.path,
+        label: `Windows wire protocol -> previous server (${baseline.revision})`,
+        supportsAgentUpdate: false,
+      },
+      {
+        serverRoot: ROOT,
+        label: `Windows wire protocol -> current server (${currentRevision})`,
+        supportsAgentUpdate: true,
+      },
+    ]) {
+      log(`running ${probe.label}...`)
+      windowsProbes.push(await runWindowsWireProbe(probe))
+    }
+    log('')
+    log('| Windows probe | enrollment | announcement | storage | command gating |')
+    log('| --- | --- | --- | --- | --- |')
+    for (const probe of windowsProbes) {
+      log(
+        `| ${probe.label} | ${probe.enrollment} | ${probe.announcement} | ${probe.storage} | ${probe.commandGating} |`,
+      )
+    }
+    log('')
+    log('All compiled-binary interoperability combinations and Windows probes passed.')
   } finally {
     await rm(buildRoot, { recursive: true, force: true })
     await baseline.cleanup()

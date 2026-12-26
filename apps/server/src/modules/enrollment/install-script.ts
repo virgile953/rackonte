@@ -18,7 +18,12 @@ function shellQuote(value: string): string {
  * the download endpoint and writes the same systemd unit and configuration
  * layout documented in docs/agent-installation.md.
  */
-export function installScript(base: string, agentServer: string, token: string): string {
+export function installScript(
+  base: string,
+  agentServer: string,
+  token: string,
+  recoverIdentity = false,
+): string {
   const quotedBase = shellQuote(base)
   const quotedToken = shellQuote(token)
   const service = `[Unit]
@@ -73,8 +78,15 @@ if ! command -v systemctl >/dev/null 2>&1; then
   echo "systemd is required." >&2
   exit 1
 fi
+RECOVER=${recoverIdentity ? '1' : '0'}
 if [ -e /etc/monitoring-agent/agent.json ] || [ -e /etc/rackonte/agent.json ] || [ -e /usr/local/bin/rackonte-agent ] || systemctl is-active --quiet monitoring-agent.service || systemctl is-active --quiet rackonte-agent.service; then
-  echo "An agent installation exists. Use the update workflow to preserve its identity." >&2
+  if [ "$RECOVER" != "1" ]; then
+    echo "An agent installation exists. Use the update workflow to preserve its identity, or pass recover=1 with a machine-bound recovery token." >&2
+    exit 1
+  fi
+fi
+if [ "$RECOVER" = "1" ] && [ ! -f /etc/monitoring-agent/agent.json ]; then
+  echo "Identity recovery requires an existing enrolled /etc/monitoring-agent/agent.json." >&2
   exit 1
 fi
 TMP="$(mktemp)"
@@ -91,9 +103,10 @@ if ! id monitoring-agent >/dev/null 2>&1; then
 fi
 install -d -o monitoring-agent -g monitoring-agent -m 0750 /var/lib/monitoring-agent
 install -d -o monitoring-agent -g monitoring-agent -m 0700 /etc/monitoring-agent
-install -m 0755 "$TMP" /usr/local/bin/monitoring-agent
-ln -s /usr/local/bin/monitoring-agent /usr/local/bin/rackonte-agent
-cat > /etc/monitoring-agent/agent.json <<'AGENT_CONFIG'
+if [ "$RECOVER" != "1" ]; then
+  install -m 0755 "$TMP" /usr/local/bin/monitoring-agent
+  ln -s /usr/local/bin/monitoring-agent /usr/local/bin/rackonte-agent
+  cat > /etc/monitoring-agent/agent.json <<'AGENT_CONFIG'
 ${JSON.stringify(
   {
     serverUrl: agentServer,
@@ -106,8 +119,13 @@ ${JSON.stringify(
   2,
 )}
 AGENT_CONFIG
-chown monitoring-agent:monitoring-agent /etc/monitoring-agent/agent.json
-chmod 0600 /etc/monitoring-agent/agent.json
+  chown monitoring-agent:monitoring-agent /etc/monitoring-agent/agent.json
+  chmod 0600 /etc/monitoring-agent/agent.json
+else
+  systemctl stop monitoring-agent.service || true
+  install -m 0755 "$TMP" /usr/local/bin/monitoring-agent
+  ln -sf /usr/local/bin/monitoring-agent /usr/local/bin/rackonte-agent
+fi
 cat > /etc/systemd/system/monitoring-agent.service <<'UNIT'
 ${service}UNIT
 install -d -o root -g root -m 0755 /usr/local/lib/rackonte-agent
@@ -119,7 +137,15 @@ ${uninstallServiceUnit()}UNINSTALL_SERVICE
 cat > ${AGENT_UNINSTALL_PATH_UNIT_PATH} <<'UNINSTALL_PATH'
 ${uninstallPathUnit()}UNINSTALL_PATH
 systemctl daemon-reload
-systemctl enable --now monitoring-agent.service rackonte-agent-uninstall.path
-echo "Rackonte Agent installed. Verify the machine appears in the dashboard."
+if [ "$RECOVER" = "1" ]; then
+  printf '%s' "$TOKEN" | /usr/local/bin/monitoring-agent enroll --replace-identity --config /etc/monitoring-agent/agent.json
+  chown monitoring-agent:monitoring-agent /etc/monitoring-agent/agent.json
+  chmod 0600 /etc/monitoring-agent/agent.json
+  systemctl enable --now monitoring-agent.service rackonte-agent-uninstall.path
+  echo "Rackonte Agent identity recovered. Existing configuration was preserved."
+else
+  systemctl enable --now monitoring-agent.service rackonte-agent-uninstall.path
+  echo "Rackonte Agent installed. Verify the machine appears in the dashboard."
+fi
 `
 }

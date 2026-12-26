@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Lifecycle, type Order } from '../apps/server/src/services/server-updates/lifecycle.ts'
+import { validateExtractedRelease } from '../apps/server/src/services/server-updates/native.ts'
 
 for (const outcome of ['completed', 'recovered', 'intervention', 'cancelled', 'failed']) {
   test(`durable native update ${outcome}`, async () => {
@@ -59,6 +60,50 @@ for (const outcome of ['completed', 'recovered', 'intervention', 'cancelled', 'f
     }
   })
 }
+
+test('native release validation reports actionable incomplete archive layout errors', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rackonte-layout-'))
+  try {
+    const run = () => validateExtractedRelease(dir, dir, '0.4.0', '0016_test', false)
+    expect(run).toThrow(/Release archive layout is incomplete/i)
+    let message = ''
+    try {
+      run()
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toContain('version.json')
+    expect(message).toContain(join(dir, 'version.json'))
+    expect(message).toContain('ENOENT')
+
+    writeFileSync(
+      join(dir, 'version.json'),
+      JSON.stringify({ server: '0.4.0', databaseMigration: '0016_test', agentProtocol: 1 }),
+    )
+    expect(run).toThrow(/Release archive layout is incomplete/i)
+    try {
+      run()
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toContain('apps/server/dist/index.js')
+    expect(message).toContain(join(dir, 'apps/server/dist/index.js'))
+
+    mkdirSync(join(dir, 'apps/server/dist'), { recursive: true })
+    mkdirSync(join(dir, 'apps/web/dist'), { recursive: true })
+    writeFileSync(join(dir, 'apps/server/dist/index.js'), 'export {}')
+    writeFileSync(join(dir, 'apps/web/dist/index.html'), '<!doctype html>')
+    expect(run).toThrow(/Release archive layout is incomplete/i)
+    try {
+      run()
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toContain('RELEASE.json')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('lifecycle awaits async backup and exposes maintenance progress without blocking', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rackonte-'))

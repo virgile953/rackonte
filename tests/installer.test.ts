@@ -41,6 +41,23 @@ describe('agent installer', () => {
     expect(script).toContain('Unsupported architecture')
   })
 
+  test('supports explicit machine-bound identity recovery without replacing configuration', () => {
+    const recovery = installScript(
+      'https://monitoring.example.com',
+      'wss://agents.example.com',
+      'enr_recovery',
+      true,
+    )
+    expect(recovery).toContain('RECOVER=1')
+    expect(recovery).toContain('Identity recovery requires an existing enrolled')
+    expect(recovery).toContain(
+      'enroll --replace-identity --config /etc/monitoring-agent/agent.json',
+    )
+    expect(recovery).toContain('Existing configuration was preserved.')
+    expect(script).toContain('RECOVER=0')
+    expect(recovery).not.toBe(script)
+  })
+
   test('installs the root self-uninstall helper and path unit', () => {
     expect(script).toContain('/usr/local/lib/rackonte-agent/uninstall-agent')
     expect(script).toContain('/etc/systemd/system/rackonte-agent-uninstall.path')

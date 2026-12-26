@@ -8,7 +8,10 @@ import type { AppDependencies } from '../../http/types.ts'
 import { parseBody } from '../../http/validation.ts'
 import { AgentUpdateError } from '../../services/agent-updates/errors.ts'
 
-const semverSchema = z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
+const semverSchema = z
+  .string()
+  .max(64)
+  .regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
 
 const enqueueSchema = z
   .object({

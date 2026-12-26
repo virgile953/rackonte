@@ -69,13 +69,17 @@ export type AgentCommandResultMessage = z.infer<typeof AgentCommandResultMessage
 export const AgentUpdateCommandPayloadSchema = z
   .object({
     requestId: z.string().min(8).max(128),
-    version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
+    version: z
+      .string()
+      .max(64)
+      .regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
     platform: z.literal('windows'),
     arch: z.literal('amd64'),
     checksum: z.string().regex(/^[a-f0-9]{64}$/),
     operation: z.enum(['update', 'rollback']).optional(),
     rollbackVersion: z
       .string()
+      .max(64)
       .regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
       .optional(),
   })

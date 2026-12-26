@@ -54,6 +54,11 @@ export const DiskSampleSchema = z.object({
   writeBps: NullableFinite,
   utilizationPct: NullableFinite,
   latencyMs: NullableFinite,
+  readIops: NullableFinite.optional(),
+  writeIops: NullableFinite.optional(),
+  readLatencyMs: NullableFinite.optional(),
+  writeLatencyMs: NullableFinite.optional(),
+  queueLength: NullableFinite.optional(),
   model: z.string().max(256).nullable().optional(),
 })
 

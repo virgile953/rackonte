@@ -552,7 +552,7 @@ export class SoftwareUpdatesService {
       const eligibility = resolveDeploymentEligibility({
         operatingMode: this.config.operatingMode,
         provisioningEnabled: this.config.provisioningEnabled,
-        managementEnabled: this.config.managementEnabled,
+        managementEnabled: this.config.managementEnabled && machine.managementEnabled,
         sshConfigured,
         online: machine.status === 'online' || machine.status === 'degraded',
         activeJobStatus,
@@ -627,6 +627,7 @@ export class SoftwareUpdatesService {
               return agentUpdateCapable &&
                 !activeJobId &&
                 this.config.managementEnabled &&
+                machine.managementEnabled &&
                 machine.status === 'online'
                 ? 'Rollback available'
                 : 'Previous artifact verified'
@@ -1121,7 +1122,7 @@ export class SoftwareUpdatesService {
       const eligibility = resolveDeploymentEligibility({
         operatingMode: this.config.operatingMode,
         provisioningEnabled: this.config.provisioningEnabled,
-        managementEnabled: this.config.managementEnabled,
+        managementEnabled: this.config.managementEnabled && machine.managementEnabled,
         sshConfigured,
         online: machine.status === 'online' || machine.status === 'degraded',
         activeJobStatus,

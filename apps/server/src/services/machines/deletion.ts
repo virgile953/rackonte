@@ -3,12 +3,17 @@ import type { AgentCommandService } from '../agent-commands.ts'
 import type { EnrollmentService } from '../enrollment.ts'
 import { assertExternalExecutionAllowed } from '../execution.ts'
 import type { MachineService } from '../machines.ts'
+import { resolvePlatform } from '../platform.ts'
 
 export class MachineDeletionError extends Error {
   constructor(
-    readonly code: 'agent_uninstall_unavailable' | 'agent_uninstall_failed',
+    readonly code:
+      | 'agent_uninstall_unavailable'
+      | 'agent_uninstall_failed'
+      | 'management_disabled'
+      | 'machine_management_disabled',
     message: string,
-    readonly status: 422 = 422,
+    readonly status: 403 | 422 = 422,
   ) {
     super(message)
     this.name = 'MachineDeletionError'
@@ -29,11 +34,17 @@ export interface MachineDeletionResult {
  */
 export class MachineDeletionService {
   constructor(
-    private readonly config: Pick<AppConfig, 'demoMode'>,
+    private readonly config: Pick<AppConfig, 'demoMode'> &
+      Partial<Pick<AppConfig, 'managementEnabled' | 'operatingMode'>>,
     private readonly machines: MachineService,
     private readonly enrollment: EnrollmentService,
     private readonly commands: AgentCommandService,
   ) {}
+
+  private globalManagementEnabled(): boolean {
+    if (this.config.operatingMode === 'monitoring') return false
+    return this.config.managementEnabled !== false
+  }
 
   async deleteMachine(
     machineId: string,
@@ -44,10 +55,28 @@ export class MachineDeletionService {
     let agentUninstalled = false
 
     if (!input.force) {
+      const platform = resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities,
+      })
       if (!capabilities.includes('commands') || !capabilities.includes('self-uninstall')) {
         throw new MachineDeletionError(
           'agent_uninstall_unavailable',
           'The connected agent does not support self-uninstall or has not reported the capability. Update the agent or use local-only removal, which leaves the agent installed on the host.',
+        )
+      }
+      if (!this.globalManagementEnabled()) {
+        throw new MachineDeletionError(
+          'management_disabled',
+          'Remote self-uninstall is disabled while remote management is in monitoring-only mode. Use local-only removal, which leaves the agent installed on the host.',
+          403,
+        )
+      }
+      if (platform === 'windows' && !machine.managementEnabled) {
+        throw new MachineDeletionError(
+          'machine_management_disabled',
+          'Remote management is not enabled for this Windows machine. Enable per-machine remote management before remote self-uninstall, or use local-only removal, which leaves the agent installed on the host.',
         )
       }
       assertExternalExecutionAllowed(this.config, 'agent-command')

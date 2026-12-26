@@ -1,0 +1,15 @@
+{
+  "type": "command",
+  "requestId": "command-agent-update",
+  "command": "agent_update",
+  "payload": {
+    "requestId": "command-agent-update",
+    "version": "0.9.0",
+    "platform": "windows",
+    "arch": "amd64",
+    "checksum": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "operation": "rollback",
+    "rollbackVersion": "0.8.0"
+  },
+  "deadline": 1767225645000
+}

@@ -183,7 +183,15 @@ export class EnrollmentService {
         throw new EnrollmentError('expired_token', 'Enrollment token has expired', 410)
       }
 
-      const targetId = token.machineId ?? input.machineId
+      const requestedMachineId = input.machineId?.trim() ?? ''
+      if (token.machineId && requestedMachineId && requestedMachineId !== token.machineId) {
+        throw new EnrollmentError(
+          'identity_mismatch',
+          'Recovery token is bound to a different machine identity',
+          409,
+        )
+      }
+      const targetId = token.machineId ?? (requestedMachineId || randomUUID())
       const existing = tx.select().from(machines).where(eq(machines.id, targetId)).get()
       if (existing && token.machineId !== targetId) {
         throw new EnrollmentError(

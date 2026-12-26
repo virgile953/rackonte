@@ -24,8 +24,8 @@ export function rollupLatency(sqlite: Database, now = Date.now()): void {
              COUNT(*), MAX(observed_at) - MIN(observed_at)
            FROM latency_measurements WHERE observed_at >= ?
            GROUP BY source_machine_id,target_machine_id,transport,method,(observed_at / ?)
-           ON CONFLICT(source_machine_id,target_machine_id,method,resolution,bucket) DO UPDATE SET
-             transport=excluded.transport,min_rtt_ms=excluded.min_rtt_ms,avg_rtt_ms=excluded.avg_rtt_ms,
+           ON CONFLICT(source_machine_id,target_machine_id,transport,method,resolution,bucket) DO UPDATE SET
+             min_rtt_ms=excluded.min_rtt_ms,avg_rtt_ms=excluded.avg_rtt_ms,
              max_rtt_ms=excluded.max_rtt_ms,jitter_ms=excluded.jitter_ms,
              packet_loss_pct=excluded.packet_loss_pct,probe_count=excluded.probe_count,
              success_count=excluded.success_count,reachable_count=excluded.reachable_count,
@@ -47,8 +47,8 @@ export function rollupLatency(sqlite: Database, now = Date.now()): void {
              MAX(bucket) - MIN(bucket)
            FROM latency_rollups WHERE resolution = ? AND bucket >= ?
            GROUP BY source_machine_id,target_machine_id,transport,method,(bucket / ?)
-           ON CONFLICT(source_machine_id,target_machine_id,method,resolution,bucket) DO UPDATE SET
-             transport=excluded.transport,min_rtt_ms=excluded.min_rtt_ms,avg_rtt_ms=excluded.avg_rtt_ms,
+           ON CONFLICT(source_machine_id,target_machine_id,transport,method,resolution,bucket) DO UPDATE SET
+             min_rtt_ms=excluded.min_rtt_ms,avg_rtt_ms=excluded.avg_rtt_ms,
              max_rtt_ms=excluded.max_rtt_ms,jitter_ms=excluded.jitter_ms,
              packet_loss_pct=excluded.packet_loss_pct,probe_count=excluded.probe_count,
              success_count=excluded.success_count,reachable_count=excluded.reachable_count,
