@@ -41,6 +41,11 @@ func (runtime *Runtime) handleCommand(command protocol.AgentCommand) {
 	if command.Command == "speedtest_probe" {
 		timeout = 30 * time.Second
 	}
+	if command.Command == "agent_update" {
+		// Signed metadata/artifact download and verification can take several
+		// minutes on slow links; the command deadline still bounds it.
+		timeout = 10 * time.Minute
+	}
 	if remaining := time.Duration(command.Deadline-now) * time.Millisecond; remaining > 0 && remaining < timeout {
 		timeout = remaining
 	}
@@ -56,7 +61,7 @@ func (runtime *Runtime) handleCommand(command protocol.AgentCommand) {
 		}
 	case "refresh_collectors":
 		runtime.sendCollectorStatus()
-		result = map[string]any{"collectors": len(protocol.CollectorKeys)}
+		result = map[string]any{"collectors": len(runtime.supportedCollectors())}
 	case "refresh_services":
 		commandErr = runtime.collectServices(ctx)
 		if commandErr == nil {
@@ -102,6 +107,8 @@ func (runtime *Runtime) handleCommand(command protocol.AgentCommand) {
 			break
 		}
 		result = map[string]any{"testId": testID, "cancelled": true}
+	case "agent_update":
+		result, commandErr = runtime.handleAgentUpdateCommand(ctx, command)
 	case "self_uninstall":
 		requestedBy, _ := command.Payload["requestedBy"].(string)
 		cfg := runtime.cfg.Load()

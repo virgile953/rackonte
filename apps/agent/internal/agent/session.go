@@ -248,6 +248,7 @@ readLoop:
 			} else {
 				runtime.applyServerConfig(value.Config)
 			}
+			runtime.confirmAgentUpdateAfterHandshake()
 			runtime.log.Info("announced to server", map[string]any{"machineId": value.MachineID})
 			runtime.sendCollectorStatus()
 			runtime.sendInventory()
@@ -344,6 +345,7 @@ func (runtime *Runtime) buildAnnouncement() protocol.Announcement {
 			DistributionVersion: system.DistributionVersion,
 			Kernel:              system.Kernel,
 			Arch:                system.Arch,
+			Platform:            announcementPlatform(system.Platform),
 		},
 		HardwareSummary:        collectors.HardwareSummary(hardware),
 		Collectors:             runtime.collectorsSnapshot(),
@@ -351,5 +353,13 @@ func (runtime *Runtime) buildAnnouncement() protocol.Announcement {
 		Tailscale:              tailscale,
 		Capabilities:           agentCapabilities(runtime.cfg.Load(), defaultUninstallPaths(runtime.cfg.Load())),
 		ActiveMonitoringConfig: runtime.activeMonitoringConfigSummary(),
+		AgentUpdate:            runtime.buildAgentUpdateAnnouncement(),
 	}
+}
+
+func announcementPlatform(value string) string {
+	if value != "" {
+		return value
+	}
+	return collectors.PlatformName()
 }

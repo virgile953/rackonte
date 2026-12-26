@@ -8,6 +8,7 @@ import (
 
 	"github.com/virgile953/rackonte/apps/agent/internal/collectors"
 	"github.com/virgile953/rackonte/apps/agent/internal/protocol"
+	"github.com/virgile953/rackonte/apps/agent/internal/shared"
 )
 
 const (
@@ -157,8 +158,8 @@ func (runtime *Runtime) collectFilesystems(ctx context.Context) error {
 
 func (runtime *Runtime) collectTemperatures(ctx context.Context) error {
 	var samples []protocol.TemperatureSample
-	err := runBounded(ctx, timeoutTemperature, func(context.Context) error {
-		value, collectErr := runtime.set.Temperatures()
+	err := runBounded(ctx, timeoutTemperature, func(taskCtx context.Context) error {
+		value, collectErr := runtime.set.TemperaturesContext(taskCtx)
 		samples = value
 		return collectErr
 	})
@@ -219,12 +220,19 @@ func (runtime *Runtime) collectGPU(ctx context.Context) error {
 
 func (runtime *Runtime) collectContainers(ctx context.Context) error {
 	cfg := runtime.cfg.Load()
+	if !collectors.IsCollectorSupported(protocol.CollectorDocker) {
+		return fmt.Errorf("docker collector is not supported on this platform")
+	}
 	if !cfg.DockerEnabled {
-		runtime.markUnavailable(protocol.CollectorDocker, "Docker collection is disabled")
+		runtime.markUnavailableWithReason(protocol.CollectorDocker, "Docker collection is disabled", protocol.CollectorReasonDisabled)
 		return nil
 	}
 	if err := runtime.set.DockerSocketStatus(); err != nil {
-		runtime.markUnavailable(protocol.CollectorDocker, err.Error())
+		reason, ok := collectors.UnavailableReason(err)
+		if !ok {
+			reason = protocol.CollectorReasonMissingDependency
+		}
+		runtime.markUnavailableWithReason(protocol.CollectorDocker, err.Error(), reason)
 		return nil
 	}
 	var containers []protocol.Container
@@ -269,13 +277,17 @@ func (runtime *Runtime) collectServices(ctx context.Context) error {
 	runtime.state.services = services
 	runtime.mu.Unlock()
 	runtime.markSuccess(protocol.CollectorSystemd)
+	runtime.sendServices()
 	return nil
 }
 
 func (runtime *Runtime) collectUpdates(ctx context.Context) error {
+	if !collectors.IsCollectorSupported(protocol.CollectorUpdates) {
+		return fmt.Errorf("updates collector is not supported on this platform")
+	}
 	cfg := runtime.cfg.Load()
 	if !cfg.UpdatesEnabled {
-		runtime.markUnavailable(protocol.CollectorUpdates, "Update collection is disabled")
+		runtime.markUnavailableWithReason(protocol.CollectorUpdates, "Update collection is disabled", protocol.CollectorReasonDisabled)
 		return nil
 	}
 	var updates protocol.Updates
@@ -351,10 +363,24 @@ func (runtime *Runtime) refreshTailscale(ctx context.Context) error {
 
 func (runtime *Runtime) syncDisabledCollectors() {
 	cfg := runtime.cfg.Load()
-	if !cfg.DockerEnabled {
-		runtime.markUnavailable(protocol.CollectorDocker, "Docker collection is disabled")
+	for _, key := range protocol.CollectorKeys {
+		if !collectors.IsCollectorSupported(key) {
+			runtime.mu.Lock()
+			state := runtime.collectors[key]
+			if state != nil {
+				state.Available = false
+				unsupported := false
+				state.Supported = &unsupported
+				state.Reason = shared.Ptr(protocol.CollectorReasonUnsupportedPlatform)
+				state.Detail = shared.Ptr("Unsupported on Windows")
+			}
+			runtime.mu.Unlock()
+		}
 	}
-	if !cfg.UpdatesEnabled {
-		runtime.markUnavailable(protocol.CollectorUpdates, "Update collection is disabled")
+	if collectors.IsCollectorSupported(protocol.CollectorDocker) && !cfg.DockerEnabled {
+		runtime.markUnavailableWithReason(protocol.CollectorDocker, "Docker collection is disabled", protocol.CollectorReasonDisabled)
+	}
+	if collectors.IsCollectorSupported(protocol.CollectorUpdates) && !cfg.UpdatesEnabled {
+		runtime.markUnavailableWithReason(protocol.CollectorUpdates, "Update collection is disabled", protocol.CollectorReasonDisabled)
 	}
 }

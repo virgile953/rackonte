@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/virgile953/rackonte/apps/agent/internal/collectors"
 	"github.com/virgile953/rackonte/apps/agent/internal/config"
+	"github.com/virgile953/rackonte/apps/agent/internal/platform"
 	"github.com/virgile953/rackonte/apps/agent/internal/protocol"
 )
 
@@ -40,41 +42,7 @@ func remoteCachePath(cfg config.Config) string {
 }
 
 func writeAtomicFile(path string, data []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	temporary, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := temporary.Name()
-	cleanup := func() {
-		_ = temporary.Close()
-		_ = os.Remove(name)
-	}
-	if err := temporary.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := temporary.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	_ = os.Chmod(path, 0o600)
-	return nil
+	return platform.SecureWriteFileAtomic(path, data, 0o600)
 }
 
 func saveRemoteCache(cfg config.Config, state *remoteCacheState) error {
@@ -181,11 +149,17 @@ func validateCacheState(cfg config.Config, state remoteCacheState) error {
 
 func loadRemoteCache(cfg config.Config) (*remoteCacheState, error) {
 	path := remoteCachePath(cfg)
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
+		return nil, fmt.Errorf("read remote configuration cache: %w", err)
+	}
+	if err := platform.VerifyProtectedFile(path); err != nil {
+		return nil, fmt.Errorf("remote configuration cache permissions are not secure: %w", err)
+	}
+	raw, err := platform.ReadProtectedFile(path, 1<<20)
+	if err != nil {
 		return nil, fmt.Errorf("read remote configuration cache: %w", err)
 	}
 	var state remoteCacheState
@@ -297,7 +271,9 @@ func (runtime *Runtime) supportedCollectors() []string {
 	catalog := protocol.SnapshotCatalog()
 	keys := make([]string, 0, len(catalog.Collectors))
 	for _, entry := range catalog.Collectors {
-		keys = append(keys, entry.ID)
+		if collectors.IsCollectorSupported(entry.ID) {
+			keys = append(keys, entry.ID)
+		}
 	}
 	return keys
 }
@@ -306,7 +282,7 @@ func (runtime *Runtime) activeCollectorKeys() []string {
 	cfg := runtime.cfg.Load()
 	active := make([]string, 0, len(protocol.CollectorKeys))
 	for _, key := range protocol.CollectorKeys {
-		if !runtime.isEnabled(key) {
+		if !runtime.collectorEnabled(key) {
 			continue
 		}
 		if key == protocol.CollectorDocker && !cfg.DockerEnabled {

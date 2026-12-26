@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/virgile953/rackonte/apps/agent/internal/config"
 	"github.com/virgile953/rackonte/apps/agent/internal/logging"
+	"github.com/virgile953/rackonte/apps/agent/internal/platform"
 	"github.com/virgile953/rackonte/apps/agent/internal/protocol"
 )
 
@@ -180,7 +182,11 @@ func TestApplyMonitoringSnapshotLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cache not persisted: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if goruntime.GOOS == "windows" {
+		if err := platform.VerifyProtectedFile(cachePath); err != nil {
+			t.Fatalf("cache DACL not protected: %v", err)
+		}
+	} else if info.Mode().Perm() != 0o600 {
 		t.Fatalf("cache permissions = %o", info.Mode().Perm())
 	}
 	if _, err := os.Stat(localPath); err != nil {
@@ -374,7 +380,7 @@ func TestRemoteConfigCacheRestartCorruptionAndBinding(t *testing.T) {
 
 	// Corrupted cache safely falls back to local config and can be repaired by
 	// the next snapshots.
-	if err := os.WriteFile(remoteCachePath(local), []byte("{not-json"), 0o600); err != nil {
+	if err := platform.SecureWriteFileAtomic(remoteCachePath(local), []byte("{not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	corrupt := New(local, logging.New("error"))

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -52,6 +53,9 @@ func validIperf3Payload() map[string]any {
 
 func fakeIperf3Binary(t *testing.T, body string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake iperf3 is only supported on Unix")
+	}
 	path := filepath.Join(t.TempDir(), "iperf3")
 	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatalf("write fake iperf3: %v", err)

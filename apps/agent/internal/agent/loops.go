@@ -55,43 +55,43 @@ func (runtime *Runtime) startLoops() {
 	interval := func(key string) time.Duration {
 		return time.Duration(shared.CollectionInterval(cfg.Intervals, key)) * time.Millisecond
 	}
-	if runtime.isEnabled(protocol.CollectorCPU) {
+	if runtime.collectorEnabled(protocol.CollectorCPU) {
 		launch("cpu", interval("cpu"), true, runtime.collectCPU)
 	}
-	if runtime.isEnabled(protocol.CollectorMemory) {
+	if runtime.collectorEnabled(protocol.CollectorMemory) {
 		launch("memory", interval("memory"), true, runtime.collectMemory)
 	}
-	if runtime.isEnabled(protocol.CollectorNetwork) {
+	if runtime.collectorEnabled(protocol.CollectorNetwork) {
 		launch("network", interval("network"), true, runtime.collectNetwork)
 	}
-	if runtime.isEnabled(protocol.CollectorDiskIO) {
+	if runtime.collectorEnabled(protocol.CollectorDiskIO) {
 		launch("diskio", interval("diskio"), true, runtime.collectDisks)
 	}
-	if runtime.isEnabled(protocol.CollectorFilesystem) {
+	if runtime.collectorEnabled(protocol.CollectorFilesystem) {
 		launch("filesystem", interval("filesystem"), true, runtime.collectFilesystems)
 	}
-	if runtime.isEnabled(protocol.CollectorTemperature) {
+	if runtime.collectorEnabled(protocol.CollectorTemperature) {
 		launch("temperature", interval("temperature"), true, runtime.collectTemperatures)
 	}
-	if runtime.isEnabled(protocol.CollectorProcesses) {
+	if runtime.collectorEnabled(protocol.CollectorProcesses) {
 		launch("processes", interval("processes"), true, runtime.collectProcesses)
 	}
-	if runtime.isEnabled(protocol.CollectorGPU) {
+	if runtime.collectorEnabled(protocol.CollectorGPU) {
 		launch("gpu", interval("gpu"), true, runtime.collectGPU)
 	}
-	if runtime.isEnabled(protocol.CollectorDocker) && cfg.DockerEnabled {
+	if runtime.collectorEnabled(protocol.CollectorDocker) && cfg.DockerEnabled {
 		launch("docker", interval("docker"), true, runtime.collectContainers)
 	}
-	if runtime.isEnabled(protocol.CollectorSystemd) {
+	if runtime.collectorEnabled(protocol.CollectorSystemd) {
 		launch("systemd", interval("systemd"), true, runtime.collectServices)
 	}
-	if runtime.isEnabled(protocol.CollectorUpdates) && cfg.UpdatesEnabled {
+	if runtime.collectorEnabled(protocol.CollectorUpdates) && cfg.UpdatesEnabled {
 		launch("updates", interval("updates"), true, runtime.collectUpdates)
 	}
-	if runtime.isEnabled(protocol.CollectorHardware) {
+	if runtime.collectorEnabled(protocol.CollectorHardware) {
 		launch("hardware", interval("hardware"), false, runtime.refreshInventory)
 	}
-	if runtime.isEnabled(protocol.CollectorTailscale) {
+	if runtime.collectorEnabled(protocol.CollectorTailscale) {
 		launch("tailscale", interval("tailscale"), false, runtime.refreshTailscale)
 	}
 	launch("latency", 5*time.Second, false, func(ctx context.Context) error {
@@ -106,6 +106,9 @@ func (runtime *Runtime) runPeriodic(ctx context.Context, generation int64, name 
 	}
 	run := func() {
 		if ctx.Err() != nil || runtime.stopping.Load() || runtime.loopsGeneration.Load() != generation {
+			return
+		}
+		if runtime.collectorBackoffActive(name) {
 			return
 		}
 		if err := task(ctx); err != nil && ctx.Err() == nil && !runtime.stopping.Load() {

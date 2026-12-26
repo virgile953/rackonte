@@ -1,16 +1,21 @@
 package main
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/virgile953/rackonte/apps/agent/internal/platform"
 )
 
 func writeTestConfig(t *testing.T, content string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "agent.json")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.json")
+	if err := platform.SecureMkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("prepare config dir: %v", err)
+	}
+	if err := platform.SecureWriteFileAtomic(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 	return path

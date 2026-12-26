@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -61,6 +62,7 @@ type Runtime struct {
 	ackTimer       *time.Timer
 	state          runtimeState
 	collectors     map[string]*protocol.CollectorState
+	retryAfter     map[string]time.Time
 	queue          *telemetryQueue
 	commands       map[string]struct{}
 	latency        latencyState
@@ -97,11 +99,13 @@ func New(cfg config.Config, logger *logging.Logger) *Runtime {
 		log:        logger,
 		set:        collectors.NewSet(),
 		prober:     latency.New(),
+		iperf3Path: strings.TrimSpace(cfg.Iperf3Path),
 		bootID:     "unknown-boot",
 		sessionID:  shared.NewUUID(),
 		startedAt:  time.Now().UnixMilli(),
 		done:       make(chan struct{}),
 		collectors: make(map[string]*protocol.CollectorState, len(protocol.CollectorKeys)),
+		retryAfter: make(map[string]time.Time, len(protocol.CollectorKeys)),
 		queue:      newTelemetryQueue(cfg.BufferLimit),
 		commands:   make(map[string]struct{}),
 		latency: latencyState{
@@ -120,10 +124,19 @@ func New(cfg config.Config, logger *logging.Logger) *Runtime {
 	runtime.state.services = make([]protocol.Service, 0)
 	runtime.state.processReport = collectors.ProcessCollection{Processes: []protocol.ProcessSample{}}
 	for _, key := range protocol.CollectorKeys {
-		runtime.collectors[key] = &protocol.CollectorState{
+		state := &protocol.CollectorState{
 			Key:    key,
 			Detail: shared.Ptr("Awaiting first collection"),
+			Reason: shared.Ptr(protocol.CollectorReasonTemporarilyUnavailable),
 		}
+		if !collectors.IsCollectorSupported(key) {
+			unsupported := false
+			state.Available = false
+			state.Supported = &unsupported
+			state.Reason = shared.Ptr(protocol.CollectorReasonUnsupportedPlatform)
+			state.Detail = shared.Ptr("Unsupported on Windows")
+		}
+		runtime.collectors[key] = state
 	}
 	return runtime
 }
@@ -182,7 +195,9 @@ func (runtime *Runtime) Start(parent context.Context) error {
 		tailscale = value
 		return collectErr
 	}); err != nil {
-		runtime.log.Warn("tailscale unavailable at startup", map[string]any{"error": err.Error()})
+		if _, classified := collectors.UnavailableReason(err); !classified {
+			runtime.log.Warn("tailscale unavailable at startup", map[string]any{"error": err.Error()})
+		}
 		runtime.markFailure(protocol.CollectorTailscale, err)
 	} else {
 		runtime.markSuccess(protocol.CollectorTailscale)
@@ -277,6 +292,31 @@ func (runtime *Runtime) isEnabled(key string) bool {
 	return false
 }
 
+// collectorEnabled reports whether key should be scheduled: both selected by
+// configuration and implemented on this platform.
+func (runtime *Runtime) collectorEnabled(key string) bool {
+	return collectors.IsCollectorSupported(key) && runtime.isEnabled(key)
+}
+
+// dependencyRetryDelay bounds retries of collectors whose optional external
+// dependency is missing. Manual refresh commands bypass this backoff.
+const dependencyRetryDelay = 5 * time.Minute
+
+func (runtime *Runtime) collectorBackoffActive(key string) bool {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	until, ok := runtime.retryAfter[key]
+	return ok && time.Now().Before(until)
+}
+
+func copyBool(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
 func (runtime *Runtime) nextSeqLocked() int64 {
 	runtime.seq++
 	return runtime.seq
@@ -361,16 +401,18 @@ func (runtime *Runtime) sendOnSessionRaw(session *agentSession, message any) boo
 func (runtime *Runtime) markSuccess(key string) {
 	runtime.mu.Lock()
 	state := runtime.collectors[key]
-	if state == nil {
+	if state == nil || (state.Supported != nil && !*state.Supported) {
 		runtime.mu.Unlock()
 		return
 	}
-	changed := !state.Available || state.LastError != nil
+	changed := !state.Available || state.LastError != nil || state.Reason != nil
 	now := runtime.nowMillis()
 	state.Available = true
 	state.Detail = nil
+	state.Reason = nil
 	state.LastSuccessAt = &now
 	state.LastError = nil
+	delete(runtime.retryAfter, key)
 	runtime.mu.Unlock()
 	if changed {
 		runtime.queueCollectorStatus()
@@ -378,19 +420,29 @@ func (runtime *Runtime) markSuccess(key string) {
 }
 
 func (runtime *Runtime) markUnavailable(key, detail string) {
+	runtime.markUnavailableWithReason(key, detail, protocol.CollectorReasonTemporarilyUnavailable)
+}
+
+func (runtime *Runtime) markUnavailableWithReason(key, detail, reason string) {
 	detail = shared.TruncateBytes(detail, 500)
 	runtime.mu.Lock()
 	state := runtime.collectors[key]
-	if state == nil {
+	if state == nil || (state.Supported != nil && !*state.Supported) {
 		runtime.mu.Unlock()
 		return
 	}
-	changed := state.Available || state.Detail == nil || *state.Detail != detail
+	changed := state.Available || state.Detail == nil || *state.Detail != detail || state.Reason == nil || *state.Reason != reason
 	state.Available = false
 	state.Detail = &detail
+	state.Reason = &reason
+	if reason == protocol.CollectorReasonMissingDependency || reason == protocol.CollectorReasonPermissionDenied || reason == protocol.CollectorReasonTemporarilyUnavailable {
+		runtime.retryAfter[key] = time.Now().Add(dependencyRetryDelay)
+	} else {
+		delete(runtime.retryAfter, key)
+	}
 	runtime.mu.Unlock()
 	if changed {
-		runtime.log.Info("collector unavailable", map[string]any{"collector": key, "detail": detail})
+		runtime.log.Info("collector unavailable", map[string]any{"collector": key, "detail": detail, "reason": reason})
 		runtime.queueCollectorStatus()
 	}
 }
@@ -401,18 +453,25 @@ func (runtime *Runtime) markFailure(key string, failure error) {
 		// not a collector fault and should not overwrite its last status.
 		return
 	}
+	if reason, ok := collectors.UnavailableReason(failure); ok {
+		runtime.markUnavailableWithReason(key, failure.Error(), reason)
+		return
+	}
 	message := shared.TruncateBytes(failure.Error(), 500)
 	runtime.mu.Lock()
 	state := runtime.collectors[key]
-	if state == nil {
+	if state == nil || (state.Supported != nil && !*state.Supported) {
 		runtime.mu.Unlock()
 		return
 	}
-	changed := state.Available || state.LastError == nil || *state.LastError != message
+	changed := state.Available || state.LastError == nil || *state.LastError != message || state.Reason == nil || *state.Reason != protocol.CollectorReasonFailed
 	now := runtime.nowMillis()
 	state.Available = false
 	state.LastErrorAt = &now
 	state.LastError = &message
+	reason := protocol.CollectorReasonFailed
+	state.Reason = &reason
+	delete(runtime.retryAfter, key)
 	runtime.mu.Unlock()
 	runtime.log.Warn("collector failed", map[string]any{"collector": key, "error": message})
 	if changed {
@@ -439,6 +498,8 @@ func (runtime *Runtime) collectorsSnapshot() []protocol.CollectorState {
 		states = append(states, protocol.CollectorState{
 			Key:           state.Key,
 			Available:     state.Available,
+			Supported:     copyBool(state.Supported),
+			Reason:        copyString(state.Reason),
 			Detail:        copyString(state.Detail),
 			LastSuccessAt: copyInt64(state.LastSuccessAt),
 			LastErrorAt:   copyInt64(state.LastErrorAt),
