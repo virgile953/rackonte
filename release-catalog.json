@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1798324774968,
+    "generatedAt": 1798324793682,
     "releases": [
       {
         "component": "agent",
@@ -740,12 +740,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.5.0",
+        "channel": "stable",
+        "releaseId": "server-0.5.0-e2249c844a4c",
+        "publishedAt": 1798324191000,
+        "sourceRevision": "e2249c844a4ca2a2d76bc07cda5188684e48d2b5",
+        "notes": "# Rackonte Server 0.5.0\n\nServer 0.5.0 adds native Windows (`amd64`) agent support while preserving Linux behavior/protocol `1`.\nWindows hosts require Agent `0.9.0`; migrations `0014`–`0018` apply on upgrade.\n\n## Added\n\n- Platform identity (`0014_windows_agent_support`): `machines.platform`, enrollment/DTO fields,\n  and collector `supported`/`reason`. Unsupported collectors such as `updates` are excluded from\n  central config and never shown as zero/failed.\n- Platform-aware signed releases for Linux `amd64`/`arm64` and Windows `amd64`: `.exe`/PE32+\n  validation, legacy manifest signature preservation, required agent `protocolRange`, unique\n  `(version, platform, arch)` identity.\n- Windows acquisition: platform download route, enrollment-token header, manifest,\n  `/install.ps1`, install info platforms, and platform-aware dashboard views.\n- Mixed-fleet rollouts with platform/architecture eligibility and per-platform cache retention;\n  canaries remain Linux-only.\n- Secure Windows updates (`agent_update.v1`, `0015_agent_updates`): fresh-session admin job,\n  reconcile and rollback routes with capability, operating-mode, remote-management, online/version\n  and conflict checks plus audit. Capability-gated `self_uninstall` adds remote deletion; local\n  deletion remains available.\n- Telemetry metadata (`0016_telemetry_windows_metadata`), disk metrics (`0017_windows_disk_metrics`),\n  and latency rollups by transport (`0018_latency_rollup_transport`).\n\n## Security\n\nWindows artifacts use Ed25519 signed catalog/legacy manifest, SHA-256 checksums and PE32+ structure\n(no Authenticode claim). Updates/self-uninstall require capabilities, online state, authorization,\nremote management and local policy; disabled mode and stale jobs fail closed with audit; replayed\ncompletions are idempotent. Installer scripts never weaken TLS, execution policy, Defender, UAC or\nfirewall, or use `Invoke-Expression`.\n\n## Compatibility\n\nStable; Server `0.5.0`, Agent `0.9.0`; protocol `1`/API `v1` unchanged. Linux protocol-`1`\nagents `0.5.x`–`0.9.x` remain compatible. Windows requires Agent `0.9.0` and Server `0.5.0+`; older\nservers lack Windows routes and reject Windows updates. Existing Linux releases work.\n\n## Upgrade instructions\n\nCreate and verify a SQLite backup; restore it if verification fails. Native upgrades `0.3.6` →\n`0.5.0` via coordinator or manually; startup applies migrations `0014`–`0018`, and\nmigration-changing releases require `allowDatabaseMigrations` or manual approval. Verify\n`/api/v1/ready`, `/api/v1/health` version `0.5.0`, login. Docker Compose/Dokploy: pin\nimage `0.5.0`, preserve data, backups, artifact cache and operator artifacts, then redeploy.\nPublish/verify signed Agent `0.9.0` artifacts (retain `0.8.0` Linux for rollback). Install Windows\nhosts via `/install.ps1` and verify SHA-256/metadata. Manual archives: verify signatures, stop\nprovisioner/server, replace `/opt/rackonte/releases/0.5.0`, switch `/opt/rackonte/current`, and\nstart server.\n\n## Known limitations\n\nWindows is `amd64` only; OS package updates report `unsupported-platform`. Windows services are\nread-only inventory; Linux apt/systemd/SSH actions remain unavailable. Optional\nDocker/Tailscale/iPerf3/GPU/temperature integrations require existing tools and report unavailable\nstates. Remote Windows updates/rollback/self-uninstall require operational `RackonteAgentUpdater`,\nenabled remote management and local policy; \"update when next online\" is not implemented.\nValidation status is in `docs/windows-agent.md`; revalidate checksums.\n\n## Rollback considerations\n\nMigrations `0014`–`0018` preserve data; rolling back to `0.3.6` requires the pre-upgrade backup.\nPreserve backups, artifact cache, operator artifacts, `/etc/rackonte/rackonte.env`, SSH keys and\nupdater state. Rolling back removes Windows APIs/UI while Linux monitoring continues; retained\nLinux `0.8.0` and prior Windows `0.9.x` artifacts remain available per platform.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "d06c3919a7e578615ae02cc566683afffdd8b8d095122256dcab70c1f468e5c9",
+            "sizeBytes": 1770926,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.5.0/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "e1ef30e33ada20e223ca6033e4135136b05c7b9927318a7b73a7aea48c6ee314",
+            "sizeBytes": 1770932,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.5.0/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.5.0",
+        "protocolRange": null,
+        "databaseMigration": "0018_latency_rollup_transport",
+        "upgradeNotes": "# Rackonte Server 0.5.0\n\nServer 0.5.0 adds native Windows (`amd64`) agent support while preserving Linux behavior/protocol `1`.\nWindows hosts require Agent `0.9.0`; migrations `0014`–`0018` apply on upgrade.\n\n## Added\n\n- Platform identity (`0014_windows_agent_support`): `machines.platform`, enrollment/DTO fields,\n  and collector `supported`/`reason`. Unsupported collectors such as `updates` are excluded from\n  central config and never shown as zero/failed.\n- Platform-aware signed releases for Linux `amd64`/`arm64` and Windows `amd64`: `.exe`/PE32+\n  validation, legacy manifest signature preservation, required agent `protocolRange`, unique\n  `(version, platform, arch)` identity.\n- Windows acquisition: platform download route, enrollment-token header, manifest,\n  `/install.ps1`, install info platforms, and platform-aware dashboard views.\n- Mixed-fleet rollouts with platform/architecture eligibility and per-platform cache retention;\n  canaries remain Linux-only.\n- Secure Windows updates (`agent_update.v1`, `0015_agent_updates`): fresh-session admin job,\n  reconcile and rollback routes with capability, operating-mode, remote-management, online/version\n  and conflict checks plus audit. Capability-gated `self_uninstall` adds remote deletion; local\n  deletion remains available.\n- Telemetry metadata (`0016_telemetry_windows_metadata`), disk metrics (`0017_windows_disk_metrics`),\n  and latency rollups by transport (`0018_latency_rollup_transport`).\n\n## Security\n\nWindows artifacts use Ed25519 signed catalog/legacy manifest, SHA-256 checksums and PE32+ structure\n(no Authenticode claim). Updates/self-uninstall require capabilities, online state, authorization,\nremote management and local policy; disabled mode and stale jobs fail closed with audit; replayed\ncompletions are idempotent. Installer scripts never weaken TLS, execution policy, Defender, UAC or\nfirewall, or use `Invoke-Expression`.\n\n## Compatibility\n\nStable; Server `0.5.0`, Agent `0.9.0`; protocol `1`/API `v1` unchanged. Linux protocol-`1`\nagents `0.5.x`–`0.9.x` remain compatible. Windows requires Agent `0.9.0` and Server `0.5.0+`; older\nservers lack Windows routes and reject Windows updates. Existing Linux releases work.\n\n## Upgrade instructions\n\nCreate and verify a SQLite backup; restore it if verification fails. Native upgrades `0.3.6` →\n`0.5.0` via coordinator or manually; startup applies migrations `0014`–`0018`, and\nmigration-changing releases require `allowDatabaseMigrations` or manual approval. Verify\n`/api/v1/ready`, `/api/v1/health` version `0.5.0`, login. Docker Compose/Dokploy: pin\nimage `0.5.0`, preserve data, backups, artifact cache and operator artifacts, then redeploy.\nPublish/verify signed Agent `0.9.0` artifacts (retain `0.8.0` Linux for rollback). Install Windows\nhosts via `/install.ps1` and verify SHA-256/metadata. Manual archives: verify signatures, stop\nprovisioner/server, replace `/opt/rackonte/releases/0.5.0`, switch `/opt/rackonte/current`, and\nstart server.\n\n## Known limitations\n\nWindows is `amd64` only; OS package updates report `unsupported-platform`. Windows services are\nread-only inventory; Linux apt/systemd/SSH actions remain unavailable. Optional\nDocker/Tailscale/iPerf3/GPU/temperature integrations require existing tools and report unavailable\nstates. Remote Windows updates/rollback/self-uninstall require operational `RackonteAgentUpdater`,\nenabled remote management and local policy; \"update when next online\" is not implemented.\nValidation status is in `docs/windows-agent.md`; revalidate checksums.\n\n## Rollback considerations\n\nMigrations `0014`–`0018` preserve data; rolling back to `0.3.6` requires the pre-upgrade backup.\nPreserve backups, artifact cache, operator artifacts, `/etc/rackonte/rackonte.env`, SSH keys and\nupdater state. Rolling back removes Windows APIs/UI while Linux monitoring continues; retained\nLinux `0.8.0` and prior Windows `0.9.x` artifacts remain available per platform.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.5.0",
+            "digest": "sha256:0c3eccde30adf11331fd99f1904d402ceb1c4e8b22b3663fe89e894a22bf7f0b",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.5",
+            "digest": "sha256:0c3eccde30adf11331fd99f1904d402ceb1c4e8b22b3663fe89e894a22bf7f0b",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:0c3eccde30adf11331fd99f1904d402ceb1c4e8b22b3663fe89e894a22bf7f0b",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 10,
+    "generation": 11,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "8a7d761da0ab8214416fb99b98d07ae314e2b2d676f33f7edcf03dc2771d455a"
+    "previousGenerationSha256": "7aef892af9b1a48b66802675c6b2d24e32cdfe2466ae60461d515b7a16c81e3f"
   },
-  "signature": "pCGS/qeZLKUr35vnPHcCZd63a95G+2ltFl+8m68FUypirS5Nl9KcA6F62IFk+289g15W6MzGM1ESSNWJ4YlkCQ==",
+  "signature": "QgYRfVK2ZmSMTEPt4ttNisaSBCSbVVxQz35229h2iv5toMBD0oMmKPzPl4ED1UC7uFeUy0ePhheZttWXn0GaCg==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
