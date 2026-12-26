@@ -172,6 +172,7 @@ const FIELDS: Record<SettingsSection, FieldDef[]> = {
     },
   ],
   speedtest: [],
+  backups: [],
 }
 
 interface SystemModeSummary {
@@ -360,6 +361,10 @@ const sectionCopy: Record<SettingsSection, { title: string; description: string 
   speedtest: {
     title: 'Speedtests',
     description: 'Centralized external iperf3 configuration, server registry and safety limits.',
+  },
+  backups: {
+    title: 'Backups',
+    description: 'Database backup schedule, retention and optional S3-compatible offsite storage.',
   },
 }
 

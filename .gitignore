@@ -17,7 +17,7 @@ data/
 agent.dev.json
 apps/agent/bin/
 artifacts/
-backups/
+/backups/
 playwright-report/
 blob-report/
 test-results/

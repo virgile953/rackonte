@@ -9,6 +9,7 @@ import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/p
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { BackupSettingsCard } from '@/features/backups/backup-settings'
 import { api, queryKeys, type StorageStats } from '@/lib/api'
 import { rootRoute } from '@/routes/root'
 import { SettingsTabs } from './settings-layout'
@@ -61,6 +62,7 @@ function BackupsPage() {
         }
       />
       <SettingsTabs active="backups" />
+      <BackupSettingsCard />
       <div className="mb-3 grid gap-2 sm:grid-cols-3">
         <Card>
           <CardContent className="p-3">
