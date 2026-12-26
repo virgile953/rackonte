@@ -25,6 +25,7 @@ export class ApiError extends Error {
  */
 const DOMAIN_ERROR_NAMES = new Set([
   'AgentConfigurationError',
+  'AgentUpdateError',
   'EnrollmentError',
   'ProvisioningError',
   'OperationsError',

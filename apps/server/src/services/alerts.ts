@@ -24,7 +24,9 @@ import { changesOf } from '../db-utils.ts'
 import type { Logger } from '../logger.ts'
 import type { IncidentService } from './incidents.ts'
 import type { MachineRow, MachineService } from './machines.ts'
+import { resolvePlatform } from './platform.ts'
 import type { QuotaService } from './quotas.ts'
+import { normalizeArch } from './releases.ts'
 
 type RuleRow = typeof alertRules.$inferSelect
 
@@ -45,7 +47,7 @@ export class AlertEngine {
 
   constructor(
     private readonly db: AppDatabase,
-    private readonly config: AppConfig,
+    _config: AppConfig,
     private readonly machinesService: MachineService,
     private readonly incidents: IncidentService,
     private readonly quotas: QuotaService,
@@ -430,23 +432,37 @@ export class AlertEngine {
         break
       }
       case 'agent-outdated': {
-        const latest = this.db
+        const releases = this.db
           .select()
           .from(agentReleases)
           .orderBy(agentReleases.buildTimestamp)
           .all()
-          .at(-1)
-        const latestVersion = latest?.version ?? this.config.agentLatestVersion
         const thresholdDays = rule.threshold ?? 30
-        if (!latest || now - latest.buildTimestamp < thresholdDays * 86_400_000) break
         for (const machine of selected) {
-          if (!machine.agentVersion || machine.agentVersion === latestVersion) continue
+          if (!machine.agentVersion) continue
+          const platform = resolvePlatform({
+            platform: machine.platform,
+            os: machine.os,
+            capabilities: machine.capabilities,
+          })
+          const arch = normalizeArch(machine.architecture)
+          const latest = releases
+            .filter((release) => release.platform === platform && release.arch === arch)
+            .at(-1)
+          if (!latest) continue
+          if (now - latest.buildTimestamp < thresholdDays * 86_400_000) continue
+          if (machine.agentVersion === latest.version) continue
           breaches.push({
             conditionKey: `agent-outdated:${machine.id}`,
             machineId: machine.id,
             title: `${machine.displayName} agent is outdated`,
-            message: `Installed agent ${machine.agentVersion}; latest is ${latestVersion}.`,
-            context: { installed: machine.agentVersion, latest: latestVersion },
+            message: `Installed agent ${machine.agentVersion}; latest is ${latest.version}.`,
+            context: {
+              installed: machine.agentVersion,
+              latest: latest.version,
+              platform,
+              architecture: arch,
+            },
           })
         }
         break

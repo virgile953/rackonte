@@ -186,6 +186,28 @@ describe('operations availability policy', () => {
     ).toBe('Agent does not accept commands')
   })
 
+  test('Windows rejects refresh_updates before queueing', () => {
+    const refreshUpdates = ACTION_MAP.get('agent.refresh_updates')!
+    expect(
+      actionAvailability(
+        machine({
+          platform: 'windows',
+          os: 'Windows 11 Pro',
+          capabilities: ['commands'],
+        }),
+        refreshUpdates,
+        context(),
+      ),
+    ).toBe('System update collection is not supported on Windows machines')
+    expect(
+      actionAvailability(
+        machine({ platform: 'linux', os: 'Ubuntu 24.04', capabilities: ['commands'] }),
+        refreshUpdates,
+        context(),
+      ),
+    ).toBeNull()
+  })
+
   test('ssh actions enforce operating mode and host trust in order', () => {
     expect(actionAvailability(machine(), managementTest, context())).toBeNull()
     expect(

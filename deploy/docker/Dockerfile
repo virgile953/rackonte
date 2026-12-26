@@ -12,6 +12,7 @@ COPY apps ./apps
 COPY packages ./packages
 COPY scripts ./scripts
 COPY config ./config
+COPY deploy/scripts/install-rackonte.ps1 ./deploy/scripts/install-rackonte.ps1
 RUN bun install --frozen-lockfile
 ARG SOURCE_DATE_EPOCH
 ENV SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}
@@ -51,6 +52,7 @@ COPY --from=build --chown=monitoring:monitoring /app/apps/server/dist ./apps/ser
 COPY --from=build --chown=monitoring:monitoring /app/apps/web/dist ./apps/web/dist
 COPY --from=build --chown=monitoring:monitoring /app/packages/database/migrations ./packages/database/migrations
 COPY --from=build --chown=monitoring:monitoring /app/config/official-release-keys.json ./official-distribution.json
+COPY --from=build --chown=monitoring:monitoring /app/deploy/scripts/install-rackonte.ps1 /app/deploy/scripts/install-rackonte.ps1
 RUN bun -e 'await Bun.write("/app/RELEASE.json", JSON.stringify({schemaVersion:1,component:"server",version:process.env.MONITORING_VERSION,channel:process.env.MONITORING_CHANNEL,architecture:"multi",platform:"linux",commit:process.env.MONITORING_COMMIT,buildTimestamp:process.env.MONITORING_CREATED,runtime:"bun",official:process.env.OFFICIAL_DISTRIBUTION==="true",distribution:"rackonte-official"},null,2))'
 
 # Persistent state (SQLite, backups, verified artifact cache) lives under

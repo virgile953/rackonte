@@ -23,6 +23,7 @@ import type {
   TailscaleInfo,
   UpdatesDTO,
 } from '@monitoring/protocol'
+import { PLATFORM_WINDOWS_CAPABILITY } from '@monitoring/shared'
 import { and, count, desc, eq, inArray, or } from 'drizzle-orm'
 import type { EventBus } from '../events.ts'
 import type { Logger } from '../logger.ts'
@@ -31,6 +32,12 @@ import {
   effectiveAvailabilityWindows,
   effectiveHeartbeatMsForMachine,
 } from './agent-configuration/common.ts'
+import {
+  looksLikeWindowsOs,
+  normalizeMachineArchitecture,
+  normalizePlatform,
+  resolvePlatform,
+} from './platform.ts'
 
 export type MachineRow = typeof machines.$inferSelect
 
@@ -96,6 +103,11 @@ export class MachineService {
       architecture: row.architecture,
       os: row.os,
       osVersion: row.osVersion,
+      platform: resolvePlatform({
+        platform: row.platform,
+        os: row.os,
+        capabilities: row.capabilities,
+      }),
       kernel: row.kernel,
       agentVersion: row.agentVersion,
       protocolVersion: row.protocolVersion,
@@ -405,11 +417,25 @@ export class MachineService {
       agentVersion: string
       protocolVersion: number
       capabilities?: string[]
-      os: { distribution: string; distributionVersion: string; kernel: string; arch: string }
+      os: {
+        distribution: string
+        distributionVersion: string
+        kernel: string
+        arch: string
+        platform?: string
+      }
     },
     at: number,
   ): void {
     const row = this.requireRow(id)
+    const capabilities = (announcement.capabilities ?? []).slice(0, 64)
+    const explicitPlatform = normalizePlatform(announcement.os.platform)
+    const platform =
+      explicitPlatform ??
+      (capabilities.includes(PLATFORM_WINDOWS_CAPABILITY) ||
+      looksLikeWindowsOs(announcement.os.distribution)
+        ? 'windows'
+        : (normalizePlatform(row.platform) ?? 'linux'))
     const bootChanged = row.bootId !== null && row.bootId !== announcement.bootId
     const sessionChanged = row.sessionId !== null && row.sessionId !== announcement.sessionId
     this.db
@@ -420,16 +446,13 @@ export class MachineService {
         hostname: announcement.hostname,
         agentVersion: announcement.agentVersion,
         protocolVersion: announcement.protocolVersion,
-        capabilities: (announcement.capabilities ?? []).slice(0, 64),
+        capabilities,
+        platform,
         os: announcement.os.distribution,
         osVersion: announcement.os.distributionVersion,
         kernel: announcement.os.kernel,
         architecture:
-          announcement.os.arch === 'x64'
-            ? 'x86_64'
-            : announcement.os.arch === 'arm64'
-              ? 'aarch64'
-              : announcement.os.arch,
+          normalizeMachineArchitecture(announcement.os.arch, platform) ?? announcement.os.arch,
         lastSeenAt: at,
         updatedAt: at,
       })
@@ -499,6 +522,10 @@ export class MachineService {
       machineId: row.machineId,
       name: row.name,
       classification: row.classification,
+      displayName: row.displayName,
+      description: row.description,
+      mac: row.mac,
+      mtu: row.mtu,
       addresses: row.addresses ?? [],
       speedMbps: row.speedMbps,
       linkUp: row.linkUp,

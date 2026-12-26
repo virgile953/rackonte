@@ -7,7 +7,8 @@ import {
   provisioningJobs,
 } from '@monitoring/database'
 import type { AgentCommandKind, ServerToAgentMessage } from '@monitoring/protocol'
-import { serverCommand } from '@monitoring/protocol'
+import { AgentUpdateCommandPayloadSchema, serverCommand } from '@monitoring/protocol'
+import { AGENT_UPDATE_CAPABILITY } from '@monitoring/shared'
 import { and, asc, eq, inArray, isNull, lt } from 'drizzle-orm'
 import type { AppConfig } from '../config.ts'
 import type { EventBus } from '../events.ts'
@@ -44,6 +45,7 @@ const SENT_RETRY_MS = 15_000
 export class AgentCommandService {
   private sender: Sender | null = null
   private completionListener: CompletionListener | null = null
+  private readonly completionListeners = new Set<CompletionListener>()
   private readonly waiters = new Map<string, CommandWaiter>()
   private timer: ReturnType<typeof setInterval> | null = null
   private busy = false
@@ -65,6 +67,11 @@ export class AgentCommandService {
    */
   onComplete(listener: CompletionListener): void {
     this.completionListener = listener
+  }
+
+  /** Adds an independent completion observer without replacing existing ones. */
+  addCompletionListener(listener: CompletionListener): void {
+    this.completionListeners.add(listener)
   }
 
   start(): void {
@@ -175,12 +182,43 @@ export class AgentCommandService {
           continue
         }
         const machine = this.db
-          .select({ status: machines.status, monitoringEnabled: machines.monitoringEnabled })
+          .select({
+            status: machines.status,
+            monitoringEnabled: machines.monitoringEnabled,
+            capabilities: machines.capabilities,
+          })
           .from(machines)
           .where(eq(machines.id, command.machineId))
           .get()
         if (!machine?.monitoringEnabled || machine.status === 'disabled') {
           this.finish(command.id, false, null, 'Machine is not accepting agent commands')
+          continue
+        }
+        const capabilities = machine.capabilities ?? []
+        if (command.kind === 'agent_update') {
+          const validated = AgentUpdateCommandPayloadSchema.safeParse(command.payload ?? {})
+          if (!validated.success) {
+            this.finish(command.id, false, null, 'Invalid agent_update payload')
+            continue
+          }
+        }
+        if (
+          command.kind === 'agent_update' &&
+          (!capabilities.includes('commands') || !capabilities.includes(AGENT_UPDATE_CAPABILITY))
+        ) {
+          this.finish(
+            command.id,
+            false,
+            null,
+            `Agent does not advertise ${AGENT_UPDATE_CAPABILITY}`,
+          )
+          continue
+        }
+        if (
+          command.kind === 'self_uninstall' &&
+          (!capabilities.includes('commands') || !capabilities.includes('self-uninstall'))
+        ) {
+          this.finish(command.id, false, null, 'Agent does not advertise self-uninstall capability')
           continue
         }
         const sent = this.sender?.(
@@ -323,9 +361,13 @@ export class AgentCommandService {
       this.waiters.delete(commandId)
       waiter.resolve(completion)
     }
-    if (this.completionListener) {
+    const listeners = [
+      ...(this.completionListener ? [this.completionListener] : []),
+      ...this.completionListeners,
+    ]
+    for (const listener of listeners) {
       try {
-        this.completionListener(completion)
+        listener(completion)
       } catch (listenerError) {
         this.logger.error('agent_command.completion_listener_failed', {
           commandId,

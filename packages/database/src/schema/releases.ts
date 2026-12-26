@@ -8,6 +8,7 @@ export const agentReleases = sqliteTable(
     id: text('id').primaryKey(),
     version: text('version').notNull(),
     arch: text('arch').notNull(),
+    platform: text('platform').notNull().default('linux'),
     checksum: text('checksum').notNull(),
     sizeBytes: integer('size_bytes').notNull().default(0),
     protocolVersion: integer('protocol_version').notNull(),
@@ -18,7 +19,9 @@ export const agentReleases = sqliteTable(
     manifest: text('manifest'),
     createdAt: ms('created_at').notNull().default(nowSql),
   },
-  (t) => [uniqueIndex('agent_releases_version_arch_unique').on(t.version, t.arch)],
+  (t) => [
+    uniqueIndex('agent_releases_version_platform_arch_unique').on(t.version, t.platform, t.arch),
+  ],
 )
 
 export const rollouts = sqliteTable(

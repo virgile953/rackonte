@@ -49,6 +49,7 @@ import {
   managementDto,
   wolDto,
 } from './operations/views.ts'
+import { resolvePlatform } from './platform.ts'
 
 export { OperationsError } from './operations/errors.ts'
 
@@ -97,6 +98,19 @@ export class OperationsService {
       throw new OperationsError('management_disabled', permission.message, 403)
     }
     const machine = this.requireMachine(machineId)
+    if (
+      resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      }) !== 'linux'
+    ) {
+      throw new OperationsError(
+        'unsupported_platform',
+        'SSH remote management is supported only for Linux machines',
+        422,
+      )
+    }
     validateManagementInput(input)
     const next = managementUpdate(machine, input, Date.now())
     this.db.update(machines).set(next).where(eq(machines.id, machineId)).run()

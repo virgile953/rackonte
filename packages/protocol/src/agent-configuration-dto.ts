@@ -82,6 +82,8 @@ export interface ReportedCollectorDTO {
   lastSuccessAt: number | null
   lastErrorAt: number | null
   lastError: string | null
+  supported?: boolean
+  reason?: string | null
 }
 
 export interface AgentConfigurationReportedStateDTO {
@@ -111,7 +113,7 @@ export interface MachineConfigurationDTO {
   machineId: string
   machineName: string
   hostname: string
-  platform: { os: string | null; architecture: string | null }
+  platform: { os: string | null; architecture: string | null; platform?: string | null }
   machineStatus: string
   agentVersion: string | null
   protocolVersion: number | null
@@ -154,7 +156,7 @@ export interface MachineConfigurationSummaryDTO {
   machineId: string
   machineName: string
   hostname: string
-  platform: { os: string | null; architecture: string | null }
+  platform: { os: string | null; architecture: string | null; platform?: string | null }
   machineStatus: string
   agentVersion: string | null
   protocolVersion: number | null
@@ -215,6 +217,7 @@ export interface MachineConfigurationPreviewDTO {
   origins: Record<string, ConfigOrigin>
   validationIssues: MonitoringValidationIssue[]
   warnings: string[]
+  unsupportedCollectors?: string[]
   supportsManagement: boolean
   online: boolean
   unsupported: boolean

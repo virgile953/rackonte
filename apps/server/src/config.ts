@@ -418,7 +418,7 @@ export function createConfig(
     adminEmail: optionalEnv('ADMIN_EMAIL'),
     adminPassword: optionalEnv('ADMIN_PASSWORD'),
     agentSigningPublicKey: optionalEnv('AGENT_SIGNING_PUBLIC_KEY'),
-    agentLatestVersion: optionalEnv('AGENT_LATEST_VERSION') ?? '0.7.0',
+    agentLatestVersion: optionalEnv('AGENT_LATEST_VERSION') ?? '0.8.0',
     artifactCacheDir: path.resolve(
       optionalEnv('ARTIFACT_CACHE_DIR') ?? path.join(dataDir, 'artifact-cache'),
     ),

@@ -14,6 +14,7 @@ import type {
 } from '@monitoring/protocol'
 import { MONITORING_CONFIG_SCHEMA_VERSION, validateMonitoringConfig } from '@monitoring/protocol'
 import { eq } from 'drizzle-orm'
+import { resolvePlatform } from '../platform.ts'
 import { previewFingerprint } from './common.ts'
 import {
   ensureDefaultsRow,
@@ -64,17 +65,6 @@ export function computeLayerPlans(
     const checked = validateMonitoringConfig(layerPlan.proposedConfig)
     const validationIssues: MonitoringValidationIssue[] = []
     if (!checked.ok) validationIssues.push(...checked.issues)
-    if (row.reportedSupportedCollectors) {
-      const supported = new Set(row.reportedSupportedCollectors)
-      const missing = layerPlan.proposedConfig.enabledCollectors.filter((id) => !supported.has(id))
-      if (missing.length > 0) {
-        validationIssues.push({
-          field: 'enabledCollectors',
-          code: 'unsupported_collector',
-          message: `This agent does not support collector(s): ${missing.join(', ')}`,
-        })
-      }
-    }
     const supports = supportsManagedConfig(machine)
     const online = isMachineOnline(machine)
     const revisionNeeded =
@@ -84,6 +74,11 @@ export function computeLayerPlans(
         !row.desiredConfig)
     const newRevision = revisionNeeded ? row.desiredRevision + 1 : null
     const warnings: string[] = []
+    if (layerPlan.unsupportedCollectors.length > 0) {
+      warnings.push(
+        `Collectors unsupported on this machine were removed from the desired configuration: ${layerPlan.unsupportedCollectors.join(', ')}.`,
+      )
+    }
     if (!supports) {
       warnings.push(
         'This agent does not advertise monitoring_config.v1. Centralized configuration will not be delivered until the agent is upgraded.',
@@ -126,6 +121,9 @@ export function computeLayerPlans(
       origins: layerPlan.proposedOrigins,
       validationIssues,
       warnings,
+      ...(layerPlan.unsupportedCollectors.length > 0
+        ? { unsupportedCollectors: [...layerPlan.unsupportedCollectors] }
+        : {}),
       supportsManagement: supports,
       online,
       unsupported: !supports,
@@ -189,6 +187,12 @@ export function planLayerChange(
     global: draft.globalSettings,
     profile: proposedProfilePatch,
     machine: row.overrides as MonitoringConfigPatch,
+    platform: resolvePlatform({
+      platform: machine.platform,
+      os: machine.os,
+      capabilities: machine.capabilities,
+    }),
+    supportedCollectors: row.reportedSupportedCollectors,
   })
   return {
     beforeConfig: parseStoredConfig(row.desiredConfig) ?? current.resolved.config,
@@ -196,6 +200,7 @@ export function planLayerChange(
     proposedConfig: proposed.config,
     proposedDigest: configDigest('managed', proposed.config),
     proposedOrigins: proposed.origins,
+    unsupportedCollectors: proposed.unsupportedCollectors,
   }
 }
 

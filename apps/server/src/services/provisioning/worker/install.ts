@@ -18,6 +18,7 @@ import {
   evaluateManagementEnabled,
   evaluateProvisioningEnabled,
 } from '../../../security/permissions.ts'
+import { resolvePlatform } from '../../platform.ts'
 import type { ProvisioningWorkerContext } from './context.ts'
 import type { ProvisioningJobRow } from './job-store.ts'
 
@@ -40,6 +41,20 @@ export async function runInstall(
     const username = row.username as string
     const credentialRef = row.credentialRef as string
     const machineId = row.machineId as string
+    const machine = ctx.db.select().from(machines).where(eq(machines.id, machineId)).get()
+    if (!machine) throw new ProvisionError('machine_missing', 'Machine no longer exists')
+    if (
+      resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      }) !== 'linux'
+    ) {
+      throw new ProvisionError(
+        'unsupported_platform',
+        'SSH provisioning is supported only for Linux machines',
+      )
+    }
     if (!ctx.service.isAllowedHost(host)) {
       throw new ProvisionError('host_not_allowed', 'SSH host is not in PROVISIONING_ALLOWED_HOSTS')
     }
@@ -103,6 +118,7 @@ export async function runInstall(
       .from(agentReleases)
       .where(
         and(
+          eq(agentReleases.platform, 'linux'),
           eq(agentReleases.arch, arch),
           eq(agentReleases.channel, 'stable'),
           eq(agentReleases.protocolVersion, 1),

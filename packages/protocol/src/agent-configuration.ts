@@ -1,4 +1,13 @@
+import {
+  AGENT_PLATFORMS,
+  AGENT_UPDATE_CAPABILITY,
+  type AgentPlatform,
+  PLATFORM_WINDOWS_CAPABILITY,
+} from '@monitoring/shared'
 import { z } from 'zod'
+
+export type { AgentPlatform }
+export { AGENT_PLATFORMS, AGENT_UPDATE_CAPABILITY, PLATFORM_WINDOWS_CAPABILITY }
 
 /**
  * Canonical agent runtime collector catalog.
@@ -18,7 +27,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'CPU',
     description: 'CPU utilization, load averages and per-core usage.',
     category: 'compute',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 5000,
     minIntervalMs: 2000,
@@ -33,7 +42,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Memory',
     description: 'RAM, cache, buffers and swap usage.',
     category: 'compute',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 5000,
     minIntervalMs: 2000,
@@ -48,7 +57,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Network',
     description: 'Interface throughput, link state and accounting counters.',
     category: 'network',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 5000,
     minIntervalMs: 2000,
@@ -63,7 +72,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Disk I/O',
     description: 'Block device read/write throughput, operations and latency.',
     category: 'storage',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 5000,
     minIntervalMs: 2000,
@@ -78,7 +87,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Filesystems',
     description: 'Mounted filesystem capacity and usage.',
     category: 'storage',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 30000,
     minIntervalMs: 2000,
@@ -93,7 +102,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Docker',
     description: 'Docker container inventory and resource usage.',
     category: 'containers',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 15000,
     minIntervalMs: 2000,
@@ -108,7 +117,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Systemd services',
     description: 'Systemd unit state for monitored services.',
     category: 'system',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 30000,
     minIntervalMs: 2000,
@@ -123,7 +132,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Temperature',
     description: 'Hardware and CPU thermal sensor temperatures.',
     category: 'hardware',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 15000,
     minIntervalMs: 2000,
@@ -138,7 +147,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Hardware inventory',
     description: 'CPU, memory module, motherboard, BIOS and storage inventory.',
     category: 'hardware',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 86400000,
     minIntervalMs: 2000,
@@ -168,7 +177,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'GPU',
     description: 'GPU utilization, memory, temperature and power.',
     category: 'hardware',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 15000,
     minIntervalMs: 2000,
@@ -183,7 +192,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Tailscale',
     description: 'Tailscale node identity and peer summary.',
     category: 'network',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 60000,
     minIntervalMs: 2000,
@@ -198,7 +207,7 @@ export const COLLECTOR_CATALOG = [
     displayName: 'Processes',
     description: 'Process list and per-process resource snapshots.',
     category: 'system',
-    platforms: ['linux'],
+    platforms: ['linux', 'windows'],
     defaultEnabled: true,
     defaultIntervalMs: 5000,
     minIntervalMs: 2000,
@@ -217,6 +226,26 @@ export const COLLECTOR_IDS = COLLECTOR_CATALOG.map((entry) => entry.id) as [
   CollectorId,
   ...CollectorId[],
 ]
+
+/** Collector identifiers supported on a canonical agent platform. */
+export function collectorIdsForPlatform(platform: string | null | undefined): CollectorId[] {
+  if (!platform) return [...COLLECTOR_IDS]
+  const normalized = platform.trim().toLowerCase()
+  if (!(AGENT_PLATFORMS as readonly string[]).includes(normalized)) return [...COLLECTOR_IDS]
+  return COLLECTOR_CATALOG.filter((entry) =>
+    (entry.platforms as readonly string[]).includes(normalized),
+  ).map((entry) => entry.id)
+}
+
+export function isCollectorSupportedOnPlatform(
+  id: string,
+  platform: string | null | undefined,
+): boolean {
+  if (!platform) return true
+  const normalized = platform.trim().toLowerCase()
+  if (!(AGENT_PLATFORMS as readonly string[]).includes(normalized)) return true
+  return collectorIdsForPlatform(normalized).includes(id as CollectorId)
+}
 
 export const HEARTBEAT_INTERVAL_SETTINGS = {
   key: HEARTBEAT_SETTING_KEY,

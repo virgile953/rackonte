@@ -1,6 +1,12 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import type { AppDatabase } from '@monitoring/database'
-import { agentReleases, appSettings, machines, provisioningJobs } from '@monitoring/database'
+import {
+  agentReleases,
+  agentUpdateJobs,
+  appSettings,
+  machines,
+  provisioningJobs,
+} from '@monitoring/database'
 import type {
   AgentUpdateRowDTO,
   ArtifactDownloadDTO,
@@ -13,13 +19,22 @@ import type {
   UpdatePreferencesPatch,
   UpdateSettingsPatch,
 } from '@monitoring/protocol'
-import type { ReleaseCatalogEntry } from '@monitoring/shared/releases.ts'
+import type {
+  ReleaseArchitecture,
+  ReleaseCatalogEntry,
+  ReleasePlatform,
+} from '@monitoring/shared/releases.ts'
 import { channelAccepts, compareSemVer, type ReleaseChannel } from '@monitoring/shared/semver.ts'
 import { desc, eq, inArray } from 'drizzle-orm'
 import { getServerBuildInfo } from '../../build-info.ts'
 import type { AppConfig } from '../../config.ts'
 import type { Logger } from '../../logger.ts'
+import {
+  AGENT_UPDATE_ACTIVE_STATES,
+  isAgentUpdateCapableMachine,
+} from '../agent-updates/eligibility.ts'
 import type { AuditService } from '../audit.ts'
+import { resolvePlatform } from '../platform.ts'
 import type { ProvisioningService } from '../provisioning.ts'
 import type { AgentReleaseService } from '../releases.ts'
 import { reconcileNotifications } from '../server-updates/notifications.ts'
@@ -60,11 +75,14 @@ export class SoftwareUpdatesService {
       logger,
       (row) => {
         const entry = this.findCatalogEntry(row.component, row.version)
+        if (row.platform !== 'linux' && row.platform !== 'windows') return
+        const platform: ReleasePlatform = row.platform
         if (
           !entry ||
           !row.cachePath ||
           !entry.artifacts.some(
             (a) =>
+              a.platform === platform &&
               a.architecture === row.architecture &&
               a.checksum === row.checksum &&
               a.sizeBytes === row.sizeBytes,
@@ -76,6 +94,7 @@ export class SoftwareUpdatesService {
         this.releases.registerVerifiedArtifact({
           version: row.version,
           arch: architecture,
+          platform,
           checksum: row.checksum,
           sizeBytes: row.sizeBytes,
           protocolVersion: entry.protocolRange?.maximum ?? 1,
@@ -151,6 +170,11 @@ export class SoftwareUpdatesService {
                   channel: settings.agentChannel,
                   architecture: machine.architecture,
                   os: machine.os,
+                  platform: resolvePlatform({
+                    platform: machine.platform,
+                    os: machine.os,
+                    capabilities: machine.capabilities,
+                  }),
                   protocolVersion: machine.protocolVersion,
                   installedServerVersion: getServerBuildInfo().version,
                   entries: [entry],
@@ -223,16 +247,20 @@ export class SoftwareUpdatesService {
 
   private artifactAvailability(
     entry: ReleaseCatalogEntry,
+    platform: ReleasePlatform,
     architecture: 'amd64' | 'arm64',
     downloads: ArtifactDownloadDTO[],
     inventory: (typeof agentReleases.$inferSelect)[],
   ): ArtifactAvailability {
-    const artifact = entry.artifacts.find((item) => item.architecture === architecture)
+    const artifact = entry.artifacts.find(
+      (item) => item.platform === platform && item.architecture === architecture,
+    )
     if (!artifact) return 'absent'
     const row = downloads.find(
       (item) =>
         item.component === 'agent' &&
         item.version === entry.version &&
+        item.platform === platform &&
         item.architecture === architecture &&
         item.checksum === artifact.checksum,
     )
@@ -240,6 +268,7 @@ export class SoftwareUpdatesService {
       const local = inventory.find(
         (r) =>
           r.version === entry.version &&
+          r.platform === platform &&
           r.arch === architecture &&
           r.checksum === artifact.checksum &&
           r.sizeBytes === artifact.sizeBytes,
@@ -268,12 +297,13 @@ export class SoftwareUpdatesService {
         (item) =>
           item.component === entry.component &&
           item.version === entry.version &&
+          item.platform === artifact.platform &&
           item.architecture === artifact.architecture &&
           item.checksum === artifact.checksum,
       )
       if (match) return match
       return {
-        id: `${entry.component}:${entry.version}:${artifact.architecture}:${artifact.checksum}`,
+        id: `${entry.component}:${entry.version}:${artifact.platform}:${artifact.architecture}:${artifact.checksum}`,
         sourceId: 'catalog',
         component: entry.component,
         version: entry.version,
@@ -310,7 +340,9 @@ export class SoftwareUpdatesService {
     const agentReady = entry.artifacts.some((artifact) => {
       const row = artifacts.find(
         (item) =>
-          item.architecture === artifact.architecture && item.checksum === artifact.checksum,
+          item.platform === artifact.platform &&
+          item.architecture === artifact.architecture &&
+          item.checksum === artifact.checksum,
       )
       return row?.status === 'ready' && row.filePresent
     })
@@ -423,18 +455,41 @@ export class SoftwareUpdatesService {
       .orderBy(desc(provisioningJobs.createdAt))
       .limit(500)
       .all()
+    const activeAgentUpdateJobs = this.db
+      .select()
+      .from(agentUpdateJobs)
+      .where(inArray(agentUpdateJobs.state, [...AGENT_UPDATE_ACTIVE_STATES]))
+      .all()
+    const recentAgentUpdateJobs = this.db
+      .select()
+      .from(agentUpdateJobs)
+      .orderBy(desc(agentUpdateJobs.createdAt))
+      .limit(500)
+      .all()
     const verifiedReleases = this.db.select().from(agentReleases).all()
     const agentRows: AgentUpdateRowDTO[] = machineRows.map((machine) => {
+      const platform = resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      })
       const resolution = resolveAgentAvailability({
         installedVersion: machine.agentVersion,
         channel: settings.agentChannel,
         architecture: machine.architecture,
         os: machine.os,
+        platform,
         protocolVersion: machine.protocolVersion,
         installedServerVersion: buildInfo.version,
         entries,
-        artifactAvailability: (entry, architecture) =>
-          this.artifactAvailability(entry, architecture, downloads, verifiedReleases),
+        artifactAvailability: (entry, artifactPlatform, architecture) =>
+          this.artifactAvailability(
+            entry,
+            artifactPlatform,
+            architecture,
+            downloads,
+            verifiedReleases,
+          ),
       })
       const architecture = normalizeArchitecture(machine.architecture)
       const artifactRow = resolution.release
@@ -442,18 +497,33 @@ export class SoftwareUpdatesService {
             (item) =>
               item.component === 'agent' &&
               item.version === resolution.release?.version &&
+              item.platform === platform &&
               item.architecture === architecture,
           ) ?? null)
         : null
       const matchingRelease = resolution.release
         ? (verifiedReleases.find(
             (release) =>
-              release.version === resolution.release?.version && release.arch === architecture,
+              release.version === resolution.release?.version &&
+              release.platform === platform &&
+              release.arch === architecture,
           ) ?? null)
         : null
       const activeJob = activeJobs.find((job) => job.machineId === machine.id) ?? null
+      const activeAgentUpdate =
+        activeAgentUpdateJobs.find((job) => job.machineId === machine.id) ?? null
+      const activeJobId = activeJob?.id ?? activeAgentUpdate?.id ?? null
+      const activeJobStatus = activeJob?.status ?? activeAgentUpdate?.state ?? null
+      const agentUpdateCapable = isAgentUpdateCapableMachine({
+        capabilities: machine.capabilities,
+        platform: machine.platform,
+        os: machine.os,
+        architecture: machine.architecture,
+        protocolVersion: machine.protocolVersion,
+      })
       const sshConfigured = Boolean(
-        machine.managementEnabled &&
+        platform === 'linux' &&
+          machine.managementEnabled &&
           machine.sshHost &&
           machine.sshUsername &&
           machine.sshCredentialRef &&
@@ -471,6 +541,7 @@ export class SoftwareUpdatesService {
           matchingRelease.protocolVersion === machine.protocolVersion &&
           resolution.release?.artifacts.some(
             (a) =>
+              a.platform === platform &&
               a.architecture === architecture &&
               a.checksum === matchingRelease.checksum &&
               a.sizeBytes === matchingRelease.sizeBytes,
@@ -484,16 +555,19 @@ export class SoftwareUpdatesService {
         managementEnabled: this.config.managementEnabled,
         sshConfigured,
         online: machine.status === 'online' || machine.status === 'degraded',
-        activeJobStatus: activeJob?.status ?? null,
+        activeJobStatus,
         artifactReady,
         compatible: resolution.compatible && resolution.state === 'update_available',
         demoMode: this.config.demoMode,
+        platform,
+        agentUpdateCapable,
       })
       return {
         machineId: machine.id,
         displayName: machine.displayName,
         hostname: machine.hostname,
         os: machine.os,
+        platform,
         architecture: machine.architecture,
         installedVersion: machine.agentVersion,
         latestVersion: resolution.latestVersion ?? resolution.availableVersion,
@@ -513,7 +587,9 @@ export class SoftwareUpdatesService {
             (e) =>
               e.component === 'agent' &&
               e.version === previous &&
-              e.architectures.includes(architecture),
+              e.platforms.includes(platform) &&
+              e.architectures.includes(architecture) &&
+              e.artifacts.some((a) => a.platform === platform && a.architecture === architecture),
           )
           if (!prior) return 'Unavailable'
           const check = resolveAgentAvailability({
@@ -521,6 +597,7 @@ export class SoftwareUpdatesService {
             channel: prior.channel,
             architecture,
             os: machine.os,
+            platform,
             protocolVersion: machine.protocolVersion,
             installedServerVersion: buildInfo.version,
             entries: [prior],
@@ -531,10 +608,12 @@ export class SoftwareUpdatesService {
           const artifact = verifiedReleases.find(
             (r) =>
               r.version === previous &&
+              r.platform === platform &&
               r.arch === architecture &&
               r.protocolVersion === machine.protocolVersion &&
               prior.artifacts.some(
                 (a) =>
+                  a.platform === platform &&
                   a.architecture === architecture &&
                   a.checksum === r.checksum &&
                   a.sizeBytes === r.sizeBytes,
@@ -543,13 +622,22 @@ export class SoftwareUpdatesService {
           if (
             artifact &&
             (this.releases.isArtifactVerified(artifact) || this.releases.verifyArtifact(artifact))
-          )
+          ) {
+            if (platform === 'windows') {
+              return agentUpdateCapable &&
+                !activeJobId &&
+                this.config.managementEnabled &&
+                machine.status === 'online'
+                ? 'Rollback available'
+                : 'Previous artifact verified'
+            }
             return sshConfigured &&
-              !activeJob &&
+              !activeJobId &&
               this.config.provisioningEnabled &&
               machine.status === 'online'
               ? 'Rollback available'
               : 'Previous artifact verified'
+          }
           return 'Previous artifact required'
         })(),
         availableVersion: resolution.availableVersion,
@@ -558,11 +646,17 @@ export class SoftwareUpdatesService {
         compatible: resolution.compatible,
         deploymentEligible: eligibility.eligible,
         eligibilityReasons: eligibility.reasons,
+        agentUpdateCapable,
+        deploymentTransport: eligibility.eligible
+          ? platform === 'windows' && agentUpdateCapable
+            ? 'agent_update'
+            : 'ssh'
+          : 'manual',
         managementEnabled: machine.managementEnabled,
         sshConfigured,
         online: machine.status === 'online' || machine.status === 'degraded',
-        activeJobId: activeJob?.id ?? null,
-        activeJobStatus: activeJob?.status ?? null,
+        activeJobId,
+        activeJobStatus,
         releaseId: matchingRelease?.id ?? null,
         artifactDownloadStatus: artifactRow?.status ?? null,
       }
@@ -660,7 +754,11 @@ export class SoftwareUpdatesService {
         incompatible: agentRows.filter((row) => !row.compatible).length,
         updateInProgress: agentRows.filter((row) => Boolean(row.activeJobId)).length,
         updateFailed: agentRows.filter(
-          (row) => !row.activeJobId && lastStatusFor(recentJobs, row.machineId) === 'failed',
+          (row) =>
+            !row.activeJobId &&
+            (lastStatusFor(recentJobs, row.machineId) === 'failed' ||
+              recentAgentUpdateJobs.find((job) => job.machineId === row.machineId)?.state ===
+                'failed'),
         ).length,
         managementDisabled: agentRows.filter((row) => !row.managementEnabled).length,
         rows: agentRows,
@@ -708,6 +806,7 @@ export class SoftwareUpdatesService {
         )
         if (!entry || entry.revokedAt) continue
         if (row.component === 'server') {
+          if (row.platform !== 'linux') continue
           if (row.architecture !== normalizeArchitecture(process.arch)) continue
           const resolution = resolveServerAvailability({
             installedVersion: getServerBuildInfo().version,
@@ -718,6 +817,12 @@ export class SoftwareUpdatesService {
         } else {
           const machineRows = this.db.select().from(machines).all()
           const needed = machineRows.some((machine) => {
+            const platform = resolvePlatform({
+              platform: machine.platform,
+              os: machine.os,
+              capabilities: machine.capabilities,
+            })
+            if (platform !== row.platform) return false
             const arch = normalizeArchitecture(machine.architecture)
             if (arch !== row.architecture) return false
             const resolution = resolveAgentAvailability({
@@ -725,12 +830,17 @@ export class SoftwareUpdatesService {
               channel: settings.agentChannel,
               architecture: machine.architecture,
               os: machine.os,
+              platform,
               protocolVersion: machine.protocolVersion,
               installedServerVersion: getServerBuildInfo().version,
               entries: [entry],
               artifactAvailability: () => 'not_downloaded',
             })
-            return resolution.compatible && resolution.state === 'update_available'
+            return (
+              resolution.compatible &&
+              (resolution.state === 'update_available' ||
+                resolution.state === 'artifact_not_downloaded')
+            )
           })
           if (!needed) continue
         }
@@ -914,34 +1024,75 @@ export class SoftwareUpdatesService {
       .orderBy(desc(provisioningJobs.createdAt))
       .limit(500)
       .all()
+    const activeAgentUpdateJobs = this.db
+      .select()
+      .from(agentUpdateJobs)
+      .where(inArray(agentUpdateJobs.state, [...AGENT_UPDATE_ACTIVE_STATES]))
+      .all()
+    const recentAgentUpdateJobs = this.db
+      .select()
+      .from(agentUpdateJobs)
+      .orderBy(desc(agentUpdateJobs.createdAt))
+      .limit(500)
+      .all()
     const targets = selectedMachines.map((machine) => {
+      const platform = resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      })
       const resolution = resolveAgentAvailability({
         installedVersion: machine.agentVersion,
         channel: settings.agentChannel,
         architecture: machine.architecture,
         os: machine.os,
+        platform,
         protocolVersion: machine.protocolVersion,
         installedServerVersion: buildInfo.version,
         entries: [entry],
-        artifactAvailability: (release, architecture) =>
-          this.artifactAvailability(release, architecture, downloads, verifiedReleases),
+        artifactAvailability: (release, artifactPlatform, architecture) =>
+          this.artifactAvailability(
+            release,
+            artifactPlatform,
+            architecture,
+            downloads,
+            verifiedReleases,
+          ),
       })
       const architecture = normalizeArchitecture(machine.architecture)
       const artifactRow = downloads.find(
         (item) =>
           item.component === 'agent' &&
           item.version === entry.version &&
+          item.platform === platform &&
           item.architecture === architecture,
       )
       const matchingRelease = verifiedReleases.find(
-        (release) => release.version === entry.version && release.arch === architecture,
+        (release) =>
+          release.version === entry.version &&
+          release.platform === platform &&
+          release.arch === architecture,
       )
       const activeJob = activeJobs.find((job) => job.machineId === machine.id) ?? null
+      const activeAgentUpdate =
+        activeAgentUpdateJobs.find((job) => job.machineId === machine.id) ?? null
+      const activeJobId = activeJob?.id ?? activeAgentUpdate?.id ?? null
+      const activeJobStatus = activeJob?.status ?? activeAgentUpdate?.state ?? null
       const lastJob = recentJobs.find(
         (job) => job.machineId === machine.id && job.type === 'update',
       )
+      const lastAgentUpdate =
+        recentAgentUpdateJobs.find((job) => job.machineId === machine.id) ?? null
+      const agentUpdateCapable = isAgentUpdateCapableMachine({
+        capabilities: machine.capabilities,
+        platform: machine.platform,
+        os: machine.os,
+        architecture: machine.architecture,
+        protocolVersion: machine.protocolVersion,
+      })
       const sshConfigured = Boolean(
-        machine.managementEnabled &&
+        platform === 'linux' &&
+          machine.managementEnabled &&
           machine.sshHost &&
           machine.sshUsername &&
           machine.sshCredentialRef &&
@@ -959,6 +1110,7 @@ export class SoftwareUpdatesService {
           matchingRelease.protocolVersion === machine.protocolVersion &&
           resolution.release?.artifacts.some(
             (a) =>
+              a.platform === platform &&
               a.architecture === architecture &&
               a.checksum === matchingRelease.checksum &&
               a.sizeBytes === matchingRelease.sizeBytes,
@@ -972,16 +1124,24 @@ export class SoftwareUpdatesService {
         managementEnabled: this.config.managementEnabled,
         sshConfigured,
         online: machine.status === 'online' || machine.status === 'degraded',
-        activeJobStatus: activeJob?.status ?? null,
+        activeJobStatus,
         artifactReady,
         compatible: resolution.compatible && resolution.state === 'update_available',
         demoMode: this.config.demoMode,
+        platform,
+        agentUpdateCapable,
       })
+      const deploymentTransport: AgentUpdateRowDTO['deploymentTransport'] = eligibility.eligible
+        ? platform === 'windows' && agentUpdateCapable
+          ? 'agent_update'
+          : 'ssh'
+        : 'manual'
       return {
         machineId: machine.id,
         displayName: machine.displayName,
         hostname: machine.hostname,
         os: machine.os,
+        platform,
         architecture: machine.architecture,
         installedVersion: machine.agentVersion,
         availableVersion: entry.version,
@@ -990,14 +1150,17 @@ export class SoftwareUpdatesService {
         compatible: resolution.compatible,
         deploymentEligible: eligibility.eligible,
         eligibilityReasons: eligibility.reasons,
+        agentUpdateCapable,
+        deploymentTransport,
         managementEnabled: machine.managementEnabled,
         sshConfigured,
         online: machine.status === 'online' || machine.status === 'degraded',
-        activeJobId: activeJob?.id ?? null,
-        activeJobStatus: activeJob?.status ?? null,
+        activeJobId,
+        activeJobStatus,
         releaseId: matchingRelease?.id ?? null,
         artifactDownloadStatus: artifactRow?.status ?? null,
-        lastUpdateFailed: !activeJob && lastJob?.status === 'failed',
+        lastUpdateFailed:
+          !activeJobId && (lastJob?.status === 'failed' || lastAgentUpdate?.state === 'failed'),
       }
     })
     const canonical = JSON.stringify({
@@ -1007,12 +1170,13 @@ export class SoftwareUpdatesService {
       version: entry.version,
       releaseId: entry.releaseId,
       metadata: entry,
-      checksum: entry.artifacts.map((a) => `${a.architecture}:${a.checksum}`).sort(),
+      checksum: entry.artifacts.map((a) => `${a.platform}:${a.architecture}:${a.checksum}`).sort(),
       targets: targets
         .map((target) => ({
           id: target.machineId,
           installed: target.installedVersion,
           releaseId: target.releaseId,
+          platform: target.platform,
           architecture: target.architecture,
           os: target.os,
           online: target.online,
@@ -1026,14 +1190,17 @@ export class SoftwareUpdatesService {
     })
     const generatedAt = Date.now()
     const expiresAt = issuedExpiry ?? generatedAt + 10 * 60_000
-    const architectures = new Set(targets.map((t) => normalizeArchitecture(t.architecture)))
+    const requiredTargets = new Set(
+      targets.map((t) => `${t.platform}:${normalizeArchitecture(t.architecture)}`),
+    )
     const requiredArtifacts = downloads.filter(
       (item) =>
         item.component === 'agent' &&
         item.version === entry.version &&
         entry.artifacts.some(
           (a) =>
-            architectures.has(a.architecture) &&
+            requiredTargets.has(`${a.platform}:${a.architecture}`) &&
+            a.platform === item.platform &&
             a.architecture === item.architecture &&
             a.checksum === item.checksum,
         ),
@@ -1047,11 +1214,13 @@ export class SoftwareUpdatesService {
           targets.some(
             (t) =>
               t.installedVersion === item.version &&
+              t.platform === item.platform &&
               normalizeArchitecture(t.architecture) === item.architecture,
           ) &&
           verifiedReleases.some(
             (r) =>
               r.version === item.version &&
+              r.platform === item.platform &&
               r.arch === item.architecture &&
               r.checksum === item.checksum &&
               (this.releases.isArtifactVerified(r) || this.releases.verifyArtifact(r)),
@@ -1060,6 +1229,7 @@ export class SoftwareUpdatesService {
       )
       .map((item) => ({
         version: item.version,
+        platform: item.platform,
         architecture: item.architecture,
         reason: 'Previously verified cached artifact',
       }))
@@ -1207,7 +1377,8 @@ export class SoftwareUpdatesService {
   acquireRelease(input: {
     component: 'server' | 'agent'
     version: string
-    architectures: Array<'amd64' | 'arm64'>
+    architectures?: Array<'amd64' | 'arm64'>
+    targets?: Array<{ platform: ReleasePlatform; architecture: 'amd64' | 'arm64' }>
     actor: string
   }): ReleaseDownloadResultDTO {
     if (this.config.demoMode) {
@@ -1225,29 +1396,59 @@ export class SoftwareUpdatesService {
         404,
       )
     }
-    const selected = [...new Set(input.architectures)]
+    const requestedTargets =
+      input.targets && input.targets.length > 0
+        ? input.targets
+        : (input.architectures ?? []).map((architecture) => ({
+            platform: 'linux' as const,
+            architecture,
+          }))
+    const seenTargets = new Map<
+      string,
+      { platform: ReleasePlatform; architecture: ReleaseArchitecture }
+    >()
+    for (const target of requestedTargets) {
+      if (target.platform !== 'linux' && target.platform !== 'windows') {
+        throw new SoftwareUpdateError(
+          'unsupported_platform',
+          `Platform ${String(target.platform)} is not supported`,
+          422,
+        )
+      }
+      if (entry.component === 'server' && target.platform !== 'linux') {
+        throw new SoftwareUpdateError('unsupported_platform', 'Server releases are Linux-only', 422)
+      }
+      if (target.architecture !== 'amd64' && target.architecture !== 'arm64') {
+        throw new SoftwareUpdateError(
+          'unsupported_architecture',
+          `Architecture ${String(target.architecture)} is not supported`,
+          422,
+        )
+      }
+      if (
+        !entry.artifacts.some(
+          (artifact) =>
+            artifact.platform === target.platform && artifact.architecture === target.architecture,
+        )
+      ) {
+        throw new SoftwareUpdateError(
+          'artifact_not_found',
+          `Release ${input.version} does not provide a ${target.platform}/${target.architecture} artifact`,
+          422,
+        )
+      }
+      seenTargets.set(`${target.platform}:${target.architecture}`, {
+        platform: target.platform,
+        architecture: target.architecture,
+      })
+    }
+    const selected = [...seenTargets.values()]
     if (!selected.length) {
       throw new SoftwareUpdateError(
         'invalid_architectures',
-        'Select at least one supported architecture (amd64 or arm64)',
+        'Select at least one approved release artifact target',
         422,
       )
-    }
-    for (const architecture of selected) {
-      if (architecture !== 'amd64' && architecture !== 'arm64') {
-        throw new SoftwareUpdateError(
-          'unsupported_architecture',
-          `Architecture ${String(architecture)} is not supported`,
-          422,
-        )
-      }
-      if (!entry.artifacts.some((artifact) => artifact.architecture === architecture)) {
-        throw new SoftwareUpdateError(
-          'artifact_not_found',
-          `Release ${input.version} does not provide a ${architecture} artifact`,
-          422,
-        )
-      }
     }
     const effective = this.settings.effective()
     const sourceId = this.discovery.currentSourceId()
@@ -1263,13 +1464,15 @@ export class SoftwareUpdatesService {
       })
     }
     const queued: ArtifactDownloadDTO[] = []
-    for (const architecture of selected) {
-      const artifact = entry.artifacts.find((item) => item.architecture === architecture)!
+    for (const target of selected) {
+      const artifact = entry.artifacts.find(
+        (item) => item.platform === target.platform && item.architecture === target.architecture,
+      )!
       const row = this.cache.findIdentity({
         component: entry.component,
         version: entry.version,
         platform: artifact.platform,
-        architecture,
+        architecture: target.architecture,
         checksum: artifact.checksum,
       })
       if (!row) {
@@ -1297,7 +1500,11 @@ export class SoftwareUpdatesService {
       { type: 'user', id: input.actor },
       'software_updates.release.download',
       { type: 'release', id: `${entry.component}:${entry.version}` },
-      { component: entry.component, version: entry.version, architectures: selected },
+      {
+        component: entry.component,
+        version: entry.version,
+        targets: selected,
+      },
     )
     return {
       component: entry.component,

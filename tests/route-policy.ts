@@ -30,7 +30,9 @@ export const ROUTE_POLICIES: Readonly<Record<string, RoutePolicy>> = {
   'GET /api/v1/ready': 'public',
   'POST /api/v1/agents/enroll': 'enrollment-token',
   'GET /api/v1/agents/download': 'enrollment-token',
+  'GET /api/v1/agents/release-manifest': 'enrollment-token',
   'GET /install.sh': 'enrollment-token',
+  'GET /install.ps1': 'public',
 
   // Any authenticated user, including viewers.
   'GET /api/v1/auth/me': 'authenticated',
@@ -188,6 +190,11 @@ export const ROUTE_POLICIES: Readonly<Record<string, RoutePolicy>> = {
   'POST /api/v1/software-updates/artifacts/:id/pin': 'admin-fresh',
   'DELETE /api/v1/software-updates/artifacts/:id': 'admin-fresh',
   'POST /api/v1/software-updates/cache/enforce-retention': 'admin-fresh',
+  'GET /api/v1/software-updates/agent-updates/jobs': 'admin',
+  'GET /api/v1/software-updates/agent-updates/jobs/:id': 'admin',
+  'POST /api/v1/software-updates/agent-updates/jobs': 'admin-fresh',
+  'POST /api/v1/software-updates/agent-updates/rollback': 'admin-fresh',
+  'POST /api/v1/software-updates/agent-updates/jobs/:id/reconcile': 'admin-fresh',
   'POST /api/v1/software-updates/agent-updates/preview': 'admin',
   'POST /api/v1/software-updates/agent-updates/apply': 'admin-fresh',
 }
@@ -202,6 +209,8 @@ export const AGENT_LISTENER_ROUTES: readonly string[] = [
   'GET /health',
   'POST /api/v1/agents/enroll',
   'GET /ws/agent',
+  'GET /api/v1/agent-updates/:requestId/metadata',
+  'GET /api/v1/agent-updates/:requestId/artifact',
   'GET /speedtest/:ticketId/:file',
   'PUT /speedtest/:ticketId/:file',
 ]

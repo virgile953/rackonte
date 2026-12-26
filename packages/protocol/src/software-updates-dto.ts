@@ -162,6 +162,7 @@ export interface AgentUpdateRowDTO {
   displayName: string
   hostname: string
   os: string | null
+  platform?: string | null
   architecture: string | null
   installedVersion: string | null
   availableVersion: string | null
@@ -170,6 +171,8 @@ export interface AgentUpdateRowDTO {
   compatible: boolean
   deploymentEligible: boolean
   eligibilityReasons: string[]
+  agentUpdateCapable?: boolean
+  deploymentTransport?: 'ssh' | 'agent_update' | 'manual'
   managementEnabled: boolean
   sshConfigured: boolean
   online: boolean
@@ -263,8 +266,19 @@ export interface UpdatePreferencesPatch {
   remindAt?: number | null
   snooze?: 'tomorrow' | 'week'
 }
+export interface ReleaseDownloadTarget {
+  platform: 'linux' | 'windows'
+  architecture: 'amd64' | 'arm64'
+}
 export interface ReleaseDownloadRequest {
-  architectures: Array<'amd64' | 'arm64'>
+  /** Legacy Linux architecture selection; kept for backwards compatibility. */
+  architectures?: Array<'amd64' | 'arm64'>
+  /** Optional platform selection applied to architectures (defaults to linux). */
+  platform?: 'linux' | 'windows'
+  /** Optional multiple-platform selection applied to architectures. */
+  platforms?: Array<'linux' | 'windows'>
+  /** Explicit platform/architecture selection (additive). */
+  targets?: ReleaseDownloadTarget[]
   confirm: true
 }
 export interface ReleaseDownloadResultDTO {

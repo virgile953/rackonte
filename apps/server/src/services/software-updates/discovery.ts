@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import type { AppDatabase } from '@monitoring/database'
 import { artifactDownloads, releaseCatalogCache, releaseCatalogEntries } from '@monitoring/database'
-import type { ReleaseCatalogEntry, ReleaseCatalogEnvelope } from '@monitoring/shared/releases.ts'
+import type {
+  ReleaseCatalogEntry,
+  ReleaseCatalogEnvelope,
+  ReleasePlatform,
+} from '@monitoring/shared/releases.ts'
 import { eq } from 'drizzle-orm'
 import type { AppConfig } from '../../config.ts'
 import type { Logger } from '../../logger.ts'
@@ -49,6 +53,31 @@ export class SoftwareUpdateDiscoveryService {
   currentSourceId(): string {
     if (this.config.demoMode) return 'demo'
     return sourceIdFor(this.settings.effective())
+  }
+
+  signedCatalogMetadata(): string | null {
+    const localPath = join(this.config.artifactsDir, 'release-catalog.json')
+    if (existsSync(localPath)) {
+      try {
+        const raw = readFileSync(localPath, 'utf8')
+        verifyCatalogEnvelope(JSON.parse(raw), this.config.releaseCatalogPublicKey)
+        return raw
+      } catch {
+        // Fall through to a cached remote signed envelope.
+      }
+    }
+    try {
+      const row = this.db
+        .select()
+        .from(releaseCatalogCache)
+        .where(eq(releaseCatalogCache.sourceId, this.currentSourceId()))
+        .get()
+      if (!row) return null
+      verifyCatalogEnvelope(JSON.parse(row.catalogJson), this.config.releaseCatalogPublicKey)
+      return row.catalogJson
+    } catch {
+      return null
+    }
   }
 
   listStoredEntries(sourceId?: string): ReleaseCatalogEntry[] {
@@ -205,6 +234,7 @@ export class SoftwareUpdateDiscoveryService {
       if (!pathInside) continue
       if (row.arch !== 'amd64' && row.arch !== 'arm64') continue
       const channel = row.channel === 'beta' || row.channel === 'legacy' ? row.channel : 'stable'
+      const platform: ReleasePlatform = row.platform === 'windows' ? 'windows' : 'linux'
       const key = `${row.version}:${channel}`
       let entry = grouped.get(key)
       if (!entry) {
@@ -216,7 +246,7 @@ export class SoftwareUpdateDiscoveryService {
           publishedAt: row.buildTimestamp,
           sourceRevision: 'operator-supplied',
           notes: row.notes,
-          platforms: ['linux'],
+          platforms: [],
           architectures: [],
           artifacts: [],
           minimumServerVersion: null,
@@ -237,11 +267,13 @@ export class SoftwareUpdateDiscoveryService {
         artifactFile = null
       }
       if (!artifactFile || !row.artifactPath) continue
+      if (row.arch !== 'amd64' && row.arch !== 'arm64') continue
+      if (!entry.platforms.includes(platform)) entry.platforms.push(platform)
       if (!entry.architectures.includes(row.arch)) entry.architectures.push(row.arch)
       entry.artifacts.push({
-        id: `${artifactFile}-${row.arch}`,
+        id: `${artifactFile}-${platform}-${row.arch}`,
         name: artifactFile,
-        platform: 'linux',
+        platform,
         architecture: row.arch,
         checksum: row.checksum,
         sizeBytes: row.sizeBytes,
@@ -319,6 +351,7 @@ export class SoftwareUpdateDiscoveryService {
           void path
           this.registerLocalAgentArtifact(
             entry,
+            artifact.platform,
             artifact.architecture,
             artifact.artifactName,
             operatorPath,
@@ -337,20 +370,23 @@ export class SoftwareUpdateDiscoveryService {
 
   private registerLocalAgentArtifact(
     entry: ReleaseCatalogEntry,
+    platform: string,
     architecture: string,
     artifactName: string,
     artifactPath: string,
   ): void {
     if (architecture !== 'amd64' && architecture !== 'arm64') return
-    const checksum = entry.artifacts.find(
-      (artifact) => artifact.architecture === architecture,
-    )?.checksum
-    const artifact = entry.artifacts.find((item) => item.architecture === architecture)
+    if (platform !== 'linux' && platform !== 'windows') return
+    const artifact = entry.artifacts.find(
+      (item) => item.platform === platform && item.architecture === architecture,
+    )
+    const checksum = artifact?.checksum
     if (!artifact || !checksum) return
     try {
       this.releases.registerVerifiedArtifact({
         version: entry.version,
         arch: architecture,
+        platform: platform as ReleasePlatform,
         checksum,
         sizeBytes: artifact.sizeBytes,
         protocolVersion: entry.protocolRange?.maximum ?? 1,

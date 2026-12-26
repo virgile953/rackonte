@@ -13,6 +13,7 @@ export const EnrollmentRequestSchema = z.object({
   protocolVersion: z.number().int().positive(),
   hardwareSummary: z.string().max(1000).nullable().optional(),
   bootId: z.string().max(200).nullable().optional(),
+  platform: z.string().max(32).optional(),
 })
 
 export type EnrollmentRequest = z.infer<typeof EnrollmentRequestSchema>

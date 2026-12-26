@@ -8,6 +8,7 @@ import type {
 } from '@monitoring/protocol'
 import { validateMonitoringConfig } from '@monitoring/protocol'
 import { and, eq } from 'drizzle-orm'
+import { resolvePlatform } from '../platform.ts'
 import {
   AgentConfigurationError,
   effectiveAvailabilityWindows,
@@ -23,6 +24,7 @@ import { isMachineOnline, parseStoredConfig, supportsManagedConfig } from './map
 import {
   configDigest,
   diffMonitoringConfigs,
+  filterConfigForCapabilities,
   localSnapshotDigest,
   mergePatches,
   normalizePatch,
@@ -83,6 +85,12 @@ export function planMachine(
   let proposedConfig: MonitoringConfig | null = null
   let proposedResolved = current.resolved
   let proposedOrigins: Record<string, ConfigOrigin> = current.resolved.origins
+  let unsupportedCollectors: string[] = []
+  const machinePlatform = resolvePlatform({
+    platform: machine.platform,
+    os: machine.os,
+    capabilities: machine.capabilities,
+  })
 
   if (rollbackTarget) {
     if (rollbackTarget.mode === 'local') {
@@ -105,10 +113,19 @@ export function planMachine(
         const targetProfile = ctx.getProfileRow(rollbackTarget.profileId)
         proposedProfileId = targetProfile ? rollbackTarget.profileId : null
         proposedOverrides = fullPatchFromConfig(historical)
-        proposedConfig = historical
-        proposedResolved = { config: historical, origins: {} }
+        const filtered = filterConfigForCapabilities(historical, {
+          platform: machinePlatform,
+          supportedCollectors: row.reportedSupportedCollectors,
+        })
+        proposedConfig = filtered.config
+        unsupportedCollectors = filtered.unsupportedCollectors
+        proposedResolved = {
+          config: filtered.config,
+          origins: {},
+          unsupportedCollectors: filtered.unsupportedCollectors,
+        }
         proposedOrigins = {}
-        const checked = validateMonitoringConfig(historical)
+        const checked = validateMonitoringConfig(filtered.config)
         if (!checked.ok) {
           for (const issue of checked.issues) validationIssues.push(issue)
         }
@@ -198,24 +215,16 @@ export function planMachine(
       global: globalSettings,
       profile: profilePatch,
       machine: patch,
+      platform: machinePlatform,
+      supportedCollectors: row.reportedSupportedCollectors,
     })
     proposedOverrides = patch
     proposedConfig = resolved.config
     proposedResolved = resolved
     proposedOrigins = resolved.origins
+    unsupportedCollectors = resolved.unsupportedCollectors
     const checked = validateMonitoringConfig(proposedConfig)
     if (!checked.ok) validationIssues.push(...checked.issues)
-    if (row.reportedSupportedCollectors) {
-      const supported = new Set(row.reportedSupportedCollectors)
-      const missing = proposedConfig.enabledCollectors.filter((id) => !supported.has(id))
-      if (missing.length > 0) {
-        validationIssues.push({
-          field: 'enabledCollectors',
-          code: 'unsupported_collector',
-          message: `This agent does not support collector(s): ${missing.join(', ')}`,
-        })
-      }
-    }
   }
 
   const proposedDigest =
@@ -262,6 +271,11 @@ export function planMachine(
       : localSnapshotDigest()
     : row.desiredDigest
 
+  if (unsupportedCollectors.length > 0) {
+    warnings.push(
+      `Collectors unsupported on this machine were removed from the desired configuration: ${unsupportedCollectors.join(', ')}.`,
+    )
+  }
   if (!supports) {
     warnings.push(
       'This agent does not advertise monitoring_config.v1. Centralized configuration will not be delivered until the agent is upgraded.',
@@ -329,6 +343,7 @@ export function planMachine(
     origins: proposedMode === 'managed' ? proposedOrigins : {},
     validationIssues,
     warnings,
+    unsupportedCollectors,
     supports,
     online,
     expectedDelivery,

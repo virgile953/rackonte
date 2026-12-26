@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { eq } from 'drizzle-orm'
 import { latestSnapshotBundle } from '../apps/server/src/services/telemetry/history-reads.ts'
 import {
+  filesystemSamples,
   machines,
   networkInterfaceSamples,
   networkInterfaces,
@@ -403,5 +404,87 @@ describe('telemetry ingestion and network accounting', () => {
       203,
     )
     expect(context.runtime.db.select().from(processSamples).all()).toHaveLength(3)
+  })
+
+  test('persists additive Windows memory, volume and interface metadata', () => {
+    context = createTestContext()
+    const enrolled = enrollMachine(context)
+    const now = Date.now()
+    const ctx = {
+      machineId: enrolled.machineId,
+      bootId: 'boot-win',
+      sessionId: 'session-win',
+      receivedAt: now,
+      currentSessionId: null,
+    }
+    const base = snapshot()
+    const result = context.services.telemetry.ingest(
+      ctx,
+      1,
+      now,
+      snapshot({
+        memory: {
+          ...base.memory,
+          swapTotalBytes: 2_000_000_000,
+          swapUsedBytes: 500_000_000,
+          commitUsedBytes: 3_000_000_000,
+          commitLimitBytes: 10_000_000_000,
+          commitPeakBytes: 4_000_000_000,
+        },
+        filesystems: [
+          {
+            mount: 'C:',
+            fsType: 'NTFS',
+            device: '\\\\\\\\?\\\\Volume{1}\\\\',
+            label: 'System',
+            totalBytes: 100_000_000_000,
+            usedBytes: 40_000_000_000,
+            availableBytes: 60_000_000_000,
+            readOnly: false,
+          },
+        ],
+        network: [
+          {
+            interface: '\\\\Device\\\\{GUID}',
+            name: 'Ethernet',
+            description: 'Intel Ethernet Adapter',
+            mac: '00:11:22:33:44:55',
+            mtu: 1500,
+            rxBytes: 1000,
+            txBytes: 500,
+            rxPackets: 10,
+            txPackets: 5,
+            rxErrors: 0,
+            txErrors: 0,
+            rxDropped: 0,
+            txDropped: 0,
+            rxBps: 10,
+            txBps: 5,
+            linkUp: true,
+            speedMbps: 1000,
+            addresses: ['192.0.2.20'],
+            classification: 'ethernet',
+          },
+        ],
+      }),
+    )
+    expect(result.accepted).toBe(true)
+    const storedSnapshot = context.runtime.db.select().from(telemetrySnapshots).get()
+    expect(storedSnapshot?.memoryCommitUsedBytes).toBe(3_000_000_000)
+    expect(storedSnapshot?.memoryCommitLimitBytes).toBe(10_000_000_000)
+    expect(storedSnapshot?.memoryCommitPeakBytes).toBe(4_000_000_000)
+    expect(context.runtime.db.select().from(filesystemSamples).get()?.label).toBe('System')
+    const sample = context.runtime.db.select().from(networkInterfaceSamples).get()
+    expect(sample?.displayName).toBe('Ethernet')
+    expect(sample?.description).toBe('Intel Ethernet Adapter')
+    expect(sample?.mac).toBe('00:11:22:33:44:55')
+    expect(sample?.mtu).toBe(1500)
+    const iface = context.runtime.db.select().from(networkInterfaces).get()
+    expect(iface?.displayName).toBe('Ethernet')
+    expect(iface?.mtu).toBe(1500)
+    const bundle = latestSnapshotBundle(context.runtime.db, enrolled.machineId)
+    expect(bundle?.snapshot.memoryCommitUsedBytes).toBe(3_000_000_000)
+    expect(bundle?.filesystems[0]?.label).toBe('System')
+    expect(bundle?.network[0]?.displayName).toBe('Ethernet')
   })
 })

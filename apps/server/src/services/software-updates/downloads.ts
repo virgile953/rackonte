@@ -21,11 +21,16 @@ import {
   rollouts,
 } from '@monitoring/database'
 import type { ArtifactDownloadDTO, ReleaseVerificationResultDTO } from '@monitoring/protocol'
-import type { ReleaseCatalogArtifact, ReleaseCatalogEntry } from '@monitoring/shared/releases.ts'
+import type {
+  ReleaseCatalogArtifact,
+  ReleaseCatalogEntry,
+  ReleasePlatform,
+} from '@monitoring/shared/releases.ts'
 import { compareSemVer } from '@monitoring/shared/semver.ts'
 import { and, eq, inArray } from 'drizzle-orm'
 import type { AppConfig } from '../../config.ts'
 import type { Logger } from '../../logger.ts'
+import { resolvePlatform } from '../platform.ts'
 import { SoftwareUpdateError } from './errors.ts'
 
 type DownloadRow = typeof artifactDownloads.$inferSelect
@@ -244,6 +249,7 @@ export class ArtifactCacheService {
           .where(
             and(
               eq(agentReleases.version, row.version),
+              eq(agentReleases.platform, row.platform),
               eq(agentReleases.arch, row.architecture),
               eq(agentReleases.checksum, row.checksum),
               eq(agentReleases.artifactPath, ''),
@@ -541,6 +547,7 @@ export class ArtifactCacheService {
     rows: Array<{
       version: string
       arch: string
+      platform?: string
       checksum: string
       sizeBytes: number
       protocolVersion: number
@@ -554,6 +561,7 @@ export class ArtifactCacheService {
     const grouped = new Map<string, ReleaseCatalogEntry>()
     for (const row of input.rows) {
       const channel = row.channel === 'beta' || row.channel === 'legacy' ? row.channel : 'stable'
+      const platform: ReleasePlatform = row.platform === 'windows' ? 'windows' : 'linux'
       const key = `${row.version}:${channel}`
       let entry = grouped.get(key)
       if (!entry) {
@@ -565,7 +573,7 @@ export class ArtifactCacheService {
           publishedAt: row.buildTimestamp,
           sourceRevision: 'operator-supplied',
           notes: row.notes,
-          platforms: ['linux'],
+          platforms: [],
           architectures: [],
           artifacts: [],
           minimumServerVersion: null,
@@ -580,11 +588,12 @@ export class ArtifactCacheService {
         grouped.set(key, entry)
       }
       if (row.arch === 'amd64' || row.arch === 'arm64') {
+        if (!entry.platforms.includes(platform)) entry.platforms.push(platform)
         if (!entry.architectures.includes(row.arch)) entry.architectures.push(row.arch)
         entry.artifacts.push({
-          id: `${row.artifactFile}-${row.arch}`,
+          id: `${row.artifactFile}-${platform}-${row.arch}`,
           name: row.artifactFile,
-          platform: 'linux',
+          platform,
           architecture: row.arch,
           checksum: row.checksum,
           sizeBytes: row.sizeBytes,
@@ -706,7 +715,7 @@ export class ArtifactCacheService {
           artifact: {
             id: `${row.artifactName}-${row.architecture}`,
             name: row.artifactName,
-            platform: row.platform as 'linux',
+            platform: row.platform as ReleasePlatform,
             architecture: row.architecture as 'amd64' | 'arm64',
             checksum: row.checksum,
             sizeBytes: row.sizeBytes,
@@ -752,6 +761,7 @@ export class ArtifactCacheService {
         release &&
         row.component === 'agent' &&
         release.version === row.version &&
+        release.platform === row.platform &&
         release.arch === row.architecture
       ) {
         return 'Artifact is required by an active rollout'
@@ -770,12 +780,26 @@ export class ArtifactCacheService {
           .from(agentReleases)
           .where(eq(agentReleases.id, job.releaseId))
           .get()
-        if (release?.version === row.version && release.arch === row.architecture) {
+        if (
+          release?.version === row.version &&
+          release.platform === row.platform &&
+          release.arch === row.architecture
+        ) {
           return 'Artifact is required by an active deployment'
         }
       }
       const rollbackMachines = this.db.select().from(machines).all()
-      if (rollbackMachines.some((machine) => machine.agentPreviousVersion === row.version)) {
+      if (
+        rollbackMachines.some(
+          (machine) =>
+            machine.agentPreviousVersion === row.version &&
+            resolvePlatform({
+              platform: machine.platform,
+              os: machine.os,
+              capabilities: machine.capabilities,
+            }) === row.platform,
+        )
+      ) {
         return 'Artifact is a known rollback target for a machine'
       }
     }
@@ -827,7 +851,7 @@ export class ArtifactCacheService {
       .filter((row) => !row.operatorSupplied)
     const groups = new Map<string, DownloadRow[]>()
     for (const row of rows) {
-      const key = `${row.component}:${row.architecture}`
+      const key = `${row.component}:${row.platform}:${row.architecture}`
       const list = groups.get(key) ?? []
       list.push(row)
       groups.set(key, list)
@@ -1153,6 +1177,7 @@ export class ArtifactCacheService {
         id: row.id,
         component: row.component,
         version: row.version,
+        platform: row.platform,
         architecture: row.architecture,
       })
     } catch (error) {

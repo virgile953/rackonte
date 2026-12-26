@@ -16,6 +16,7 @@ import { registerStaticRoutes } from './http/static-routes.ts'
 import type { AppDependencies } from './http/types.ts'
 import type { Logger } from './logger.ts'
 import { registerAgentConfigurationRoutes } from './modules/agent-configuration/routes.ts'
+import { registerAgentUpdateRoutes } from './modules/agent-updates/routes.ts'
 import { registerAuthenticationRoutes } from './modules/authentication/routes.ts'
 import { registerEnrollmentRoutes } from './modules/enrollment/routes.ts'
 import { registerEnrollmentTokenRoutes } from './modules/enrollment/token-routes.ts'
@@ -97,6 +98,7 @@ export function createApp(input: {
   registerQuotaRoutes(app, deps)
   registerReleaseRoutes(app, deps)
   registerSoftwareUpdateRoutes(app, deps)
+  registerAgentUpdateRoutes(app, deps)
   registerEnrollmentTokenRoutes(app, deps)
   registerProvisioningRoutes(app, deps)
   registerLatencyRoutes(app, deps)

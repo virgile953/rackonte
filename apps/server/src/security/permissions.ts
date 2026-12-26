@@ -38,6 +38,7 @@ export type PermissionReasonCode =
   | 'wol_not_configured'
   | 'wol_relay_required'
   | 'unsupported_operation'
+  | 'unsupported_platform'
 
 export interface PermissionDecision {
   allowed: boolean

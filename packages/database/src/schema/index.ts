@@ -1,4 +1,5 @@
 export * from './agent-configuration.ts'
+export * from './agent-updates.ts'
 export * from './alerts.ts'
 export * from './audit.ts'
 export * from './auth.ts'

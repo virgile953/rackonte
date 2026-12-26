@@ -4,9 +4,11 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import { requireAdmin, requireFreshSession } from '../../auth/middleware.ts'
 import type { AppEnv } from '../../auth/types.ts'
+import { ApiError } from '../../http/errors.ts'
 import { actorOf } from '../../http/identity.ts'
 import type { AppDependencies } from '../../http/types.ts'
 import { parseBody } from '../../http/validation.ts'
+import { resolvePlatform } from '../../services/platform.ts'
 
 const scanSchema = z.object({
   host: z.string().trim().min(1).max(253),
@@ -33,12 +35,14 @@ const installSchema = z.object({
   notes: z.string().max(4000).nullable().optional(),
 })
 
-const updateSchema = z.object({
-  releaseId: z.string().uuid(),
-  action: z.enum(['agent.update', 'agent.reinstall', 'agent.rollback']).default('agent.update'),
-  force: z.boolean().default(false),
-  previousReleaseId: z.string().uuid().nullable().optional(),
-})
+const updateSchema = z
+  .object({
+    releaseId: z.string().uuid(),
+    action: z.enum(['agent.update', 'agent.reinstall', 'agent.rollback']).default('agent.update'),
+    force: z.boolean().default(false),
+    previousReleaseId: z.string().uuid().nullable().optional(),
+  })
+  .strict()
 
 const keyNameSchema = z
   .string()
@@ -228,9 +232,73 @@ export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependenc
     requireAdmin(),
     requireFreshSession(),
     async (c) => {
+      const machineId = c.req.param('id')
       const body = parseBody(updateSchema, await c.req.json())
+      const machine = services.machines.getRow(machineId)
+      if (
+        machine &&
+        resolvePlatform({
+          platform: machine.platform,
+          os: machine.os,
+          capabilities: machine.capabilities,
+        }) === 'windows'
+      ) {
+        // Windows agents use the capability-gated, signed agent_update.v1
+        // transport even without SSH. The request body remains the existing
+        // machine update contract: releaseId/action/force/previousReleaseId.
+        const actor = actorOf(c)
+        if (body.action === 'agent.reinstall') {
+          throw new ApiError(
+            422,
+            'unsupported_operation',
+            'Windows agent reinstall is not supported over agent_update.v1; use the signed Windows installer for manual reinstall',
+          )
+        }
+        if (body.action === 'agent.rollback') {
+          let targetVersion: string | undefined
+          if (body.previousReleaseId) {
+            const target = services.releases.get(body.previousReleaseId)
+            if (!target) {
+              throw new ApiError(404, 'release_not_found', 'Agent release not found')
+            }
+            if (target.platform !== 'windows' || target.arch !== 'amd64') {
+              throw new ApiError(
+                422,
+                'unsupported_platform',
+                'Windows agent rollback requires a Windows/amd64 release artifact',
+              )
+            }
+            targetVersion = target.version
+          }
+          const job = services.agentUpdates.enqueueJob({
+            machineId,
+            operation: 'rollback',
+            ...(targetVersion ? { version: targetVersion } : {}),
+            actor,
+          })
+          return c.json(job)
+        }
+        const release = services.releases.get(body.releaseId)
+        if (!release) {
+          throw new ApiError(404, 'release_not_found', 'Agent release not found')
+        }
+        if (release.platform !== 'windows' || release.arch !== 'amd64') {
+          throw new ApiError(
+            422,
+            'unsupported_platform',
+            'Windows agent updates require a Windows/amd64 release artifact',
+          )
+        }
+        const job = services.agentUpdates.enqueueJob({
+          machineId,
+          operation: 'update',
+          version: release.version,
+          actor,
+        })
+        return c.json(job)
+      }
       const job = await services.provisioning.createUpdateJob(
-        c.req.param('id'),
+        machineId,
         body.releaseId,
         actorOf(c),
         {
@@ -242,7 +310,7 @@ export function registerProvisioningRoutes(app: Hono<AppEnv>, deps: AppDependenc
       services.audit.log(
         { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
         'agent.update.queued',
-        { type: 'machine', id: c.req.param('id') },
+        { type: 'machine', id: machineId },
         { releaseId: body.releaseId, jobId: job.id },
       )
       return c.json(job)

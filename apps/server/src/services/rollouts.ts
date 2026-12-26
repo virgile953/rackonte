@@ -118,7 +118,7 @@ export class RolloutService {
         ? {
             artifacts: groups.map((id) => {
               const r = this.releases.get(id)!
-              return { id, architecture: r.arch, checksum: r.checksum }
+              return { id, platform: r.platform, architecture: r.arch, checksum: r.checksum }
             }),
             installed: Object.fromEntries(ordered.map((m) => [m.machineId, m.agentVersion])),
           }
@@ -403,12 +403,17 @@ export class RolloutService {
         job.status = 'deferred'
       }
     }
-    const artifacts = (row.options.artifacts ?? []) as Array<{ id: string; architecture: string }>
+    const artifacts = (row.options.artifacts ?? []) as Array<{
+      id: string
+      platform?: string
+      architecture: string
+    }>
     return {
       architectureProgress: artifacts.map((artifact) => {
         const group = jobs.filter((job) => job.releaseId === artifact.id)
         return {
           architecture: artifact.architecture,
+          platform: artifact.platform,
           total: group.length,
           completed: group.filter((j) => j.status === 'completed').length,
           failed: group.filter((j) => j.status === 'failed').length,

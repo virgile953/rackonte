@@ -1,8 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  AGENT_UPDATE_CAPABILITY,
   AgentMessageSchema,
+  AgentUpdateCommandPayloadSchema,
   CollectorConfigSchema,
+  EnrollmentRequestSchema,
+  PLATFORM_WINDOWS_CAPABILITY,
   ServerToAgentMessageSchema,
+  serverCommand,
 } from '../packages/protocol/src/index.ts'
 
 const baseTelemetry = {
@@ -256,6 +261,117 @@ describe('protocol optional and null semantics', () => {
       ],
     }
     expect(AgentMessageSchema.safeParse(report).success).toBe(false)
+  })
+
+  test('platform fields and collector support metadata are additive optional wire fields', () => {
+    const legacyAnnouncement = {
+      type: 'announce',
+      seq: 1,
+      protocolVersion: 1,
+      agentVersion: '0.8.0',
+      machineId: 'machine-0001',
+      bootId: 'boot-0001',
+      sessionId: 'session-0001',
+      hostname: 'legacy',
+      startedAt: 0,
+      os: {
+        distribution: 'Debian',
+        distributionVersion: '12',
+        kernel: '6.1',
+        arch: 'x86_64',
+      },
+      hardwareSummary: {
+        cpuModel: null,
+        physicalCores: null,
+        logicalCores: null,
+        totalMemoryBytes: null,
+      },
+      collectors: [],
+      interfaces: [],
+    }
+    expect(AgentMessageSchema.safeParse(legacyAnnouncement).success).toBe(true)
+    const windowsAnnouncement = {
+      ...legacyAnnouncement,
+      os: { ...legacyAnnouncement.os, platform: 'windows', distribution: 'Windows 11 Pro' },
+      collectors: [
+        {
+          key: 'updates',
+          available: false,
+          supported: false,
+          reason: 'unsupported-platform',
+          detail: 'Unsupported on Windows',
+          lastSuccessAt: null,
+          lastErrorAt: null,
+          lastError: null,
+        },
+      ],
+    }
+    const parsed = AgentMessageSchema.safeParse(windowsAnnouncement)
+    expect(parsed.success).toBe(true)
+    if (parsed.success && parsed.data.type === 'announce') {
+      expect(parsed.data.os.platform).toBe('windows')
+      expect(parsed.data.collectors[0]?.supported).toBe(false)
+      expect(parsed.data.collectors[0]?.reason).toBe('unsupported-platform')
+    }
+    const enrollment = {
+      token: 'enr_example-token',
+      hostname: 'win-host',
+      os: 'Windows 11 Pro',
+      arch: 'x86_64',
+      agentVersion: '0.8.0',
+      protocolVersion: 1,
+      platform: 'windows',
+    }
+    expect(EnrollmentRequestSchema.safeParse(enrollment).success).toBe(true)
+    expect(
+      EnrollmentRequestSchema.safeParse({ ...enrollment, platform: 'x'.repeat(33) }).success,
+    ).toBe(false)
+    expect(PLATFORM_WINDOWS_CAPABILITY).toBe('platform.windows')
+    expect(AGENT_UPDATE_CAPABILITY).toBe('agent_update.v1')
+  })
+
+  test('agent_update command payload is a strict closed schema gated by capability', () => {
+    const payload = {
+      requestId: 'command-agent-update',
+      version: '0.9.0',
+      platform: 'windows',
+      arch: 'amd64',
+      checksum: 'a'.repeat(64),
+      operation: 'rollback',
+      rollbackVersion: '0.8.0',
+    }
+    expect(AgentUpdateCommandPayloadSchema.safeParse(payload).success).toBe(true)
+    const message = serverCommand({
+      requestId: 'command-agent-update',
+      command: 'agent_update',
+      payload,
+      deadline: 1000,
+    })
+    expect(message.command).toBe('agent_update')
+    expect(ServerToAgentMessageSchema.safeParse(message).success).toBe(true)
+    expect(
+      AgentUpdateCommandPayloadSchema.safeParse({
+        ...payload,
+        url: 'https://evil.example/agent.exe',
+      }).success,
+    ).toBe(false)
+    expect(
+      AgentUpdateCommandPayloadSchema.safeParse({ ...payload, platform: 'linux' }).success,
+    ).toBe(false)
+    expect(
+      AgentUpdateCommandPayloadSchema.safeParse({ ...payload, operation: 'exec' }).success,
+    ).toBe(false)
+    expect(
+      ServerToAgentMessageSchema.safeParse({ ...message, command: 'generic_exec' }).success,
+    ).toBe(false)
+    expect(() =>
+      serverCommand({
+        requestId: 'command-agent-update',
+        command: 'agent_update',
+        payload: { ...payload, url: 'https://evil.example/agent.exe' },
+        deadline: 1000,
+      }),
+    ).toThrow()
   })
 
   test('latency target port is nullable but not optional', () => {

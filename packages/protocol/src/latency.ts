@@ -50,6 +50,7 @@ export const AgentCommandKinds = [
   'speedtest_cancel',
   'speedtest_probe',
   'self_uninstall',
+  'agent_update',
 ] as const
 export type AgentCommandKind = (typeof AgentCommandKinds)[number]
 
@@ -65,13 +66,66 @@ export const AgentCommandResultMessageSchema = z.object({
 })
 export type AgentCommandResultMessage = z.infer<typeof AgentCommandResultMessageSchema>
 
-export const ServerCommandSchema = z.object({
-  type: z.literal('command'),
-  requestId: z.string().min(8).max(128),
-  command: z.enum(AgentCommandKinds),
-  payload: z.record(z.string(), z.unknown()),
-  deadline: z.number().int().nonnegative(),
-})
+export const AgentUpdateCommandPayloadSchema = z
+  .object({
+    requestId: z.string().min(8).max(128),
+    version: z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/),
+    platform: z.literal('windows'),
+    arch: z.literal('amd64'),
+    checksum: z.string().regex(/^[a-f0-9]{64}$/),
+    operation: z.enum(['update', 'rollback']).optional(),
+    rollbackVersion: z
+      .string()
+      .regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/)
+      .optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    const operation = value.operation ?? 'update'
+    if (operation === 'update' && value.rollbackVersion !== undefined) {
+      context.addIssue({
+        code: 'custom',
+        path: ['rollbackVersion'],
+        message: 'update payloads must not include rollbackVersion',
+      })
+    }
+    if (operation === 'rollback') {
+      if (!value.rollbackVersion) {
+        context.addIssue({
+          code: 'custom',
+          path: ['rollbackVersion'],
+          message: 'rollback payloads require rollbackVersion',
+        })
+      } else if (value.rollbackVersion === value.version) {
+        context.addIssue({
+          code: 'custom',
+          path: ['rollbackVersion'],
+          message: 'rollbackVersion must differ from the target version',
+        })
+      }
+    }
+  })
+export type AgentUpdateCommandPayload = z.infer<typeof AgentUpdateCommandPayloadSchema>
+
+export const ServerCommandSchema = z
+  .object({
+    type: z.literal('command'),
+    requestId: z.string().min(8).max(128),
+    command: z.enum(AgentCommandKinds),
+    payload: z.record(z.string(), z.unknown()),
+    deadline: z.number().int().nonnegative(),
+  })
+  .superRefine((value, context) => {
+    if (value.command !== 'agent_update') return
+    const parsed = AgentUpdateCommandPayloadSchema.safeParse(value.payload)
+    if (!parsed.success) {
+      context.addIssue({
+        code: 'custom',
+        path: ['payload'],
+        message: 'agent_update payload must contain only the strict approved update fields',
+      })
+    }
+  })
 export type ServerCommand = z.infer<typeof ServerCommandSchema>
 
 export const LatencyPlanTargetSchema = z.object({

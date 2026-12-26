@@ -4,6 +4,7 @@ import {
   COLLECTOR_IDS,
   type CollectorId,
   type ConfigOrigin,
+  collectorIdsForPlatform,
   HEARTBEAT_SETTING_KEY,
   MONITORING_INTERVAL_KEYS,
   MONITORING_LIMITS,
@@ -316,12 +317,51 @@ export interface ResolveLayersInput {
   global?: MonitoringConfigPatch | null
   profile?: MonitoringConfigPatch | null
   machine?: MonitoringConfigPatch | null
+  platform?: string | null
+  supportedCollectors?: readonly string[] | null
 }
 
-export function resolveMonitoringConfig(input: ResolveLayersInput): {
+export interface ResolvedMonitoringConfig {
   config: MonitoringConfig
   origins: ConfigOrigins
-} {
+  unsupportedCollectors: string[]
+}
+
+/**
+ * Remove collectors that a machine's platform catalog or reported supported
+ * set cannot run, so the desired managed snapshot and its digest match what
+ * the agent will actually accept and echo back.
+ */
+export function filterConfigForCapabilities(
+  config: MonitoringConfig,
+  options: { platform?: string | null; supportedCollectors?: readonly string[] | null },
+): { config: MonitoringConfig; unsupportedCollectors: string[] } {
+  const rawPlatform = options.platform?.trim().toLowerCase() ?? ''
+  const knownPlatform = rawPlatform === 'linux' || rawPlatform === 'windows'
+  const platformAllowed = knownPlatform
+    ? new Set<string>(collectorIdsForPlatform(rawPlatform))
+    : null
+  const reportedAllowed = options.supportedCollectors ? new Set(options.supportedCollectors) : null
+  const unsupported = config.enabledCollectors.filter(
+    (id) =>
+      (platformAllowed !== null && !platformAllowed.has(id)) ||
+      (reportedAllowed !== null && !reportedAllowed.has(id)),
+  )
+  if (unsupported.length === 0) {
+    return { config: normalizeMonitoringConfig(config), unsupportedCollectors: [] }
+  }
+  const removed = new Set<string>(unsupported)
+  const filtered: MonitoringConfig = {
+    ...config,
+    enabledCollectors: config.enabledCollectors.filter((id) => !removed.has(id)),
+  }
+  return {
+    config: normalizeMonitoringConfig(filtered),
+    unsupportedCollectors: [...new Set(unsupported)],
+  }
+}
+
+export function resolveMonitoringConfig(input: ResolveLayersInput): ResolvedMonitoringConfig {
   const config = builtinMonitoringConfig()
   const origins: ConfigOrigins = {}
   for (const key of MONITORING_INTERVAL_KEYS) origins[`intervals.${key}`] = 'built-in'
@@ -331,7 +371,15 @@ export function resolveMonitoringConfig(input: ResolveLayersInput): {
   applyLayer(config, origins, input.global, 'global')
   applyLayer(config, origins, input.profile, 'profile')
   applyLayer(config, origins, input.machine, 'machine')
-  return { config: normalizeMonitoringConfig(config), origins }
+  const filtered = filterConfigForCapabilities(normalizeMonitoringConfig(config), {
+    platform: input.platform,
+    supportedCollectors: input.supportedCollectors,
+  })
+  return {
+    config: filtered.config,
+    origins,
+    unsupportedCollectors: filtered.unsupportedCollectors,
+  }
 }
 
 /** Canonical SHA-256 digest used for reconciliation, not authentication. */

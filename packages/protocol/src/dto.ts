@@ -40,6 +40,7 @@ export interface MachineSummary {
   architecture: string | null
   os: string | null
   osVersion: string | null
+  platform?: string | null
   kernel: string | null
   agentVersion: string | null
   protocolVersion: number | null
@@ -110,6 +111,10 @@ export interface NetworkInterfaceDTO {
   machineId: string
   name: string
   classification: string
+  displayName?: string | null
+  description?: string | null
+  mac?: string | null
+  mtu?: number | null
   addresses: string[]
   speedMbps: number | null
   linkUp: boolean | null
@@ -365,6 +370,7 @@ export interface AgentReleaseDTO {
   id: string
   version: string
   arch: string
+  platform?: string
   checksum: string
   sizeBytes: number
   protocolVersion: number
@@ -547,12 +553,20 @@ export interface AuthUser {
   twoFactorEnabled: boolean
 }
 
+export interface AgentInstallPlatformDTO {
+  platform: string
+  architectures: string[]
+  installCommand: string
+  uninstallCommand: string
+}
+
 export interface AgentInstallInfo {
   serverUrl: string
   token: string
   expiresAt: number
   command: string
   uninstallCommand: string
+  platforms?: AgentInstallPlatformDTO[]
 }
 
 export interface InventoryDTO {
@@ -613,6 +627,7 @@ export interface WolTargetDTO {
 export interface RolloutDTO {
   architectureProgress?: Array<{
     architecture: string
+    platform?: string
     total: number
     completed: number
     failed: number
@@ -639,6 +654,7 @@ export interface FleetAgentMachineDTO {
   category: string
   tags: string[]
   architecture: string | null
+  platform?: string | null
   agentVersion: string | null
   protocolVersion: number | null
   latestCompatibleReleaseId: string | null

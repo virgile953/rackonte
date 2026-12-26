@@ -1,5 +1,11 @@
 export const PROTOCOL_VERSION = 1
 
+export const AGENT_PLATFORMS = ['linux', 'windows'] as const
+export type AgentPlatform = (typeof AGENT_PLATFORMS)[number]
+
+export const PLATFORM_WINDOWS_CAPABILITY = 'platform.windows'
+export const AGENT_UPDATE_CAPABILITY = 'agent_update.v1'
+
 export const MACHINE_CATEGORIES = [
   'production-server',
   'cloud-vps',

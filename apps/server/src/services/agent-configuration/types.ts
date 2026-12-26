@@ -78,6 +78,7 @@ export interface LayerPlan {
   proposedConfig: MonitoringConfig
   proposedDigest: string
   proposedOrigins: Record<string, ConfigOrigin>
+  unsupportedCollectors: string[]
 }
 
 export interface PlanMachineOptions {

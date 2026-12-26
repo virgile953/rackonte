@@ -99,6 +99,27 @@
       "when": 1798286407733,
       "tag": "0013_backup_s3",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798372800000,
+      "tag": "0014_windows_agent_support",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1798459200000,
+      "tag": "0015_agent_updates",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1798545600000,
+      "tag": "0016_telemetry_windows_metadata",
+      "breakpoints": true
     }
   ]
 }

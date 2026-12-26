@@ -10,6 +10,7 @@ import { createConfig } from './config.ts'
 import { createServices } from './context.ts'
 import { initDatabase } from './database.ts'
 import { createLogger } from './logger.ts'
+import { handleAgentUpdateListenerRequest } from './modules/agent-updates/listener.ts'
 import type { DashboardSocketData, SocketData } from './realtime.ts'
 import { RealtimeHub } from './realtime.ts'
 import { createSpeedtestTransferHandler } from './speedtest-transfer.ts'
@@ -35,6 +36,7 @@ const hub = new RealtimeHub(
   services.speedtests,
   services.bus,
   logger,
+  services.agentUpdates,
 )
 services.commands.attach((machineId, message) => hub.sendToAgent(machineId, message))
 services.agentConfiguration.setPublisher((machineId, snapshot) =>
@@ -131,6 +133,9 @@ const agentServer = Bun.serve<SocketData>({
     // URL. The route is token-gated and rate-limited by the application.
     if (url.pathname === '/api/v1/agents/enroll') {
       return app.fetch(request, { remoteAddress: remoteAddressOf(server, request) })
+    }
+    if (url.pathname.startsWith('/api/v1/agent-updates/')) {
+      return handleAgentUpdateListenerRequest(request, url, { config, services, logger })
     }
     if (url.pathname !== '/ws/agent') {
       return new Response('Not found', { status: 404 })

@@ -162,13 +162,15 @@ describe('HTTP route inventory', () => {
     const unclassified = registered.filter((route) => !classified.includes(route))
     const stale = classified.filter((route) => !registered.includes(route))
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] })
-    expect(registered.length).toBe(162)
+    expect(registered.length).toBe(169)
   })
 
   test('agent listener surface is documented explicitly', () => {
-    expect(AGENT_LISTENER_ROUTES.length).toBe(6)
+    expect(AGENT_LISTENER_ROUTES.length).toBe(8)
     expect(AGENT_LISTENER_ROUTES).toContain('GET /ws/agent')
     expect(AGENT_LISTENER_ROUTES).toContain('POST /api/v1/agents/enroll')
+    expect(AGENT_LISTENER_ROUTES).toContain('GET /api/v1/agent-updates/:requestId/metadata')
+    expect(AGENT_LISTENER_ROUTES).toContain('GET /api/v1/agent-updates/:requestId/artifact')
   })
 
   test('static registry routes win over parameter routes', () => {
@@ -224,6 +226,8 @@ describe('HTTP authorization matrix', () => {
       status: 401,
       code: 'invalid_token',
     })
+    const windowsInstaller = await call(ANONYMOUS, { method: 'GET', path: '/install.ps1' })
+    expect(windowsInstaller.status).toBe(200)
   })
 
   test('better-auth handler stays reachable without a dashboard session', async () => {

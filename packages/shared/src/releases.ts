@@ -2,11 +2,14 @@ import type { ReleaseChannel, ReleaseComponent } from './semver.ts'
 
 export const RELEASE_CATALOG_SCHEMA_VERSION = 1
 
+export type ReleasePlatform = 'linux' | 'windows'
+export type ReleaseArchitecture = 'amd64' | 'arm64'
+
 export interface ReleaseCatalogArtifact {
   id: string
   name: string
-  platform: 'linux'
-  architecture: 'amd64' | 'arm64'
+  platform: ReleasePlatform
+  architecture: ReleaseArchitecture
   checksum: string
   sizeBytes: number
   /** Relative or absolute download location for remote catalogs. */
@@ -25,7 +28,7 @@ export interface ReleaseContainerImage {
   image: string
   tag: string
   digest: string
-  architectures: Array<'amd64' | 'arm64'>
+  architectures: ReleaseArchitecture[]
   platform: 'linux'
 }
 
@@ -37,8 +40,8 @@ export interface ReleaseCatalogEntry {
   publishedAt: number
   sourceRevision: string
   notes: string | null
-  platforms: string[]
-  architectures: Array<'amd64' | 'arm64'>
+  platforms: ReleasePlatform[]
+  architectures: ReleaseArchitecture[]
   artifacts: ReleaseCatalogArtifact[]
   minimumServerVersion: string | null
   protocolRange: ReleaseProtocolRange | null

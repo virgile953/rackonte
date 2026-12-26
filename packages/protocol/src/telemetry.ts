@@ -28,12 +28,16 @@ export const MemorySampleSchema = z.object({
   buffersBytes: z.number().int().nonnegative().nullable(),
   swapTotalBytes: z.number().int().nonnegative(),
   swapUsedBytes: z.number().int().nonnegative(),
+  commitUsedBytes: z.number().int().nonnegative().optional(),
+  commitLimitBytes: z.number().int().nonnegative().optional(),
+  commitPeakBytes: z.number().int().nonnegative().optional(),
 })
 
 export const FilesystemSampleSchema = z.object({
   mount: z.string().min(1).max(512),
   fsType: z.string().max(64),
   device: z.string().max(512),
+  label: z.string().max(256).optional(),
   totalBytes: z.number().int().nonnegative(),
   usedBytes: z.number().int().nonnegative(),
   availableBytes: z.number().int().nonnegative(),
@@ -55,6 +59,10 @@ export const DiskSampleSchema = z.object({
 
 export const NetworkInterfaceSampleSchema = z.object({
   interface: z.string().min(1).max(64),
+  name: z.string().max(256).optional(),
+  description: z.string().max(512).optional(),
+  mac: z.string().max(64).optional(),
+  mtu: z.number().int().positive().max(1_048_576).optional(),
   rxBytes: z.number().int().nonnegative(),
   txBytes: z.number().int().nonnegative(),
   rxPackets: z.number().int().nonnegative(),
@@ -198,6 +206,7 @@ export const SystemInventorySchema = z.object({
   bootTime: z.number().int().nonnegative().nullable(),
   timezone: z.string().max(128).nullable(),
   processCount: z.number().int().nonnegative().nullable(),
+  platform: z.string().max(32).optional(),
 })
 export type SystemInventory = z.infer<typeof SystemInventorySchema>
 
@@ -215,6 +224,8 @@ export const CollectorStateSchema = z.object({
   lastSuccessAt: z.number().int().nonnegative().nullable(),
   lastErrorAt: z.number().int().nonnegative().nullable(),
   lastError: z.string().max(512).nullable(),
+  supported: z.boolean().optional(),
+  reason: z.string().max(64).nullable().optional(),
 })
 export type CollectorState = z.infer<typeof CollectorStateSchema>
 
@@ -297,6 +308,7 @@ export const AnnouncementSchema = z.object({
     distributionVersion: z.string().max(128),
     kernel: z.string().max(256),
     arch: z.string().max(64),
+    platform: z.string().max(32).optional(),
   }),
   hardwareSummary: z.object({
     cpuModel: z.string().max(512).nullable(),
@@ -320,5 +332,14 @@ export const AnnouncementSchema = z.object({
   capabilities: z.array(z.string().max(64)).max(64).optional(),
   /** Actively applied managed overlay, if any. Optional for legacy agents. */
   activeMonitoringConfig: ActiveMonitoringConfigSchema.optional(),
+  /** Durable privileged helper update state reported for reconciliation. */
+  agentUpdate: z
+    .object({
+      requestId: z.string().min(8).max(128),
+      state: z.string().min(1).max(64),
+      version: z.string().max(64),
+      detail: z.string().max(512).optional(),
+    })
+    .optional(),
 })
 export type Announcement = z.infer<typeof AnnouncementSchema>

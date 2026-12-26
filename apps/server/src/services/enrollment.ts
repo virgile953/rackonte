@@ -14,6 +14,7 @@ import { changesOf } from '../db-utils.ts'
 import type { EventBus } from '../events.ts'
 import type { Logger } from '../logger.ts'
 import { assertExternalExecutionAllowed } from './execution.ts'
+import { normalizeMachineArchitecture, platformFromEnrollment } from './platform.ts'
 
 export interface EnrollmentInput {
   token: string
@@ -25,6 +26,7 @@ export interface EnrollmentInput {
   kernel: string
   agentVersion: string
   protocolVersion: number
+  platform?: string | null
 }
 
 export interface EnrollmentResult {
@@ -191,6 +193,11 @@ export class EnrollmentService {
         )
       }
 
+      const platform = platformFromEnrollment({ platform: input.platform, os: input.os })
+      const architecture =
+        platform === 'windows'
+          ? (normalizeMachineArchitecture(input.arch, platform) ?? input.arch)
+          : input.arch
       if (!existing) {
         tx.insert(machines)
           .values({
@@ -206,8 +213,9 @@ export class EnrollmentService {
             incidentGraceSeconds: DEFAULT_AVAILABILITY.incidentGraceSeconds,
             os: input.os,
             osVersion: input.osVersion,
+            platform,
             kernel: input.kernel,
-            architecture: input.arch,
+            architecture,
             agentVersion: input.agentVersion,
             protocolVersion: input.protocolVersion,
             monitoringEnabled: token.autoApprove,
@@ -223,8 +231,9 @@ export class EnrollmentService {
             hostname: input.hostname,
             os: input.os,
             osVersion: input.osVersion,
+            platform,
             kernel: input.kernel,
-            architecture: input.arch,
+            architecture,
             agentVersion: input.agentVersion,
             protocolVersion: input.protocolVersion,
             updatedAt: now,

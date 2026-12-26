@@ -252,6 +252,14 @@ describe('software update compatibility resolver', () => {
     expect(
       resolveAgentAvailability({ ...base, os: 'Windows', artifactAvailability: () => 'ready' })
         .state,
+    ).toBe('artifact_unavailable')
+    expect(
+      resolveAgentAvailability({
+        ...base,
+        os: 'Plan 9',
+        platform: undefined,
+        artifactAvailability: () => 'ready',
+      }).state,
     ).toBe('unsupported_platform')
     expect(
       resolveAgentAvailability({

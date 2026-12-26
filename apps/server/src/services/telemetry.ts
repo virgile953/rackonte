@@ -141,6 +141,9 @@ export class TelemetryService {
           memoryCachedBytes: snapshot.memory.cachedBytes,
           swapTotalBytes: snapshot.memory.swapTotalBytes,
           swapUsedBytes: snapshot.memory.swapUsedBytes,
+          memoryCommitUsedBytes: snapshot.memory.commitUsedBytes ?? null,
+          memoryCommitLimitBytes: snapshot.memory.commitLimitBytes ?? null,
+          memoryCommitPeakBytes: snapshot.memory.commitPeakBytes ?? null,
           netRxBps: netRates.rx,
           netTxBps: netRates.tx,
           diskReadBps: snapshot.disks.reduce((sum, disk) => sum + (disk.readBps ?? 0), 0),
@@ -168,6 +171,7 @@ export class TelemetryService {
             mount: filesystem.mount,
             fsType: filesystem.fsType,
             device: filesystem.device,
+            label: filesystem.label ?? null,
             totalBytes: filesystem.totalBytes,
             usedBytes: filesystem.usedBytes,
             availableBytes: filesystem.availableBytes,
@@ -218,6 +222,10 @@ export class TelemetryService {
               rxBps: iface.rxBps ?? null,
               txBps: iface.txBps ?? null,
               classification: iface.classification,
+              displayName: iface.name ?? null,
+              description: iface.description ?? null,
+              mac: iface.mac ?? null,
+              mtu: iface.mtu ?? null,
             })
             .run()
         }
@@ -228,6 +236,10 @@ export class TelemetryService {
             name: iface.interface,
             classification: iface.classification,
             addresses: iface.addresses,
+            displayName: iface.name ?? null,
+            description: iface.description ?? null,
+            mac: iface.mac ?? null,
+            mtu: iface.mtu ?? null,
             speedMbps: iface.speedMbps ?? null,
             linkUp: iface.linkUp ?? null,
             lastSeenAt: ctx.receivedAt,
@@ -237,6 +249,10 @@ export class TelemetryService {
             set: {
               classification: iface.classification,
               addresses: iface.addresses,
+              displayName: iface.name ?? null,
+              description: iface.description ?? null,
+              mac: iface.mac ?? null,
+              mtu: iface.mtu ?? null,
               speedMbps: iface.speedMbps ?? null,
               linkUp: iface.linkUp ?? null,
               lastSeenAt: ctx.receivedAt,
@@ -365,12 +381,15 @@ export class TelemetryService {
     let criticalFailure = false
     this.db.transaction((tx) => {
       for (const collector of collectors) {
-        if (critical.has(collector.key) && !collector.available) criticalFailure = true
+        const supported = collector.supported ?? true
+        if (critical.has(collector.key) && supported && !collector.available) criticalFailure = true
         tx.insert(machineCollectors)
           .values({
             machineId,
             key: collector.key,
             available: collector.available,
+            supported,
+            reason: collector.reason ?? null,
             detail: collector.detail ?? null,
             lastSuccessAt: collector.lastSuccessAt ?? null,
             lastErrorAt: collector.lastErrorAt ?? null,
@@ -381,6 +400,8 @@ export class TelemetryService {
             target: [machineCollectors.machineId, machineCollectors.key],
             set: {
               available: collector.available,
+              supported,
+              reason: collector.reason ?? null,
               detail: collector.detail ?? null,
               lastSuccessAt: collector.lastSuccessAt ?? null,
               lastErrorAt: collector.lastErrorAt ?? null,

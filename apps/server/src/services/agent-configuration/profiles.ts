@@ -243,17 +243,6 @@ export function previewProfile(
     const checked = validateMonitoringConfig(layerPlan.proposedConfig)
     const validationIssues: MonitoringValidationIssue[] = []
     if (!checked.ok) validationIssues.push(...checked.issues)
-    if (row.reportedSupportedCollectors) {
-      const supported = new Set(row.reportedSupportedCollectors)
-      const missing = layerPlan.proposedConfig.enabledCollectors.filter((id) => !supported.has(id))
-      if (missing.length > 0) {
-        validationIssues.push({
-          field: 'enabledCollectors',
-          code: 'unsupported_collector',
-          message: `This agent does not support collector(s): ${missing.join(', ')}`,
-        })
-      }
-    }
     const supports = supportsManagedConfig(machine)
     const online = isMachineOnline(machine)
     const revisionNeeded =
@@ -263,6 +252,11 @@ export function previewProfile(
         !row.desiredConfig)
     const newRevision = revisionNeeded ? row.desiredRevision + 1 : null
     const warnings: string[] = []
+    if (layerPlan.unsupportedCollectors.length > 0) {
+      warnings.push(
+        `Collectors unsupported on this machine were removed from the desired configuration: ${layerPlan.unsupportedCollectors.join(', ')}.`,
+      )
+    }
     if (!supports) {
       warnings.push(
         'This agent does not advertise monitoring_config.v1. Centralized configuration will not be delivered until the agent is upgraded.',
@@ -290,6 +284,9 @@ export function previewProfile(
       origins: layerPlan.proposedOrigins,
       validationIssues,
       warnings,
+      ...(layerPlan.unsupportedCollectors.length > 0
+        ? { unsupportedCollectors: [...layerPlan.unsupportedCollectors] }
+        : {}),
       supportsManagement: supports,
       online,
       unsupported: !supports,
@@ -464,19 +461,6 @@ export function updateProfile(
       })
       const checked = validateMonitoringConfig(layerPlan.proposedConfig)
       const issues: MonitoringValidationIssue[] = checked.ok ? [] : [...checked.issues]
-      if (row.reportedSupportedCollectors) {
-        const supported = new Set(row.reportedSupportedCollectors)
-        const missing = layerPlan.proposedConfig.enabledCollectors.filter(
-          (id) => !supported.has(id),
-        )
-        if (missing.length > 0) {
-          issues.push({
-            field: 'enabledCollectors',
-            code: 'unsupported_collector',
-            message: `This agent does not support collector(s): ${missing.join(', ')}`,
-          })
-        }
-      }
       if (issues.length > 0) {
         results.push({
           machineId: machine.id,

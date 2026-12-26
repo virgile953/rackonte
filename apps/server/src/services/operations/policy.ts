@@ -1,6 +1,11 @@
 import type { machines } from '@monitoring/database'
 import type { ActionDefinition } from '@monitoring/provisioning'
-import { evaluateMachineOperation, type PermissionDecision } from '../../security/permissions.ts'
+import {
+  evaluateMachineOperation,
+  type PermissionDecision,
+  permissionDenied,
+} from '../../security/permissions.ts'
+import { resolvePlatform } from '../platform.ts'
 import { OperationsError } from './errors.ts'
 
 export type MachineRow = typeof machines.$inferSelect
@@ -132,6 +137,27 @@ export function operationDecision(
   action: ActionDefinition,
   context: AvailabilityContext,
 ): PermissionDecision {
+  const platform = resolvePlatform({
+    platform: machine.platform,
+    os: machine.os,
+    capabilities: machine.capabilities,
+  })
+  if (action.executor === 'ssh' && platform !== 'linux') {
+    return permissionDenied(
+      'unsupported_platform',
+      'SSH management operations are supported only for Linux machines',
+      'configuration',
+      422,
+    )
+  }
+  if (action.id === 'agent.refresh_updates' && platform !== 'linux') {
+    return permissionDenied(
+      'unsupported_platform',
+      'System update collection is not supported on Windows machines',
+      'configuration',
+      422,
+    )
+  }
   return evaluateMachineOperation({
     machine,
     action,

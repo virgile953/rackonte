@@ -22,6 +22,7 @@ import {
   evaluateManagementEnabled,
 } from '../security/permissions.ts'
 import type { EnrollmentService } from './enrollment.ts'
+import { resolvePlatform } from './platform.ts'
 import { ProvisioningError } from './provisioning/errors.ts'
 import { ProvisioningHostKeys } from './provisioning/host-keys.ts'
 import { initialKeySteps, isValidKeyName } from './provisioning/keys.ts'
@@ -374,8 +375,28 @@ export class ProvisioningService {
     this.assertEnabled()
     const machine = this.db.select().from(machines).where(eq(machines.id, machineId)).get()
     if (!machine) throw new ProvisioningError('machine_not_found', 'Machine not found', 404)
+    if (
+      resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      }) !== 'linux'
+    ) {
+      throw new ProvisioningError(
+        'unsupported_platform',
+        'SSH agent provisioning and updates are supported only for Linux machines',
+        422,
+      )
+    }
     let release = this.db.select().from(agentReleases).where(eq(agentReleases.id, releaseId)).get()
     if (!release) throw new ProvisioningError('release_not_found', 'Agent release not found', 404)
+    if (release.platform !== 'linux') {
+      throw new ProvisioningError(
+        'unsupported_platform',
+        'SSH agent provisioning cannot deploy a non-Linux agent release',
+        422,
+      )
+    }
     if (options.action === 'agent.rollback') {
       if (!options.previousReleaseId) {
         throw new ProvisioningError(

@@ -1,5 +1,6 @@
 export * from './agent-configuration.ts'
 export * from './agent-configuration-dto.ts'
+export * from './agent-updates-dto.ts'
 export * from './dashboard.ts'
 export * from './dto.ts'
 export * from './enrollment.ts'

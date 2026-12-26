@@ -12,6 +12,7 @@ import type {
   MonitoringValidationIssue,
 } from '@monitoring/protocol'
 import { eq } from 'drizzle-orm'
+import { resolvePlatform } from '../platform.ts'
 import { AgentConfigurationError } from './common.ts'
 import { getDefaultsRow, type MachineRow, type ProfileRow, type StateRow } from './mappers.ts'
 import { resolveMonitoringConfig } from './resolver.ts'
@@ -93,6 +94,12 @@ export function layerContext(
     profileSettings !== undefined
       ? profileSettings
       : ((profile?.settings ?? null) as MonitoringConfigPatch | null)
+  const machine = ctx.db.select().from(machines).where(eq(machines.id, row.machineId)).get()
+  const platform = resolvePlatform({
+    platform: machine?.platform,
+    os: machine?.os,
+    capabilities: machine?.capabilities,
+  })
   return {
     global,
     profilePatch,
@@ -102,6 +109,8 @@ export function layerContext(
       global,
       profile: profilePatch,
       machine: row.overrides as MonitoringConfigPatch,
+      platform,
+      supportedCollectors: row.reportedSupportedCollectors,
     }),
     globalVersion: defaults?.version ?? 1,
     profileVersion: profile?.version ?? null,
@@ -125,6 +134,7 @@ export function buildPreviewDto(
     origins: Record<string, ConfigOrigin>
     validationIssues: MonitoringValidationIssue[]
     warnings: string[]
+    unsupportedCollectors?: string[]
     supports: boolean
     online: boolean
     expectedDelivery: MachineConfigurationPreviewDTO['expectedDelivery']
@@ -161,6 +171,9 @@ export function buildPreviewDto(
     origins: input.origins,
     validationIssues: input.validationIssues,
     warnings: input.warnings,
+    ...(input.unsupportedCollectors && input.unsupportedCollectors.length > 0
+      ? { unsupportedCollectors: [...input.unsupportedCollectors] }
+      : {}),
     supportsManagement: input.supports,
     online: input.online,
     unsupported: !input.supports,

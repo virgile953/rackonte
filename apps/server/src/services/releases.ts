@@ -8,6 +8,7 @@ import type {
   AgentUpdatePreviewDTO,
   FleetAgentMachineDTO,
 } from '@monitoring/protocol'
+import type { ReleasePlatform } from '@monitoring/shared/releases.ts'
 import {
   channelForVersion,
   compareSemVer,
@@ -17,6 +18,7 @@ import {
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import type { EventBus } from '../events.ts'
 import type { Logger } from '../logger.ts'
+import { resolvePlatform } from './platform.ts'
 
 interface ReleaseManifestEntry {
   version: string
@@ -28,6 +30,7 @@ interface ReleaseManifestEntry {
   notes?: string | null
   channel?: string
   artifactFile: string
+  platform?: string
 }
 
 interface ReleaseManifest {
@@ -45,15 +48,26 @@ interface ValidatedReleaseEntry extends ReleaseManifestEntry {
   channel: string
   notes: string | null
   artifactPath: string
+  platform: ReleasePlatform
 }
 
-function validateEntryMetadata(raw: unknown): { entry?: ReleaseManifestEntry; reason?: string } {
+function validateEntryMetadata(raw: unknown): {
+  entry?: ReleaseManifestEntry & { platform: ReleasePlatform }
+  reason?: string
+} {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { reason: 'not_object' }
   const value = raw as Record<string, unknown>
   if (typeof value.version !== 'string' || !isSemVer(value.version)) {
     return { reason: 'invalid_version' }
   }
   if (value.arch !== 'amd64' && value.arch !== 'arm64') return { reason: 'unsupported_arch' }
+  let platform: ReleasePlatform = 'linux'
+  if (value.platform !== undefined && value.platform !== null && value.platform !== '') {
+    if (value.platform !== 'linux' && value.platform !== 'windows') {
+      return { reason: 'unsupported_platform' }
+    }
+    platform = value.platform
+  }
   if (typeof value.checksum !== 'string' || !CHECKSUM_PATTERN.test(value.checksum.toLowerCase())) {
     return { reason: 'invalid_checksum' }
   }
@@ -103,6 +117,7 @@ function validateEntryMetadata(raw: unknown): { entry?: ReleaseManifestEntry; re
     entry: {
       version: value.version,
       arch: value.arch,
+      platform,
       checksum: value.checksum.toLowerCase(),
       sizeBytes: value.sizeBytes,
       protocolVersion: value.protocolVersion,
@@ -248,10 +263,11 @@ export class AgentReleaseService {
         continue
       }
       const entry = validated.entry
-      const identity = `${entry.version}:${entry.arch}`
+      const identity = `${entry.version}:${entry.platform}:${entry.arch}`
       if (seen.has(identity)) {
         this.logger.error('agent_release_manifest_duplicate', {
           version: entry.version,
+          platform: entry.platform,
           arch: entry.arch,
         })
         continue
@@ -261,6 +277,7 @@ export class AgentReleaseService {
       if (!artifactPath) {
         this.logger.warn('agent_release_artifact_invalid_path', {
           version: entry.version,
+          platform: entry.platform,
           arch: entry.arch,
         })
         continue
@@ -283,6 +300,7 @@ export class AgentReleaseService {
       if (before.stats.size !== BigInt(entry.sizeBytes)) {
         this.logger.error('agent_release_artifact_size_mismatch', {
           version: entry.version,
+          platform: entry.platform,
           arch: entry.arch,
           expected: entry.sizeBytes,
           actual: Number(before.stats.size),
@@ -325,6 +343,7 @@ export class AgentReleaseService {
         ...entry,
         notes: entry.notes ?? null,
         channel: entry.channel ?? 'stable',
+        platform: entry.platform,
         artifactPath,
       })
     }
@@ -337,6 +356,7 @@ export class AgentReleaseService {
           id: randomUUID(),
           version: entry.version,
           arch: entry.arch,
+          platform: entry.platform,
           checksum: entry.checksum,
           sizeBytes: entry.sizeBytes,
           protocolVersion: entry.protocolVersion,
@@ -347,7 +367,7 @@ export class AgentReleaseService {
           manifest: JSON.stringify({ ...entry, artifactFile: basename(entry.artifactFile) }),
         })
         .onConflictDoUpdate({
-          target: [agentReleases.version, agentReleases.arch],
+          target: [agentReleases.version, agentReleases.platform, agentReleases.arch],
           set: {
             checksum: entry.checksum,
             sizeBytes: entry.sizeBytes,
@@ -380,6 +400,7 @@ export class AgentReleaseService {
   registerVerifiedArtifact(input: {
     version: string
     arch: 'amd64' | 'arm64'
+    platform?: ReleasePlatform
     checksum: string
     sizeBytes: number
     protocolVersion: number
@@ -396,11 +417,16 @@ export class AgentReleaseService {
     if (process.env.NODE_ENV === 'production' && !this.signingPublicKey) {
       throw new Error('AGENT_SIGNING_PUBLIC_KEY is required to register verified agent releases')
     }
+    const platform: ReleasePlatform = input.platform ?? 'linux'
+    if (platform !== 'linux' && platform !== 'windows') {
+      throw new Error(`Unsupported agent release platform: ${String(platform)}`)
+    }
     const channel =
       input.channel === 'beta' || input.channel === 'legacy' ? input.channel : 'stable'
     const manifest = JSON.stringify({
       version: input.version,
       arch: input.arch,
+      platform,
       checksum: input.checksum.toLowerCase(),
       sizeBytes: input.sizeBytes,
       protocolVersion: input.protocolVersion,
@@ -416,6 +442,7 @@ export class AgentReleaseService {
         id: randomUUID(),
         version: input.version,
         arch: input.arch,
+        platform,
         checksum: input.checksum.toLowerCase(),
         sizeBytes: input.sizeBytes,
         protocolVersion: input.protocolVersion,
@@ -426,7 +453,7 @@ export class AgentReleaseService {
         manifest,
       })
       .onConflictDoUpdate({
-        target: [agentReleases.version, agentReleases.arch],
+        target: [agentReleases.version, agentReleases.platform, agentReleases.arch],
         set: {
           checksum: input.checksum.toLowerCase(),
           sizeBytes: input.sizeBytes,
@@ -562,10 +589,12 @@ export class AgentReleaseService {
       })
     const fleet = this.fleet()
     return releases.map((release) => {
+      const releasePlatform = normalizeReleasePlatform(release.platform)
       const installed = fleet.filter(
         (machine) =>
           machine.agentVersion === release.version &&
-          normalizeArch(machine.architecture) === release.arch,
+          normalizeArch(machine.architecture) === release.arch &&
+          machine.platform === releasePlatform,
       ).length
       const failedUpdates =
         this.db
@@ -579,11 +608,12 @@ export class AgentReleaseService {
             ),
           )
           .get()?.count ?? 0
-      const latest = this.latestCompatible(release.arch)
+      const latest = this.latestCompatible(release.arch, 1, releasePlatform)
       return {
         id: release.id,
         version: release.version,
         arch: release.arch,
+        platform: releasePlatform,
         checksum: release.checksum,
         sizeBytes: release.sizeBytes,
         protocolVersion: release.protocolVersion,
@@ -597,7 +627,9 @@ export class AgentReleaseService {
           latest?.id === release.id
             ? fleet.filter(
                 (machine) =>
-                  machine.updateAvailable && normalizeArch(machine.architecture) === release.arch,
+                  machine.updateAvailable &&
+                  normalizeArch(machine.architecture) === release.arch &&
+                  resolvePlatform(machine) === releasePlatform,
               ).length
             : 0,
         failedUpdates,
@@ -605,13 +637,51 @@ export class AgentReleaseService {
     })
   }
 
-  latestCompatible(arch: string, protocolVersion = 1) {
+  signedManifest(): string | null {
+    const manifestPath = join(this.artifactRoot, 'manifest.json')
+    if (!existsSync(manifestPath)) return null
+    try {
+      const raw = readFileSync(manifestPath, 'utf8')
+      const parsed = JSON.parse(raw) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+      const manifest = parsed as ReleaseManifest
+      if (!Array.isArray(manifest.releases)) return null
+      if (!this.verifyManifest(manifest)) return null
+      return raw
+    } catch {
+      return null
+    }
+  }
+
+  releaseForVersion(
+    version: string,
+    arch: string,
+    platform: ReleasePlatform = 'linux',
+    protocolVersion = 1,
+  ) {
+    return this.db
+      .select()
+      .from(agentReleases)
+      .where(
+        and(
+          eq(agentReleases.version, version),
+          eq(agentReleases.arch, normalizeArch(arch) ?? arch),
+          eq(agentReleases.platform, platform),
+          eq(agentReleases.channel, 'stable'),
+          eq(agentReleases.protocolVersion, protocolVersion),
+        ),
+      )
+      .get()
+  }
+
+  latestCompatible(arch: string, protocolVersion = 1, platform: ReleasePlatform = 'linux') {
     return this.db
       .select()
       .from(agentReleases)
       .where(
         and(
           eq(agentReleases.arch, normalizeArch(arch) ?? arch),
+          eq(agentReleases.platform, platform),
           eq(agentReleases.channel, 'stable'),
           eq(agentReleases.protocolVersion, protocolVersion),
         ),
@@ -634,7 +704,12 @@ export class AgentReleaseService {
       .orderBy(desc(provisioningJobs.createdAt))
       .all()
     return machineRows.map((machine) => {
-      const latest = this.latestCompatible(machine.architecture ?? '')
+      const platform = resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      })
+      const latest = this.latestCompatible(machine.architecture ?? '', 1, platform)
       const activeJob = active.find((job) => job.machineId === machine.id)
       const lastUpdate = updates.find((job) => job.machineId === machine.id)
       return {
@@ -646,6 +721,7 @@ export class AgentReleaseService {
         category: machine.category,
         tags: machine.tags,
         architecture: machine.architecture,
+        platform,
         agentVersion: machine.agentVersion,
         protocolVersion: machine.protocolVersion,
         latestCompatibleReleaseId: latest?.id ?? null,
@@ -657,7 +733,8 @@ export class AgentReleaseService {
         ),
         managementEnabled: machine.managementEnabled,
         sshConfigured: Boolean(
-          machine.managementEnabled &&
+          platform === 'linux' &&
+            machine.managementEnabled &&
             machine.sshHost &&
             machine.sshUsername &&
             machine.sshCredentialRef &&
@@ -681,9 +758,16 @@ export class AgentReleaseService {
     const eligible: FleetAgentMachineDTO[] = []
     const ineligible: Array<FleetAgentMachineDTO & { reason: string }> = []
     const offline: FleetAgentMachineDTO[] = []
+    const releasePlatform = normalizeReleasePlatform(release.platform)
     for (const machine of selected) {
-      if (normalizeArch(machine.architecture) !== release.arch) {
-        ineligible.push({ ...machine, reason: `Requires ${release.arch} agent` })
+      if (
+        normalizeArch(machine.architecture) !== release.arch ||
+        machine.platform !== releasePlatform
+      ) {
+        ineligible.push({
+          ...machine,
+          reason: `Requires ${releasePlatform}/${release.arch} agent`,
+        })
       } else if (machine.protocolVersion !== release.protocolVersion) {
         ineligible.push({
           ...machine,
@@ -712,9 +796,13 @@ export class AgentReleaseService {
     return this.db.select().from(agentReleases).where(eq(agentReleases.id, id)).get()
   }
 
-  latest(arch: string) {
-    return this.latestCompatible(arch)
+  latest(arch: string, platform: ReleasePlatform = 'linux') {
+    return this.latestCompatible(arch, 1, platform)
   }
+}
+
+export function normalizeReleasePlatform(platform: string | null | undefined): ReleasePlatform {
+  return platform === 'windows' ? 'windows' : 'linux'
 }
 
 export function normalizeArch(arch: string | null | undefined): string | null {

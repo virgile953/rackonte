@@ -280,6 +280,7 @@ export class AgentConfigurationService {
     origins: Record<string, ConfigOrigin>
     validationIssues: MonitoringValidationIssue[]
     warnings: string[]
+    unsupportedCollectors?: string[]
     supports: boolean
     online: boolean
     expectedDelivery: MachineConfigurationPreviewDTO['expectedDelivery']

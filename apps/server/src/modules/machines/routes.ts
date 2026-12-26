@@ -5,6 +5,7 @@ import type { AppEnv } from '../../auth/types.ts'
 import { ApiError } from '../../http/errors.ts'
 import { actorOf, normalizedArch } from '../../http/identity.ts'
 import type { AppDependencies } from '../../http/types.ts'
+import { resolvePlatform } from '../../services/platform.ts'
 import {
   latestProcessState,
   latestSnapshotBundle,
@@ -17,7 +18,12 @@ export function registerMachineRoutes(app: Hono<AppEnv>, deps: AppDependencies):
   const enrichedMachineDetail = (id: string) => {
     const row = services.machines.requireRow(id)
     const detail = services.machines.detail(id)
-    const latest = services.releases.latestCompatible(row.architecture ?? '')
+    const platform = resolvePlatform({
+      platform: row.platform,
+      os: row.os,
+      capabilities: row.capabilities,
+    })
+    const latest = services.releases.latestCompatible(row.architecture ?? '', 1, platform)
     const releases = services.releases.list()
     return {
       ...detail,
@@ -27,7 +33,8 @@ export function registerMachineRoutes(app: Hono<AppEnv>, deps: AppDependencies):
       wol: services.operations.wol(id),
       recentOperations: services.operations.listJobs(id, 25),
       availableAgentReleases: releases.filter(
-        (release) => release.arch === normalizedArch(row.architecture),
+        (release) =>
+          release.platform === platform && release.arch === normalizedArch(row.architecture),
       ),
       latestAgentRelease: latest
         ? (releases.find((release) => release.id === latest.id) ?? null)
@@ -85,6 +92,9 @@ export function registerMachineRoutes(app: Hono<AppEnv>, deps: AppDependencies):
         memoryCachedBytes: snapshot.memoryCachedBytes,
         swapTotalBytes: snapshot.swapTotalBytes,
         swapUsedBytes: snapshot.swapUsedBytes,
+        memoryCommitUsedBytes: snapshot.memoryCommitUsedBytes,
+        memoryCommitLimitBytes: snapshot.memoryCommitLimitBytes,
+        memoryCommitPeakBytes: snapshot.memoryCommitPeakBytes,
         storageUsedBytes: snapshot.storageUsedBytes,
         storageTotalBytes: snapshot.storageTotalBytes,
         storagePct: snapshot.storagePct,

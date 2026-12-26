@@ -108,7 +108,9 @@ export function privateNetworkGate(config: AppConfig) {
       '/api/v1/ready',
       '/api/v1/agents/enroll',
       '/api/v1/agents/download',
+      '/api/v1/agents/release-manifest',
       '/install.sh',
+      '/install.ps1',
     ]
     if (agentPaths.includes(path)) return next()
     const ip = c.get('clientIp')

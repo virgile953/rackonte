@@ -33,6 +33,7 @@ import {
   validateMonitoringConfig,
 } from '@monitoring/protocol'
 import { eq } from 'drizzle-orm'
+import { resolvePlatform } from '../platform.ts'
 import { effectiveAvailabilityWindows, effectiveHeartbeatMsForMachine } from './common.ts'
 import { configDigest, diffMonitoringConfigs, resolveMonitoringConfig } from './resolver.ts'
 
@@ -177,10 +178,17 @@ export function buildMachineConfigurationDto(
         .where(eq(agentConfigurationProfiles.id, row.profileId))
         .get()
     : undefined
+  const machinePlatform = resolvePlatform({
+    platform: machine.platform,
+    os: machine.os,
+    capabilities: machine.capabilities,
+  })
   const layers = resolveMonitoringConfig({
     global: (defaults?.settings ?? {}) as MonitoringConfigPatch,
     profile: (profile?.settings ?? null) as MonitoringConfigPatch | null,
     machine: row.overrides as MonitoringConfigPatch,
+    platform: machinePlatform,
+    supportedCollectors: row.reportedSupportedCollectors,
   })
   const supports = supportsManagedConfig(machine)
   const desiredConfig = row.mode === 'managed' ? parseStoredConfig(row.desiredConfig) : null
@@ -189,7 +197,13 @@ export function buildMachineConfigurationDto(
     row.mode === 'managed' && desiredConfig && appliedConfig
       ? diffMonitoringConfigs(appliedConfig, desiredConfig)
       : row.mode === 'managed' && desiredConfig && !appliedConfig
-        ? diffMonitoringConfigs(resolveMonitoringConfig({}).config, desiredConfig)
+        ? diffMonitoringConfigs(
+            resolveMonitoringConfig({
+              platform: machinePlatform,
+              supportedCollectors: row.reportedSupportedCollectors,
+            }).config,
+            desiredConfig,
+          )
         : []
   const collectorRows = db
     .select()
@@ -204,6 +218,8 @@ export function buildMachineConfigurationDto(
     collectors: collectorRows.map((collector) => ({
       key: collector.key,
       available: collector.available,
+      supported: collector.supported,
+      reason: collector.reason,
       detail: collector.detail,
       lastSuccessAt: collector.lastSuccessAt,
       lastErrorAt: collector.lastErrorAt,
@@ -241,7 +257,15 @@ export function buildMachineConfigurationDto(
     machineId: machine.id,
     machineName: machine.displayName,
     hostname: machine.hostname,
-    platform: { os: machine.os, architecture: machine.architecture },
+    platform: {
+      os: machine.os,
+      architecture: machine.architecture,
+      platform: resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      }),
+    },
     machineStatus: machine.status,
     agentVersion: machine.agentVersion,
     protocolVersion: machine.protocolVersion,
@@ -302,7 +326,15 @@ export function machineConfigSummary(
     machineId: machine.id,
     machineName: machine.displayName,
     hostname: machine.hostname,
-    platform: { os: machine.os, architecture: machine.architecture },
+    platform: {
+      os: machine.os,
+      architecture: machine.architecture,
+      platform: resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      }),
+    },
     machineStatus: machine.status,
     agentVersion: machine.agentVersion,
     protocolVersion: machine.protocolVersion,

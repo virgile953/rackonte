@@ -15,6 +15,7 @@ import {
   evaluateManagementEnabled,
   evaluateProvisioningEnabled,
 } from '../../../security/permissions.ts'
+import { resolvePlatform } from '../../platform.ts'
 import type { ProvisioningWorkerContext } from './context.ts'
 import type { ProvisioningJobRow } from './job-store.ts'
 
@@ -44,6 +45,18 @@ export async function runUpdate(
     }
     const machine = ctx.db.select().from(machines).where(eq(machines.id, machineId)).get()
     if (!machine) throw new ProvisionError('machine_missing', 'Machine no longer exists')
+    if (
+      resolvePlatform({
+        platform: machine.platform,
+        os: machine.os,
+        capabilities: machine.capabilities,
+      }) !== 'linux'
+    ) {
+      throw new ProvisionError(
+        'unsupported_platform',
+        'SSH agent updates are supported only for Linux machines',
+      )
+    }
     if (
       !machine.managementEnabled ||
       !machine.sshHost ||
@@ -97,16 +110,25 @@ export async function runUpdate(
       ? ctx.db.select().from(agentReleases).where(eq(agentReleases.id, row.releaseId)).get()
       : null
     if (!release) throw new ProvisionError('release_missing', 'Agent release not found')
+    if (release.platform !== 'linux') {
+      throw new ProvisionError('unsupported_platform', 'SSH updates require a Linux agent release')
+    }
     if (row.rolloutId) {
       const rollout = ctx.db.select().from(rollouts).where(eq(rollouts.id, row.rolloutId)).get()
       if (rollout?.options.grouped) {
         const expected = (
-          rollout.options.artifacts as Array<{ id: string; checksum: string; architecture: string }>
+          rollout.options.artifacts as Array<{
+            id: string
+            checksum: string
+            architecture: string
+            platform?: string
+          }>
         ).find((a) => a.id === release.id)
         const installed = rollout.options.installed as Record<string, string>
         if (
           expected?.checksum !== release.checksum ||
           expected.architecture !== release.arch ||
+          (expected.platform !== undefined && expected.platform !== release.platform) ||
           installed[machineId] !== machine.agentVersion
         )
           throw new ProvisionError(

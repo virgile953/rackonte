@@ -1,5 +1,5 @@
 import type { UpdateAvailabilityState } from '@monitoring/protocol'
-import type { ReleaseCatalogEntry } from '@monitoring/shared/releases.ts'
+import type { ReleaseCatalogEntry, ReleasePlatform } from '@monitoring/shared/releases.ts'
 import {
   channelAccepts,
   compareSemVer,
@@ -8,6 +8,7 @@ import {
   parseSemVer,
   type ReleaseChannel,
 } from '@monitoring/shared/semver.ts'
+import { looksLikeWindowsOs, normalizePlatform } from '../platform.ts'
 
 export interface ResolvedAvailability {
   latestVersion?: string | null
@@ -17,6 +18,9 @@ export interface ResolvedAvailability {
   compatible: boolean
   reasons: string[]
 }
+
+const LINUX_OS_PATTERN =
+  /linux|ubuntu|debian|alpine|fedora|centos|rhel|rocky|alma|arch|gentoo|suse|raspbian/
 
 export function normalizeArchitecture(
   architecture: string | null | undefined,
@@ -98,16 +102,18 @@ export function resolveServerAvailability(input: {
 export type ArtifactAvailability =
   'absent' | 'not_downloaded' | 'ready' | 'verification_failed' | 'failed'
 
-interface AgentInput {
+export interface AgentInput {
   installedVersion: string | null
   channel: ReleaseChannel
   architecture: string | null | undefined
   os: string | null | undefined
+  platform?: string | null
   protocolVersion: number | null | undefined
   installedServerVersion: string
   entries: ReleaseCatalogEntry[]
   artifactAvailability: (
     entry: ReleaseCatalogEntry,
+    platform: ReleasePlatform,
     architecture: 'amd64' | 'arm64',
   ) => ArtifactAvailability
 }
@@ -139,19 +145,23 @@ function resolveSingle(input: AgentInput): ResolvedAvailability {
       reasons: ['Agent version is not reported; enroll or reinstall the agent manually'],
     }
   }
-  const os = (input.os ?? 'linux').toLowerCase()
-  const isLinux =
-    !os.trim() ||
-    /linux|ubuntu|debian|alpine|fedora|centos|rhel|rocky|alma|arch|gentoo|suse|raspbian/.test(os)
-  if (!isLinux) {
-    return {
-      state: 'unsupported_platform',
-      release: null,
-      availableVersion: null,
-      compatible: false,
-      reasons: [
-        `Operating system ${input.os ?? 'unknown'} is not supported by available Linux agent releases`,
-      ],
+  const os = (input.os ?? '').toLowerCase()
+  let platform = normalizePlatform(input.platform)
+  if (!platform) {
+    if (!os.trim() || LINUX_OS_PATTERN.test(os)) {
+      platform = 'linux'
+    } else if (looksLikeWindowsOs(input.os)) {
+      platform = 'windows'
+    } else {
+      return {
+        state: 'unsupported_platform',
+        release: null,
+        availableVersion: null,
+        compatible: false,
+        reasons: [
+          `Operating system ${input.os ?? 'unknown'} is not supported by available agent releases`,
+        ],
+      }
     }
   }
   const architecture = normalizeArchitecture(input.architecture)
@@ -172,9 +182,11 @@ function resolveSingle(input: AgentInput): ResolvedAvailability {
       entry.component === 'agent' &&
       !entry.revokedAt &&
       channelAccepts(input.channel, entry.channel) &&
-      entry.platforms.includes('linux') &&
+      entry.platforms.includes(platform) &&
       entry.architectures.includes(architecture) &&
-      entry.artifacts.some((artifact) => artifact.architecture === architecture),
+      entry.artifacts.some(
+        (artifact) => artifact.platform === platform && artifact.architecture === architecture,
+      ),
   )
   if (!candidate) {
     return {
@@ -183,7 +195,7 @@ function resolveSingle(input: AgentInput): ResolvedAvailability {
       availableVersion: null,
       compatible: false,
       reasons: [
-        `No ${input.channel} agent release artifact is available for linux/${architecture}`,
+        `No ${input.channel} agent release artifact is available for ${platform}/${architecture}`,
       ],
     }
   }
@@ -239,14 +251,16 @@ function resolveSingle(input: AgentInput): ResolvedAvailability {
       reasons: [],
     }
   }
-  const availability = input.artifactAvailability(candidate, architecture)
+  const availability = input.artifactAvailability(candidate, platform, architecture)
   if (availability === 'absent') {
     return {
       state: 'artifact_unavailable',
       release: candidate,
       availableVersion: candidate.version,
       compatible: true,
-      reasons: [`No artifact metadata for linux/${architecture} in release ${candidate.version}`],
+      reasons: [
+        `No artifact metadata for ${platform}/${architecture} in release ${candidate.version}`,
+      ],
     }
   }
   if (availability === 'verification_failed') {
@@ -295,6 +309,9 @@ export interface DeploymentEligibilityInput {
   artifactReady: boolean
   compatible: boolean
   demoMode: boolean
+  platform?: string | null
+  /** Windows agents advertising commands + agent_update.v1 use the agent transport. */
+  agentUpdateCapable?: boolean
 }
 
 export interface DeploymentEligibility {
@@ -311,13 +328,28 @@ export function resolveDeploymentEligibility(
   input: DeploymentEligibilityInput,
 ): DeploymentEligibility {
   const reasons: string[] = []
+  const windows = normalizePlatform(input.platform) === 'windows'
   if (input.operatingMode === 'monitoring') reasons.push('operating_mode_monitoring')
+  if (windows && input.agentUpdateCapable) {
+    // Windows agents with agent_update.v1 use their authenticated outbound
+    // transport; no SSH configuration or provisioning worker is required.
+    if (!input.managementEnabled) {
+      reasons.push('update_management_disabled')
+      reasons.push('manual_installation_required')
+    }
+    if (!input.compatible) reasons.push('incompatible_release')
+    if (!input.artifactReady) reasons.push('verified_artifact_not_cached')
+    if (!input.online) reasons.push('machine_offline')
+    if (input.activeJobStatus) reasons.push('active_deployment_conflict')
+    return { eligible: reasons.length === 0, reasons }
+  }
   if (!input.provisioningEnabled) reasons.push('provisioning_disabled')
   if (!input.managementEnabled) reasons.push('update_management_disabled')
   if (!input.compatible) reasons.push('incompatible_release')
   if (!input.artifactReady) reasons.push('verified_artifact_not_cached')
   if (!input.online) reasons.push('machine_offline')
   if (!input.managementEnabled || !input.sshConfigured) reasons.push('manual_installation_required')
+  if (windows) reasons.push('manual_installation_required')
   if (input.activeJobStatus) reasons.push('active_deployment_conflict')
   return { eligible: reasons.length === 0, reasons }
 }

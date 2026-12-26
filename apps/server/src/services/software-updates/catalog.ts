@@ -1,10 +1,12 @@
 import { verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type {
+  ReleaseArchitecture,
   ReleaseCatalogArtifact,
   ReleaseCatalogEntry,
   ReleaseCatalogEnvelope,
   ReleaseCatalogPayload,
+  ReleasePlatform,
 } from '@monitoring/shared/releases.ts'
 import { RELEASE_CATALOG_SCHEMA_VERSION } from '@monitoring/shared/releases.ts'
 import {
@@ -23,7 +25,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-function validateArtifact(raw: unknown): ReleaseCatalogArtifact {
+function validateArtifact(raw: unknown, component: 'server' | 'agent'): ReleaseCatalogArtifact {
   if (!isRecord(raw)) {
     throw new SoftwareUpdateError(
       'invalid_catalog',
@@ -46,10 +48,17 @@ function validateArtifact(raw: unknown): ReleaseCatalogArtifact {
       422,
     )
   }
-  if (raw.platform !== 'linux') {
+  if (raw.platform !== 'linux' && raw.platform !== 'windows') {
     throw new SoftwareUpdateError(
       'unsupported_platform',
       `Release artifact ${name} targets unsupported platform "${String(raw.platform)}"`,
+      422,
+    )
+  }
+  if (component === 'server' && raw.platform !== 'linux') {
+    throw new SoftwareUpdateError(
+      'unsupported_platform',
+      `Server release artifact ${name} must target linux, not "${String(raw.platform)}"`,
       422,
     )
   }
@@ -129,7 +138,7 @@ function validateArtifact(raw: unknown): ReleaseCatalogArtifact {
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : `${name}`,
     name,
-    platform: 'linux',
+    platform: raw.platform as ReleasePlatform,
     architecture: raw.architecture,
     checksum: raw.checksum,
     sizeBytes: raw.sizeBytes,
@@ -194,16 +203,30 @@ function validateEntry(raw: unknown): ReleaseCatalogEntry {
     }
     return arch
   })
-  if (
-    !Array.isArray(raw.platforms) ||
-    raw.platforms.length === 0 ||
-    raw.platforms.some((p) => p !== 'linux')
-  ) {
+  if (!Array.isArray(raw.platforms) || raw.platforms.length === 0) {
     throw new SoftwareUpdateError(
       'unsupported_platform',
       `Release ${raw.version} has unsupported platforms`,
       422,
     )
+  }
+  const platforms: ReleasePlatform[] = []
+  for (const platform of raw.platforms) {
+    if (platform !== 'linux' && platform !== 'windows') {
+      throw new SoftwareUpdateError(
+        'unsupported_platform',
+        `Release ${raw.version} includes unsupported platform "${String(platform)}"`,
+        422,
+      )
+    }
+    if (raw.component === 'server' && platform !== 'linux') {
+      throw new SoftwareUpdateError(
+        'unsupported_platform',
+        `Server release ${raw.version} must target linux only`,
+        422,
+      )
+    }
+    if (!platforms.includes(platform)) platforms.push(platform)
   }
   if (!Array.isArray(raw.artifacts) || raw.artifacts.length === 0) {
     throw new SoftwareUpdateError(
@@ -212,12 +235,49 @@ function validateEntry(raw: unknown): ReleaseCatalogEntry {
       422,
     )
   }
-  const artifacts = raw.artifacts.map(validateArtifact)
+  const artifacts = raw.artifacts.map((artifact) =>
+    validateArtifact(artifact, raw.component as 'server' | 'agent'),
+  )
+  const artifactCoordinates = new Set<string>()
+  for (const artifact of artifacts) {
+    if (!platforms.includes(artifact.platform)) {
+      throw new SoftwareUpdateError(
+        'incomplete_release',
+        `Release ${raw.version} artifact ${artifact.name} targets unlisted platform ${artifact.platform}`,
+        422,
+      )
+    }
+    if (!architectures.includes(artifact.architecture)) {
+      throw new SoftwareUpdateError(
+        'incomplete_release',
+        `Release ${raw.version} artifact ${artifact.name} targets unlisted architecture ${artifact.architecture}`,
+        422,
+      )
+    }
+    const coordinate = `${artifact.platform}:${artifact.architecture}`
+    if (artifactCoordinates.has(coordinate)) {
+      throw new SoftwareUpdateError(
+        'invalid_catalog',
+        `Release ${raw.version} has duplicate artifact for ${artifact.platform}/${artifact.architecture}`,
+        422,
+      )
+    }
+    artifactCoordinates.add(coordinate)
+  }
   for (const architecture of architectures) {
     if (!artifacts.some((artifact) => artifact.architecture === architecture)) {
       throw new SoftwareUpdateError(
         'incomplete_release',
         `Release ${raw.version} lists architecture ${architecture} without an artifact`,
+        422,
+      )
+    }
+  }
+  for (const platform of platforms) {
+    if (!artifacts.some((artifact) => artifact.platform === platform)) {
+      throw new SoftwareUpdateError(
+        'incomplete_release',
+        `Release ${raw.version} lists platform ${platform} without an artifact`,
         422,
       )
     }
@@ -379,8 +439,8 @@ function validateEntry(raw: unknown): ReleaseCatalogEntry {
     publishedAt: raw.publishedAt,
     sourceRevision: raw.sourceRevision,
     notes: (notes as string | null | undefined) ?? null,
-    platforms: ['linux'],
-    architectures: [...new Set(architectures)],
+    platforms,
+    architectures: [...new Set(architectures)] as ReleaseArchitecture[],
     artifacts,
     minimumServerVersion: (minimumServerVersion as string | null | undefined) ?? null,
     protocolRange,

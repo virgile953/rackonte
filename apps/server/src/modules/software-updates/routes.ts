@@ -38,15 +38,33 @@ const preferencesPatchSchema = z
   })
   .strict()
 
+const releaseTargetSchema = z
+  .object({
+    platform: z.enum(['linux', 'windows']),
+    architecture: z.enum(['amd64', 'arm64']),
+  })
+  .strict()
+
 const releaseDownloadSchema = z
   .object({
     architectures: z
       .array(z.enum(['amd64', 'arm64']))
       .min(1)
-      .max(2),
+      .max(2)
+      .optional(),
+    platform: z.enum(['linux', 'windows']).optional(),
+    platforms: z
+      .array(z.enum(['linux', 'windows']))
+      .min(1)
+      .max(2)
+      .optional(),
+    targets: z.array(releaseTargetSchema).min(1).max(8).optional(),
     confirm: z.literal(true),
   })
   .strict()
+  .refine((value) => Boolean(value.targets?.length || value.architectures?.length), {
+    message: 'Select at least one release target or architecture',
+  })
 
 const prepareSchema = z
   .object({
@@ -145,11 +163,19 @@ export function registerSoftwareUpdateRoutes(app: Hono<AppEnv>, deps: AppDepende
           )
         }
         const body = parseBody(releaseDownloadSchema, await c.req.json())
+        let targets = body.targets
+        if (!targets && body.architectures) {
+          const platforms = body.platforms ?? (body.platform ? [body.platform] : ['linux'])
+          targets = body.architectures.flatMap((architecture) =>
+            [...new Set(platforms)].map((platform) => ({ platform, architecture })),
+          )
+        }
         return c.json(
           updates.acquireRelease({
             component,
             version: c.req.param('version'),
-            architectures: body.architectures,
+            ...(body.architectures ? { architectures: body.architectures } : {}),
+            ...(targets ? { targets } : {}),
             actor: actorOf(c),
           }),
           202,
@@ -402,27 +428,56 @@ export function registerSoftwareUpdateRoutes(app: Hono<AppEnv>, deps: AppDepende
             409,
           )
         }
+        const eligibleTargets = current.targets.filter((t) => t.deploymentEligible && t.releaseId)
+        const agentUpdateTargets = eligibleTargets.filter(
+          (t) => t.platform === 'windows' && t.agentUpdateCapable,
+        )
         const releaseByMachine = new Map(
-          current.targets
-            .filter((t) => t.deploymentEligible && t.releaseId)
+          eligibleTargets
+            .filter((t) => !(t.platform === 'windows' && t.agentUpdateCapable))
             .map((t) => [t.machineId, t.releaseId!]),
         )
-        const rollout = await services.rollouts.create({
-          name: body.name,
-          releaseId: current.releaseInventoryId,
-          releaseByMachine,
-          machineIds: [...releaseByMachine.keys()],
-          canaryMachineId: body.canaryMachineId ?? null,
-          stopOnFailure: body.stopOnFailure,
-          actor: actorOf(c),
-        })
+        if (releaseByMachine.size === 0 && agentUpdateTargets.length === 0) {
+          throw new SoftwareUpdateError(
+            'no_eligible_machines',
+            'None of the selected machines can receive this release',
+            422,
+          )
+        }
+        const rollout =
+          releaseByMachine.size > 0
+            ? await services.rollouts.create({
+                name: body.name,
+                releaseId: current.releaseInventoryId,
+                releaseByMachine,
+                machineIds: [...releaseByMachine.keys()],
+                canaryMachineId: body.canaryMachineId ?? null,
+                stopOnFailure: body.stopOnFailure,
+                actor: actorOf(c),
+              })
+            : null
+        const agentUpdateJobs = agentUpdateTargets.map((target) =>
+          services.agentUpdates.enqueueJob({
+            machineId: target.machineId,
+            operation: 'update',
+            version: body.version,
+            actor: actorOf(c),
+          }),
+        )
         services.audit.log(
           { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
           'software_updates.agent_updates.apply',
-          { type: 'rollout', id: rollout.id },
-          { version: body.version, machines: body.machineIds?.length ?? current.targets.length },
+          rollout
+            ? { type: 'rollout', id: rollout.id }
+            : { type: 'agent_update_job', id: agentUpdateJobs[0]?.id ?? null },
+          {
+            version: body.version,
+            machines: body.machineIds?.length ?? current.targets.length,
+            rolloutMachines: releaseByMachine.size,
+            agentUpdateMachines: agentUpdateJobs.length,
+          },
         )
-        return c.json({ rollout, preview: current }, 201)
+        return c.json({ rollout, agentUpdateJobs, preview: current }, 201)
       } catch (error) {
         return translate(error)
       }

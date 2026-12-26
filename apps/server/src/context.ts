@@ -5,6 +5,7 @@ import { EventBus } from './events.ts'
 import type { Logger } from './logger.ts'
 import { AgentCommandService } from './services/agent-commands.ts'
 import { AgentConfigurationService } from './services/agent-configuration/service.ts'
+import { AgentUpdatesService } from './services/agent-updates/service.ts'
 import { AggregationService } from './services/aggregation.ts'
 import { AlertEngine } from './services/alerts.ts'
 import { AnalyticsService } from './services/analytics.ts'
@@ -60,6 +61,7 @@ export interface ServiceContainer {
   operations: OperationsService
   rollouts: RolloutService
   softwareUpdates: SoftwareUpdatesService
+  agentUpdates: AgentUpdatesService
 }
 
 export function createServices(input: {
@@ -119,6 +121,17 @@ export function createServices(input: {
       createCacheDirectories: input.role !== 'provisioner',
     },
   )
+  const agentUpdates = new AgentUpdatesService(
+    db,
+    config,
+    commands,
+    releases,
+    softwareUpdates,
+    audit,
+    bus,
+    logger,
+  )
+  commands.addCompletionListener((completion) => agentUpdates.onCommandCompletion(completion))
 
   return {
     config,
@@ -151,5 +164,6 @@ export function createServices(input: {
     operations,
     rollouts,
     softwareUpdates,
+    agentUpdates,
   }
 }

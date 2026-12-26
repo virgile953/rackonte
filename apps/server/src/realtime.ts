@@ -23,6 +23,7 @@ import { MAX_QUEUED_BYTES, safeSend } from './realtime/send.ts'
 import type { AgentSocketData, DashboardSocketData, SocketData } from './realtime/types.ts'
 import type { AgentCommandService } from './services/agent-commands.ts'
 import type { AgentConfigurationService } from './services/agent-configuration/service.ts'
+import type { AgentUpdatesService } from './services/agent-updates/service.ts'
 import type { IncidentService } from './services/incidents.ts'
 import type { LatencyService } from './services/latency.ts'
 import type { MachineService } from './services/machines.ts'
@@ -50,6 +51,7 @@ export class RealtimeHub {
     private readonly speedtests: SpeedtestService,
     private readonly bus: EventBus,
     private readonly logger: Logger,
+    private readonly agentUpdates?: AgentUpdatesService,
   ) {
     this.agentSessions = new AgentSessionStore(db)
     this.subscribe()
@@ -621,6 +623,19 @@ export class RealtimeHub {
       },
       now,
     )
+    try {
+      this.agentUpdates?.handleAnnouncement({
+        machineId: machine.id,
+        agentVersion: message.agentVersion,
+        report: message.agentUpdate ?? null,
+        at: now,
+      })
+    } catch (error) {
+      this.logger.warn('agent_update.reconcile_failed', {
+        machineId: machine.id,
+        error: error instanceof Error ? error.message : String(error),
+      })
+    }
     this.agentSessions.endReplaced(machine.id, machine.sessionId, now)
     this.agentSessions.announce(
       machine.id,
@@ -667,6 +682,16 @@ export class RealtimeHub {
     const helloAccepted = this.sendAgent(ws, hello)
     if (snapshot) {
       this.agentConfiguration.delivery.confirmHello(machine.id, snapshot, helloAccepted, now)
+    }
+    if (helloAccepted) {
+      try {
+        this.agentUpdates?.confirmAgentSession(machine.id, message.agentVersion, now)
+      } catch (error) {
+        this.logger.warn('agent_update.confirm_failed', {
+          machineId: machine.id,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
     }
     this.sendLatencyPlan(machine.id)
     if (message.capabilities?.includes('commands')) this.commands.pendingFor(machine.id)
