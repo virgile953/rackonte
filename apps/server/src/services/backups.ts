@@ -10,12 +10,15 @@ import { desc, eq } from 'drizzle-orm'
 import type { AppConfig } from '../config.ts'
 import type { Logger } from '../logger.ts'
 import { type BackupS3Uploader, createBackupS3Uploader } from './backup-s3.ts'
+import { type EffectiveBackupSettings, getEffectiveBackupSettings } from './backup-settings.ts'
 import { assertExternalExecutionAllowed } from './execution.ts'
 import type { IncidentService } from './incidents.ts'
 
 export class BackupService {
   private timer: ReturnType<typeof setInterval> | null = null
+  private initialTimer: ReturnType<typeof setTimeout> | null = null
   private running = false
+  private readonly s3Override: BackupS3Uploader | null | undefined
 
   constructor(
     private readonly db: AppDatabase,
@@ -23,8 +26,12 @@ export class BackupService {
     private readonly config: AppConfig,
     private readonly incidents: IncidentService,
     private readonly logger: Logger,
-    private readonly s3: BackupS3Uploader | null = createBackupS3Uploader(config),
+    s3?: BackupS3Uploader | null,
   ) {
+    // `undefined` means resolve the uploader from effective settings on each
+    // run; an explicit uploader or null preserves constructor injection for
+    // tests and custom deployments.
+    this.s3Override = s3
     mkdirSync(config.backupsDir, { recursive: true, mode: 0o700 })
     try {
       chmodSync(config.backupsDir, 0o700)
@@ -33,20 +40,54 @@ export class BackupService {
     }
   }
 
-  start(): void {
-    if (this.timer) return
-    const intervalMs = Math.max(1, this.config.backupScheduleHours) * 3_600_000
+  private settings(): EffectiveBackupSettings {
+    return getEffectiveBackupSettings(this.db, this.config, this.logger)
+  }
+
+  private uploaderFor(settings: EffectiveBackupSettings): BackupS3Uploader | null {
+    if (this.s3Override !== undefined) return this.s3Override
+    return createBackupS3Uploader({
+      backupS3Enabled: settings.s3Enabled,
+      backupS3Bucket: settings.s3Bucket ?? undefined,
+      backupS3Endpoint: settings.s3Endpoint ?? undefined,
+      backupS3Region: settings.s3Region ?? undefined,
+      backupS3AccessKeyId: settings.s3AccessKeyId ?? undefined,
+      backupS3SecretAccessKey: settings.s3SecretAccessKey ?? undefined,
+      backupS3VirtualHostedStyle: settings.s3VirtualHostedStyle,
+    })
+  }
+
+  private schedule(): void {
+    const intervalMs = Math.max(1, this.settings().scheduleHours) * 3_600_000
     this.timer = setInterval(() => void this.create('scheduled'), intervalMs)
     this.timer.unref?.()
-    setTimeout(() => {
+  }
+
+  start(): void {
+    if (this.timer) return
+    this.schedule()
+    this.initialTimer = setTimeout(() => {
+      this.initialTimer = null
+      const intervalMs = Math.max(1, this.settings().scheduleHours) * 3_600_000
       const latest = this.list(1)[0]
       if (!latest || Date.now() - latest.createdAt > intervalMs) void this.create('scheduled')
-    }, 120_000).unref?.()
+    }, 120_000)
+    this.initialTimer.unref?.()
+  }
+
+  /** Applies updated schedule settings without restarting the server. */
+  reconfigure(): void {
+    if (!this.timer) return
+    clearInterval(this.timer)
+    this.timer = null
+    this.schedule()
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer)
+    if (this.initialTimer) clearTimeout(this.initialTimer)
     this.timer = null
+    this.initialTimer = null
   }
 
   list(limit = 50): BackupDTO[] {
@@ -178,11 +219,13 @@ export class BackupService {
    * local backup, which remains the restore source.
    */
   private async uploadToS3(id: string, filePath: string): Promise<void> {
-    if (!this.s3) return
-    const key = `${this.config.backupS3Prefix}${basename(filePath)}`
+    const settings = this.settings()
+    const uploader = this.uploaderFor(settings)
+    if (!uploader) return
+    const key = `${settings.s3Prefix}${basename(filePath)}`
     try {
       assertExternalExecutionAllowed(this.config, 'backup-s3')
-      await this.s3.upload(key, filePath)
+      await uploader.upload(key, filePath)
       this.db.update(backups).set({ s3Key: key, s3Error: null }).where(eq(backups.id, id)).run()
       this.incidents.resolve('backup-s3:central', 'Offsite backup upload completed.')
       this.logger.info('backup.s3.uploaded', { id, key })
@@ -205,27 +248,29 @@ export class BackupService {
   }
 
   /**
-   * Keeps the `backupLocalKeep` newest backups as local files. Verified
+   * Keeps the effective `localKeep` newest backups as local files. Verified
    * backups outside that window with a successful offsite copy lose their
    * local file but keep their row as the index for restoring from the
    * bucket. Backups without an offsite copy are only dropped once they are
-   * older than `backupRetentionDays`, since the local file is their only
-   * copy.
+   * older than the effective `retentionDays`, since the local file is their
+   * only copy.
    */
   prune(): void {
-    const cutoff = Date.now() - this.config.backupRetentionDays * 86_400_000
+    const settings = this.settings()
+    const uploader = this.uploaderFor(settings)
+    const cutoff = Date.now() - settings.retentionDays * 86_400_000
     const keep = new Set(
       this.db
         .select()
         .from(backups)
         .orderBy(desc(backups.createdAt))
-        .limit(this.config.backupLocalKeep)
+        .limit(settings.localKeep)
         .all()
         .map((row) => row.id),
     )
     for (const row of this.db.select().from(backups).all()) {
       if (keep.has(row.id) || row.status !== 'verified') continue
-      if (row.s3Key && this.s3) {
+      if (row.s3Key && uploader) {
         try {
           if (existsSync(row.path)) unlinkSync(row.path)
         } catch (error) {

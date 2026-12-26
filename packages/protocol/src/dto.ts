@@ -476,6 +476,28 @@ export interface BackupDTO {
   s3Error: string | null
 }
 
+/**
+ * Backup configuration exposed through the settings API.
+ *
+ * The S3 secret access key is write-only: GET responses only report whether a
+ * secret is configured. Values come from the stored database configuration when
+ * present, otherwise from the server environment (`source: 'environment'`).
+ */
+export interface BackupSettingsDTO {
+  scheduleHours: number
+  retentionDays: number
+  localKeep: number
+  s3Enabled: boolean
+  s3Endpoint: string | null
+  s3Region: string | null
+  s3Bucket: string | null
+  s3AccessKeyId: string | null
+  s3SecretAccessKeyConfigured: boolean
+  s3Prefix: string
+  s3VirtualHostedStyle: boolean
+  source: 'environment' | 'database'
+}
+
 export interface AppSettingsDTO {
   general: {
     instanceName: string
@@ -503,6 +525,7 @@ export interface AppSettingsDTO {
     sessionExpiryDays: number
   }
   speedtest: SpeedtestSettingsDTO
+  backups: BackupSettingsDTO
 }
 
 export interface EnrollmentTokenDTO {

@@ -33,6 +33,7 @@ const DOMAIN_ERROR_NAMES = new Set([
   'SpeedtestError',
   'RolloutError',
   'DemoModeError',
+  'BackupSettingsError',
 ])
 
 export function registerErrorHandler(app: Hono<AppEnv>, logger: Logger): void {

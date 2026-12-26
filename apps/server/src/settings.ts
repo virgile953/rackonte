@@ -40,6 +40,20 @@ export const DEFAULT_SETTINGS: AppSettingsDTO = {
     sessionExpiryDays: 7,
   },
   speedtest: DEFAULT_SPEEDTEST_SETTINGS,
+  backups: {
+    scheduleHours: 24,
+    retentionDays: 14,
+    localKeep: 3,
+    s3Enabled: false,
+    s3Endpoint: null,
+    s3Region: null,
+    s3Bucket: null,
+    s3AccessKeyId: null,
+    s3SecretAccessKeyConfigured: false,
+    s3Prefix: '',
+    s3VirtualHostedStyle: false,
+    source: 'environment',
+  },
 }
 
 type Section = keyof AppSettingsDTO
@@ -48,6 +62,8 @@ export interface DefaultSettingsOptions {
   /** Public dashboard URL advertised to agents and used in generated commands. */
   publicUrl: string
   instanceName?: string
+  /** Environment-derived backup defaults; persisted database settings still win. */
+  backups?: AppSettingsDTO['backups']
 }
 
 /**
@@ -62,6 +78,7 @@ export function createDefaultSettings(options: DefaultSettingsOptions): AppSetti
       instanceName: options.instanceName ?? DEFAULT_SETTINGS.general.instanceName,
       publicUrl: options.publicUrl,
     },
+    backups: options.backups ?? DEFAULT_SETTINGS.backups,
   }
 }
 
@@ -89,6 +106,31 @@ export function getSettings(
         ...(storedSpeedtest.retry ?? {}),
       },
     },
+    backups: settingsBackups(db, defaults.backups),
+  }
+}
+
+/**
+ * Stored backup settings win over environment defaults. The stored row omits
+ * the write-only secret indicator, so it is derived from the encrypted secret
+ * row's presence.
+ */
+function settingsBackups(
+  db: AppDatabase,
+  defaults: AppSettingsDTO['backups'],
+): AppSettingsDTO['backups'] {
+  const row = db.select().from(appSettings).where(eq(appSettings.key, 'backups')).get()
+  if (!row || typeof row.value !== 'object' || row.value === null) return defaults
+  const secretRow = db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.key, 'backups.s3-secret'))
+    .get()
+  return {
+    ...defaults,
+    ...(row.value as Partial<AppSettingsDTO['backups']>),
+    s3SecretAccessKeyConfigured: Boolean(secretRow),
+    source: 'database',
   }
 }
 
@@ -128,6 +170,9 @@ export function saveSettings(
 
 export function seedSettings(db: AppDatabase, defaults: AppSettingsDTO = DEFAULT_SETTINGS): void {
   for (const section of Object.keys(defaults) as Section[]) {
+    // Backup settings stay environment-derived until a user saves them through
+    // the settings API; seeding them would freeze environment defaults in the DB.
+    if (section === 'backups') continue
     const exists = db.select().from(appSettings).where(eq(appSettings.key, section)).get()
     if (!exists) {
       db.insert(appSettings).values({ key: section, value: defaults[section] }).run()

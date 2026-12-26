@@ -15,6 +15,11 @@ import { ApiError } from '../../http/errors.ts'
 import { actorOf } from '../../http/identity.ts'
 import type { AppDependencies } from '../../http/types.ts'
 import { parseBody } from '../../http/validation.ts'
+import {
+  type BackupSettingsPatch,
+  getBackupSettings,
+  saveBackupSettings,
+} from '../../services/backup-settings.ts'
 import { getSettings, saveSettingsSection } from '../../settings.ts'
 
 const sectionSchemas: Record<keyof AppSettingsDTO, z.ZodType<unknown>> = {
@@ -109,18 +114,55 @@ const sectionSchemas: Record<keyof AppSettingsDTO, z.ZodType<unknown>> = {
       trustedPrivateCidrs: z.array(z.string().trim().min(1).max(64)).max(100),
     })
     .partial(),
+  backups: z
+    .object({
+      scheduleHours: z.number().int().min(1).max(8760),
+      retentionDays: z.number().int().min(1).max(3650),
+      localKeep: z.number().int().min(1).max(365),
+      s3Enabled: z.boolean(),
+      s3Endpoint: z.string().trim().max(2048).nullable(),
+      s3Region: z.string().trim().max(128).nullable(),
+      s3Bucket: z.string().trim().max(255).nullable(),
+      s3AccessKeyId: z.string().trim().max(255).nullable(),
+      s3SecretAccessKey: z.string().max(1024).nullable(),
+      s3Prefix: z.string().trim().max(512),
+      s3VirtualHostedStyle: z.boolean(),
+    })
+    .partial(),
 }
 
 export function registerSettingsRoutes(app: Hono<AppEnv>, deps: AppDependencies): void {
   const { services } = deps
 
-  app.get('/api/v1/settings', (c) => c.json(getSettings(services.db)))
+  const effectiveSettings = () => ({
+    ...getSettings(services.db),
+    backups: getBackupSettings(services.db, services.config, services.logger),
+  })
+
+  app.get('/api/v1/settings', (c) => c.json(effectiveSettings()))
 
   app.patch('/api/v1/settings/:section', requireAdmin(), requireFreshSession(), async (c) => {
     const section = c.req.param('section') as keyof AppSettingsDTO
     if (!(section in sectionSchemas))
       throw new ApiError(404, 'not_found', 'Unknown settings section')
     const patch = parseBody(sectionSchemas[section], await c.req.json()) as Record<string, unknown>
+    if (section === 'backups') {
+      const saved = saveBackupSettings(
+        services.db,
+        services.config,
+        patch as unknown as BackupSettingsPatch,
+        actorOf(c),
+        services.logger,
+      )
+      services.backups.reconfigure()
+      services.audit.log(
+        { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+        'settings.updated',
+        { type: 'settings', id: section },
+        { fields: Object.keys(patch) },
+      )
+      return c.json(saved)
+    }
     const current = getSettings(services.db)[section]
     const merged = { ...current, ...patch }
     if (section === 'general') {

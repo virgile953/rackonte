@@ -1,4 +1,13 @@
-import type { AppConfig } from '../config.ts'
+/** Minimal S3 connection fields shared by AppConfig and stored backup settings. */
+export interface BackupS3Config {
+  backupS3Enabled: boolean
+  backupS3Bucket?: string | undefined
+  backupS3Endpoint?: string | undefined
+  backupS3Region?: string | undefined
+  backupS3AccessKeyId?: string | undefined
+  backupS3SecretAccessKey?: string | undefined
+  backupS3VirtualHostedStyle: boolean
+}
 
 /**
  * Optional S3-compatible offsite storage for verified backups.
@@ -14,7 +23,7 @@ export interface BackupS3Uploader {
   remove(key: string): Promise<void>
 }
 
-export function createBackupS3Uploader(config: AppConfig): BackupS3Uploader | null {
+export function createBackupS3Uploader(config: BackupS3Config): BackupS3Uploader | null {
   if (!config.backupS3Enabled || !config.backupS3Bucket) return null
   const client = new Bun.S3Client({
     bucket: config.backupS3Bucket,
