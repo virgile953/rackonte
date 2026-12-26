@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1798313037683,
+    "generatedAt": 1798324774968,
     "releases": [
       {
         "component": "agent",
@@ -48,6 +48,64 @@
         },
         "databaseMigration": null,
         "upgradeNotes": "# Rackonte Agent 0.8.0\n\n## Added\n\n- Added the capability-gated `self_uninstall` agent command. Agents advertise the optional\n  `self-uninstall` capability only when the installer-provided root helper and systemd path unit\n  are present and `localRestrictions.disableRemoteManagement` is not enabled.\n- A `self_uninstall` command writes a marker under the agent data directory\n  (`/var/lib/monitoring-agent/uninstall-request`). The root\n  `rackonte-agent-uninstall.path` unit invokes the helper, which waits briefly so the command\n  acknowledgement reaches the server, then stops and disables the agent service and removes the\n  service/alias/path units, binary, symlinks, helper directory, configuration, data directory and\n  `monitoring-agent` service account. The agent itself remains unprivileged.\n- The updated installer and SSH provisioning install the root helper at\n  `/usr/local/lib/rackonte-agent/uninstall-agent` along with\n  `rackonte-agent-uninstall.service` and `rackonte-agent-uninstall.path`.\n\n## Compatibility\n\n- Agent version `0.8.0` on the stable channel for Linux AMD64 and ARM64.\n- Agent protocol `1`; compatible with Rackonte Server `0.3.0` and existing enrolled machine\n  identities, credentials, local configuration and local restrictions.\n- No database migration or server API change is required for the agent itself. Server `0.3.0`\n  requires the agent to advertise both `commands` and `self-uninstall` before sending the command;\n  older agents and agents without the helper continue working normally and are eligible for the\n  explicit server-side local-only removal fallback.\n- A normal binary update does not install the helper or its systemd units. Existing hosts must be\n  provisioned/installed with the updated installer (or have the helper files and units installed\n  manually and the path unit enabled) before `self-uninstall` is advertised.\n- `localRestrictions.disableRemoteManagement: true` rejects remote self-uninstall locally and hides\n  the `self-uninstall` capability.\n\n## Upgrade instructions\n\n1. Download and verify the required Linux AMD64 or ARM64 `0.8.0` artifact from the signed release\n   inventory.\n2. Deploy it to selected eligible machines through the existing rollout or SSH provisioning\n   workflow. Keep the existing `/etc/monitoring-agent/agent.json` identity, credentials and local\n   configuration.\n3. To enable dashboard self-uninstall on existing machines, install the new helper and units from\n   the updated installer/provisioning flow (or manually install\n   `/usr/local/lib/rackonte-agent/uninstall-agent`,\n   `/etc/systemd/system/rackonte-agent-uninstall.service` and\n   `/etc/systemd/system/rackonte-agent-uninstall.path` as root, then enable `--now` the path unit).\n4. Verify `monitoring-agent --version` reports `0.8.0` and inspect the machine capabilities in the\n   dashboard; `self-uninstall` should appear only when the helper is installed and remote management\n   is not locally disabled.\n5. The helper intentionally purges the host agent configuration, buffered data and service account\n   when a server-initiated self-uninstall is acknowledged. Use the dashboard's **Delete locally\n   only** option if the agent should remain installed.\n\n## Rollback considerations\n\nRetain the previously verified `0.7.0` agent artifact before rolling out. If needed, use the\nexisting agent rollout rollback workflow to return eligible machines to `0.7.0`; machine identity,\ncredentials and local configuration are preserved. The helper units may remain installed after a\nbinary rollback but are inert because `0.7.0` neither advertises nor writes the marker for\n`self_uninstall`.\n",
+        "rollbackNotes": "Roll back through the existing rollout mechanism to a previously verified agent release.",
+        "signingKeyId": "ed25519:d29560bdd9437f40"
+      },
+      {
+        "component": "agent",
+        "version": "0.9.0",
+        "channel": "stable",
+        "releaseId": "agent-0.9.0-e2249c844a4c",
+        "publishedAt": 1798324191000,
+        "sourceRevision": "e2249c844a4ca2a2d76bc07cda5188684e48d2b5",
+        "notes": "# Rackonte Agent 0.9.0\n\nAgent 0.9.0 adds native Windows (`amd64`) support alongside Linux `amd64`/`arm64`; protocol `1`/API `v1` unchanged.\n\n## Added\n\n- Native `monitoring-agent-windows-amd64.exe` shares the `agent.json` schema and protocol `1` contract with Linux; Linux paths/systemd are unchanged.\n- Windows services `RackonteAgent` (default `NT SERVICE\\RackonteAgent`) and `RackonteAgentUpdater` (LocalSystem helper). CLI adds `service install|start|stop|restart|status|uninstall [--purge]`, `doctor [--json]`, stdin-only `enroll`, `--check-config`, `--version`.\n- Native Windows collectors: CPU, memory, disk I/O, network, filesystems, processes, hardware and read-only SCM services (existing `systemd` key). Disk I/O uses `IOCTL_DISK_PERFORMANCE` with locale-independent PDH `PhysicalDisk(*)` fallback and split read/write IOPS, latency, activity and queue length. Additive metadata covers interface details, filesystem labels and commit memory (migrations `0016`, `0017`).\n- Collector states add `supported`/`reason` codes. Windows supports every key except `updates`; unavailable collectors report explicit reasons without fabricated zeros or warning loops.\n- Optional integrations: native ICMP latency, iPerf3 in kill-on-close Job Objects, Docker named pipe, Tailscale discovery, optional `nvidia-smi` GPU and best-effort LibreHardwareMonitor WMI temperatures. Nothing is auto-installed.\n- Protected `agent.json` ACLs, atomic replacement, hidden children, rotated redacted logs, Event Log source `RackonteAgent` and secret-free doctor output.\n- Capability-gated `agent_update.v1` and `self_uninstall`: strict requests, Ed25519 metadata plus SHA-256/size/version/platform/arch checks, helper-only verified snapshots/backups, single local-failure restore, confirmation-timeout handling and explicit rollback. Remote management is off by default.\n- Signed `/install.ps1` installer validates TLS, signed metadata and checksums, installs protected services (LocalSystem fallback requires explicit opt-in), enrolls via stdin and preserves identity/configuration. No Authenticode signature is claimed; release tooling, not the installer, validates PE32+ structure.\n\n## Compatibility and limitations\n\n- Targets: Linux `amd64`/`arm64`, Windows `amd64`; protocol `1`; API `v1`. Windows requires Server `0.5.0+` and migration `0017_windows_disk_metrics`; existing protocol-1 Linux agents remain compatible.\n- Windows OS package updates are unsupported (`updates`: `supported=false, reason=unsupported-platform`). Windows ARM64, Linux apt/systemd/SSH actions and arbitrary service control are unavailable. SMART is unavailable; GPU/temperature/Docker/Tailscale/iPerf3 require existing providers or executables.\n- Remote Windows update/rollback/self-uninstall require the operational helper, capabilities, per-machine remote management and local policy allowing remote management.\n- Validation/limitations are in `docs/windows-agent.md` and `docs/limitations.md`. Verify the released checksum before rollout.\n\n## Upgrade and rollback\n\n- Linux: deploy signed `0.9.0` artifacts via rollout or SSH provisioning; identity, credentials and configuration are preserved.\n- Windows: install on Server `0.5.0+` with the signed installer or upgrade via `agent_update.v1`; preserve `%ProgramData%\\Rackonte\\Agent\\agent.json` and verify `monitoring-agent.exe --version` reports `0.9.0` and matches the signed checksum.\n- Enable per-machine remote management only where needed; keep `localRestrictions.disableRemoteManagement` for local-only control. Confirm telemetry, collector states, services, logs and optional integrations in the dashboard and `monitoring-agent doctor`.\n- Retain verified Linux `0.8.0` and prior Windows `0.9.x` artifacts. Linux can roll back via rollout; Windows requires a retained verified Windows release or signed reinstall. Rolling back removes remote Windows update/self-uninstall while local monitoring continues.\n",
+        "platforms": [
+          "linux",
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-agent-linux-amd64-amd64",
+            "name": "monitoring-agent-linux-amd64",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "ef65c98a3ed981cdc623a18e69eb6327c54261872ab401c45d0affca55eab10b",
+            "sizeBytes": 8401056,
+            "artifactFile": "monitoring-agent-linux-amd64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.0/monitoring-agent-linux-amd64"
+          },
+          {
+            "id": "monitoring-agent-linux-arm64-arm64",
+            "name": "monitoring-agent-linux-arm64",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "00318344bf3e415faab427f8981d7e11cfa1e8d57f577c9b3712784d18fcd228",
+            "sizeBytes": 7733408,
+            "artifactFile": "monitoring-agent-linux-arm64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.0/monitoring-agent-linux-arm64"
+          },
+          {
+            "id": "monitoring-agent-windows-amd64.exe-amd64",
+            "name": "monitoring-agent-windows-amd64.exe",
+            "platform": "windows",
+            "architecture": "amd64",
+            "checksum": "de7e00bb068464670fc81196488b51ebd559c947a834bb86efa456a5ca560900",
+            "sizeBytes": 9543680,
+            "artifactFile": "monitoring-agent-windows-amd64.exe",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.0/monitoring-agent-windows-amd64.exe"
+          }
+        ],
+        "minimumServerVersion": null,
+        "protocolRange": {
+          "minimum": 1,
+          "maximum": 1
+        },
+        "databaseMigration": null,
+        "upgradeNotes": "# Rackonte Agent 0.9.0\n\nAgent 0.9.0 adds native Windows (`amd64`) support alongside Linux `amd64`/`arm64`; protocol `1`/API `v1` unchanged.\n\n## Added\n\n- Native `monitoring-agent-windows-amd64.exe` shares the `agent.json` schema and protocol `1` contract with Linux; Linux paths/systemd are unchanged.\n- Windows services `RackonteAgent` (default `NT SERVICE\\RackonteAgent`) and `RackonteAgentUpdater` (LocalSystem helper). CLI adds `service install|start|stop|restart|status|uninstall [--purge]`, `doctor [--json]`, stdin-only `enroll`, `--check-config`, `--version`.\n- Native Windows collectors: CPU, memory, disk I/O, network, filesystems, processes, hardware and read-only SCM services (existing `systemd` key). Disk I/O uses `IOCTL_DISK_PERFORMANCE` with locale-independent PDH `PhysicalDisk(*)` fallback and split read/write IOPS, latency, activity and queue length. Additive metadata covers interface details, filesystem labels and commit memory (migrations `0016`, `0017`).\n- Collector states add `supported`/`reason` codes. Windows supports every key except `updates`; unavailable collectors report explicit reasons without fabricated zeros or warning loops.\n- Optional integrations: native ICMP latency, iPerf3 in kill-on-close Job Objects, Docker named pipe, Tailscale discovery, optional `nvidia-smi` GPU and best-effort LibreHardwareMonitor WMI temperatures. Nothing is auto-installed.\n- Protected `agent.json` ACLs, atomic replacement, hidden children, rotated redacted logs, Event Log source `RackonteAgent` and secret-free doctor output.\n- Capability-gated `agent_update.v1` and `self_uninstall`: strict requests, Ed25519 metadata plus SHA-256/size/version/platform/arch checks, helper-only verified snapshots/backups, single local-failure restore, confirmation-timeout handling and explicit rollback. Remote management is off by default.\n- Signed `/install.ps1` installer validates TLS, signed metadata and checksums, installs protected services (LocalSystem fallback requires explicit opt-in), enrolls via stdin and preserves identity/configuration. No Authenticode signature is claimed; release tooling, not the installer, validates PE32+ structure.\n\n## Compatibility and limitations\n\n- Targets: Linux `amd64`/`arm64`, Windows `amd64`; protocol `1`; API `v1`. Windows requires Server `0.5.0+` and migration `0017_windows_disk_metrics`; existing protocol-1 Linux agents remain compatible.\n- Windows OS package updates are unsupported (`updates`: `supported=false, reason=unsupported-platform`). Windows ARM64, Linux apt/systemd/SSH actions and arbitrary service control are unavailable. SMART is unavailable; GPU/temperature/Docker/Tailscale/iPerf3 require existing providers or executables.\n- Remote Windows update/rollback/self-uninstall require the operational helper, capabilities, per-machine remote management and local policy allowing remote management.\n- Validation/limitations are in `docs/windows-agent.md` and `docs/limitations.md`. Verify the released checksum before rollout.\n\n## Upgrade and rollback\n\n- Linux: deploy signed `0.9.0` artifacts via rollout or SSH provisioning; identity, credentials and configuration are preserved.\n- Windows: install on Server `0.5.0+` with the signed installer or upgrade via `agent_update.v1`; preserve `%ProgramData%\\Rackonte\\Agent\\agent.json` and verify `monitoring-agent.exe --version` reports `0.9.0` and matches the signed checksum.\n- Enable per-machine remote management only where needed; keep `localRestrictions.disableRemoteManagement` for local-only control. Confirm telemetry, collector states, services, logs and optional integrations in the dashboard and `monitoring-agent doctor`.\n- Retain verified Linux `0.8.0` and prior Windows `0.9.x` artifacts. Linux can roll back via rollout; Windows requires a retained verified Windows release or signed reinstall. Rolling back removes remote Windows update/self-uninstall while local monitoring continues.\n",
         "rollbackNotes": "Roll back through the existing rollout mechanism to a previously verified agent release.",
         "signingKeyId": "ed25519:d29560bdd9437f40"
       },
@@ -684,10 +742,10 @@
         ]
       }
     ],
-    "generation": 9,
+    "generation": 10,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "9e3aae371a8a870ea73a2154301c7afd565bcbafdcae710b1fd95f7df3211abc"
+    "previousGenerationSha256": "8a7d761da0ab8214416fb99b98d07ae314e2b2d676f33f7edcf03dc2771d455a"
   },
-  "signature": "Kt3ao8jeCGEN3tN4zUqRZ9GlUXwkNaRvfwEREwPR5607KUZbE5rCZ1Ec1/+2x4ssdjK4pY0Gb9ZCHJkdRxIbCQ==",
+  "signature": "pCGS/qeZLKUr35vnPHcCZd63a95G+2ltFl+8m68FUypirS5Nl9KcA6F62IFk+289g15W6MzGM1ESSNWJ4YlkCQ==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
