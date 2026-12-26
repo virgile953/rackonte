@@ -154,13 +154,22 @@ const (
 // ClassifyInterface mirrors classifyInterface from packages/shared. The Bun
 // agent invokes it without interface hints, so the Go agent does the same.
 func ClassifyInterface(name string) string {
+	return ClassifyInterfaceWithDescription(name, "")
+}
+
+// ClassifyInterfaceWithDescription extends the Linux name-based classifier
+// with Windows adapter friendly names and driver descriptions. The existing
+// Linux name rules run first and keep their exact behavior; the additional
+// hints are matched case-insensitively only when the name did not classify.
+func ClassifyInterfaceWithDescription(name, description string) string {
 	if name == "lo" {
 		return ClassLoopback
 	}
 	if name == "tailscale0" || strings.HasPrefix(name, "tailscale") || strings.HasPrefix(name, "ts") {
 		return ClassTailscale
 	}
-	if strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") || strings.HasPrefix(name, "veth") {
+	if strings.HasPrefix(name, "docker") || strings.HasPrefix(name, "br-") ||
+		(strings.HasPrefix(name, "veth") && !strings.HasPrefix(strings.ToLower(name), "vethernet")) {
 		return ClassDocker
 	}
 	if strings.HasPrefix(name, "virbr") || strings.HasPrefix(name, "vmnet") || strings.HasPrefix(name, "lxc") {
@@ -176,6 +185,49 @@ func ClassifyInterface(name string) string {
 		if strings.HasPrefix(name, prefix) {
 			return ClassEthernet
 		}
+	}
+	combined := strings.ToLower(strings.TrimSpace(name + " " + description))
+	if combined == "" {
+		return ClassUnknown
+	}
+	nameLower := strings.ToLower(strings.TrimSpace(name))
+	containsAny := func(needles ...string) bool {
+		for _, needle := range needles {
+			if strings.Contains(combined, needle) {
+				return true
+			}
+		}
+		return false
+	}
+	// Windows loopback, Tailscale and Docker aliases take precedence over the
+	// generic virtual/tunnel/ethernet hints they are built on.
+	if containsAny("loopback") {
+		return ClassLoopback
+	}
+	if containsAny("tailscale") {
+		return ClassTailscale
+	}
+	if containsAny("docker") {
+		return ClassDocker
+	}
+	if containsAny("wireguard", "wintun", "openvpn", "tap-windows", "tap adapter", "anyconnect",
+		"globalprotect", "vpn", "l2tp", "ipsec", "ikev2", "pptp", "sstp", "wan miniport",
+		"ras async", "teredo", "isatap", "6to4", "tunnel") {
+		return ClassTunnel
+	}
+	// Hyper-V, WSL, VM and Wi-Fi Direct pseudo adapters must not be counted
+	// as physical Ethernet or wireless interfaces.
+	if containsAny("local area connection*", "hyper-v", "vethernet", "wsl", "vmware", "virtualbox",
+		"vbox", "qemu", "virtio", "virtual", "hosted network", "kernel debug", "xen", "parallels",
+		"multiplexor") {
+		return ClassVirtual
+	}
+	if containsAny("wi-fi", "wifi", "wireless", "802.11", "wlan") || strings.HasPrefix(nameLower, "wl") {
+		return ClassWireless
+	}
+	if containsAny("ethernet", "gigabit", "gbe", "802.3", "local area connection", "network adapter",
+		"rndis", "remote ndis") {
+		return ClassEthernet
 	}
 	return ClassUnknown
 }

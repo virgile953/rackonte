@@ -1,33 +1,21 @@
 package collectors
 
 import (
-	"regexp"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/protocol"
-)
-
-var (
-	diskExcluded = regexp.MustCompile(`^(loop|ram|zram|fd|sr|dm-|md|nbd)`)
-	diskAccepted = []*regexp.Regexp{
-		regexp.MustCompile(`^nvme\d+n\d+$`),
-		regexp.MustCompile(`^sd[a-z]+$`),
-		regexp.MustCompile(`^vd[a-z]+$`),
-		regexp.MustCompile(`^xvd[a-z]+$`),
-		regexp.MustCompile(`^mmcblk\d+$`),
-	}
+	"github.com/virgile953/rackonte/apps/agent/internal/shared"
 )
 
 type diskCounters struct {
-	readBytes  int64
-	writeBytes int64
-	readOps    int64
-	writeOps   int64
-	ioTimeMs   int64
-	at         int64
+	readBytes    int64
+	writeBytes   int64
+	readOps      int64
+	writeOps     int64
+	ioTimeNs     int64
+	timeReliable bool
+	at           int64
 }
 
 type diskCollector struct {
@@ -35,118 +23,88 @@ type diskCollector struct {
 	previous map[string]diskCounters
 }
 
-type diskStatEntry struct {
-	device     string
-	readBytes  int64
-	writeBytes int64
-	readOps    int64
-	writeOps   int64
-	ioTimeMs   int64
+// diskReading is one platform-independent cumulative counter snapshot for a
+// physical disk or device.
+type diskReading struct {
+	device       string
+	readBytes    int64
+	writeBytes   int64
+	readOps      int64
+	writeOps     int64
+	ioTimeNs     int64
+	timeReliable bool
+	model        *string
 }
 
-func parseDiskstats(raw string) []diskStatEntry {
-	entries := make([]diskStatEntry, 0, 16)
-	for _, line := range strings.Split(raw, "\n") {
-		parts := strings.Fields(line)
-		if len(parts) < 14 {
+// deriveDiskSamples converts cumulative readings into protocol samples. Rates
+// are null until two samples exist for the same device; counter decreases
+// (reset, rollover, hot-plug renumbering) start a new baseline instead of
+// producing artificial spikes; vanished devices are removed from previous.
+func deriveDiskSamples(now int64, readings []diskReading, previous map[string]diskCounters) []protocol.DiskSample {
+	samples := make([]protocol.DiskSample, 0, len(readings))
+	seen := make(map[string]struct{}, len(readings))
+	for _, entry := range readings {
+		device := strings.TrimSpace(entry.device)
+		if device == "" {
 			continue
 		}
-		device := parts[2]
-		if diskExcluded.MatchString(device) {
+		if entry.readBytes < 0 || entry.writeBytes < 0 || entry.readOps < 0 ||
+			entry.writeOps < 0 || entry.ioTimeNs < 0 {
 			continue
 		}
-		accepted := false
-		for _, pattern := range diskAccepted {
-			if pattern.MatchString(device) {
-				accepted = true
-				break
-			}
-		}
-		if !accepted {
+		if _, duplicate := seen[device]; duplicate {
 			continue
 		}
-		number := func(index int) (int64, bool) {
-			if index >= len(parts) {
-				return 0, false
-			}
-			value, err := strconv.ParseInt(parts[index], 10, 64)
-			return value, err == nil
-		}
-		// Linux /proc/diskstats: reads completed, sectors read, writes
-		// completed, sectors written, milliseconds spent doing I/O.
-		readOps, ok1 := number(3)
-		sectorsRead, ok2 := number(5)
-		writeOps, ok3 := number(7)
-		sectorsWritten, ok4 := number(9)
-		ioTime, ok5 := number(12)
-		if !(ok1 && ok2 && ok3 && ok4 && ok5) {
-			continue
-		}
-		entries = append(entries, diskStatEntry{
-			device:     device,
-			readBytes:  sectorsRead * 512,
-			writeBytes: sectorsWritten * 512,
-			readOps:    readOps,
-			writeOps:   writeOps,
-			ioTimeMs:   ioTime,
-		})
-	}
-	sort.Slice(entries, func(left, right int) bool { return entries[left].device < entries[right].device })
-	return entries
-}
-
-// Disks reads /proc/diskstats and derives per-device rates from the previous
-// sample. Counters are cumulative; rates are null until two samples exist.
-func (set *Set) Disks() ([]protocol.DiskSample, error) {
-	raw, err := readFile(set.path("/proc/diskstats"))
-	if err != nil {
-		return nil, err
-	}
-	entries := parseDiskstats(raw)
-	now := set.nowMillis()
-	collector := &set.disk
-	collector.mu.Lock()
-	defer collector.mu.Unlock()
-	if collector.previous == nil {
-		collector.previous = make(map[string]diskCounters)
-	}
-	samples := make([]protocol.DiskSample, 0, len(entries))
-	for _, entry := range entries {
-		previous, exists := collector.previous[entry.device]
+		seen[device] = struct{}{}
+		prev, exists := previous[device]
 		var readBps, writeBps, utilization, latency *float64
 		if exists {
-			elapsed := float64(now-previous.at) / 1000
+			elapsed := float64(now-prev.at) / 1000
 			if elapsed > 0 {
-				readDelta := entry.readBytes - previous.readBytes
-				writeDelta := entry.writeBytes - previous.writeBytes
-				ioDelta := entry.ioTimeMs - previous.ioTimeMs
-				opsDelta := (entry.readOps + entry.writeOps) - (previous.readOps + previous.writeOps)
+				readDelta := entry.readBytes - prev.readBytes
+				writeDelta := entry.writeBytes - prev.writeBytes
+				opsDelta := (entry.readOps + entry.writeOps) - (prev.readOps + prev.writeOps)
+				ioDelta := entry.ioTimeNs - prev.ioTimeNs
 				if readDelta >= 0 {
 					readBps = floatPtr(float64(readDelta) / elapsed)
 				}
 				if writeDelta >= 0 {
 					writeBps = floatPtr(float64(writeDelta) / elapsed)
 				}
-				if ioDelta >= 0 {
-					value := (float64(ioDelta) / (elapsed * 1000)) * 100
+				if entry.timeReliable && prev.timeReliable && ioDelta >= 0 {
+					value := (float64(ioDelta) / (elapsed * 1e9)) * 100
+					if value < 0 {
+						value = 0
+					}
 					if value > 100 {
 						value = 100
 					}
 					utilization = floatPtr(value)
 					if opsDelta > 0 {
-						latency = floatPtr(float64(ioDelta) / float64(opsDelta))
+						latency = floatPtr(float64(ioDelta) / float64(opsDelta) / 1e6)
 					}
 				}
 			}
 		}
-		collector.previous[entry.device] = diskCounters{
-			readBytes: entry.readBytes, writeBytes: entry.writeBytes,
-			readOps: entry.readOps, writeOps: entry.writeOps,
-			ioTimeMs: entry.ioTimeMs, at: now,
+		previous[device] = diskCounters{
+			readBytes:    entry.readBytes,
+			writeBytes:   entry.writeBytes,
+			readOps:      entry.readOps,
+			writeOps:     entry.writeOps,
+			ioTimeNs:     entry.ioTimeNs,
+			timeReliable: entry.timeReliable,
+			at:           now,
 		}
-		model := readOptionalTrimmed(set.path("/sys/block/" + entry.device + "/device/model"))
+		var model *string
+		if entry.model != nil {
+			trimmed := strings.TrimSpace(*entry.model)
+			if trimmed != "" {
+				truncated := shared.TruncateBytes(trimmed, 256)
+				model = &truncated
+			}
+		}
 		samples = append(samples, protocol.DiskSample{
-			Device:         entry.device,
+			Device:         shared.TruncateBytes(device, 128),
 			ReadBytes:      entry.readBytes,
 			WriteBytes:     entry.writeBytes,
 			ReadOps:        entry.readOps,
@@ -161,7 +119,12 @@ func (set *Set) Disks() ([]protocol.DiskSample, error) {
 			break
 		}
 	}
-	return samples, nil
+	for device := range previous {
+		if _, ok := seen[device]; !ok {
+			delete(previous, device)
+		}
+	}
+	return samples
 }
 
 func floatPtr(value float64) *float64 { return &value }

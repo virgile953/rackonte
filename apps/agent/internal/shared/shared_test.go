@@ -44,6 +44,43 @@ func TestInterfaceClassification(t *testing.T) {
 	}
 }
 
+func TestWindowsInterfaceClassification(t *testing.T) {
+	cases := []struct {
+		name        string
+		description string
+		expected    string
+	}{
+		{"Ethernet", "Intel(R) Ethernet Connection (2) I219-LM", ClassEthernet},
+		{"Ethernet 2", "Realtek PCIe GbE Family Controller", ClassEthernet},
+		{"Local Area Connection", "Intel(R) 82574L Gigabit Network Connection", ClassEthernet},
+		{"Wi-Fi", "Intel(R) Wi-Fi 6 AX201 160MHz", ClassWireless},
+		{"Wi-Fi 2", "Realtek 8822CE Wireless LAN 802.11ac PCI-E NIC", ClassWireless},
+		{"vEthernet (Default Switch)", "Hyper-V Virtual Ethernet Adapter", ClassVirtual},
+		{"vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter", ClassVirtual},
+		{"vEthernet (docker-desktop)", "Hyper-V Virtual Ethernet Adapter", ClassDocker},
+		{"Docker", "Docker Virtual Ethernet Adapter", ClassDocker},
+		{"Tailscale", "Tailscale Tunnel", ClassTailscale},
+		{"Loopback Pseudo-Interface 1", "Microsoft Loopback Adapter", ClassLoopback},
+		{"Local Area Connection* 1", "Microsoft Wi-Fi Direct Virtual Adapter", ClassVirtual},
+		{"OpenVPN Data Channel Offload", "TAP-Windows Adapter V9", ClassTunnel},
+		{"WireGuard Tunnel", "WireGuard Tunnel", ClassTunnel},
+		{"Bluetooth Device (Personal Area Network)", "Bluetooth Device (Personal Area Network)", ClassUnknown},
+		{"WAN Miniport (IP)", "WAN Miniport (IP)", ClassTunnel},
+		{"Npcap Loopback Adapter", "Npcap Loopback Adapter", ClassLoopback},
+		{"Ethernet", "Hyper-V Virtual Ethernet Adapter", ClassVirtual},
+	}
+	for _, tc := range cases {
+		if actual := ClassifyInterfaceWithDescription(tc.name, tc.description); actual != tc.expected {
+			t.Errorf("ClassifyInterfaceWithDescription(%q, %q) = %s, want %s", tc.name, tc.description, actual, tc.expected)
+		}
+		if tc.description == "" {
+			if actual := ClassifyInterface(tc.name); actual != tc.expected {
+				t.Errorf("ClassifyInterface(%q) = %s, want %s", tc.name, actual, tc.expected)
+			}
+		}
+	}
+}
+
 func TestIntervalsAndTruncation(t *testing.T) {
 	if value := CollectionInterval(map[string]int{"cpu": 1}, "cpu"); value != IntervalMin {
 		t.Fatalf("clamped interval = %d", value)
