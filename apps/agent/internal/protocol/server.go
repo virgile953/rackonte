@@ -18,6 +18,7 @@ var commandKinds = map[string]bool{
 	"speedtest_cancel":   true,
 	"speedtest_probe":    true,
 	"self_uninstall":     true,
+	"agent_update":       true,
 }
 
 var errorCodes = map[string]bool{

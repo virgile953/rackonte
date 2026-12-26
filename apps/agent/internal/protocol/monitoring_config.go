@@ -107,19 +107,19 @@ const (
 )
 
 var catalogCollectors = []CatalogCollector{
-	{"cpu", "CPU", "CPU utilization, load averages and per-core usage.", "compute", []string{"linux"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
-	{"memory", "Memory", "RAM, cache, buffers and swap usage.", "compute", []string{"linux"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
-	{"network", "Network", "Interface throughput, link state and accounting counters.", "network", []string{"linux"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
-	{"diskio", "Disk I/O", "Block device read/write throughput, operations and latency.", "storage", []string{"linux"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
-	{"filesystem", "Filesystems", "Mounted filesystem capacity and usage.", "storage", []string{"linux"}, true, 30000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
-	{"docker", "Docker", "Docker container inventory and resource usage.", "containers", []string{"linux"}, true, 15000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "docker socket access"},
-	{"systemd", "Systemd services", "Systemd unit state for monitored services.", "system", []string{"linux"}, true, 30000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "systemd D-Bus access"},
-	{"temperature", "Temperature", "Hardware and CPU thermal sensor temperatures.", "hardware", []string{"linux"}, true, 15000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "thermal sysfs access"},
-	{"hardware", "Hardware inventory", "CPU, memory module, motherboard, BIOS and storage inventory.", "hardware", []string{"linux"}, true, 86400000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "read-only hardware interfaces"},
+	{"cpu", "CPU", "CPU utilization, load averages and per-core usage.", "compute", []string{"linux", "windows"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
+	{"memory", "Memory", "RAM, cache, buffers and swap usage.", "compute", []string{"linux", "windows"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
+	{"network", "Network", "Interface throughput, link state and accounting counters.", "network", []string{"linux", "windows"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
+	{"diskio", "Disk I/O", "Block device read/write throughput, operations and latency.", "storage", []string{"linux", "windows"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
+	{"filesystem", "Filesystems", "Mounted filesystem capacity and usage.", "storage", []string{"linux", "windows"}, true, 30000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "none"},
+	{"docker", "Docker", "Docker container inventory and resource usage.", "containers", []string{"linux", "windows"}, true, 15000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "docker socket access"},
+	{"systemd", "Systemd services", "Systemd unit state for monitored services.", "system", []string{"linux", "windows"}, true, 30000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "systemd D-Bus access"},
+	{"temperature", "Temperature", "Hardware and CPU thermal sensor temperatures.", "hardware", []string{"linux", "windows"}, true, 15000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "thermal sysfs access"},
+	{"hardware", "Hardware inventory", "CPU, memory module, motherboard, BIOS and storage inventory.", "hardware", []string{"linux", "windows"}, true, 86400000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "read-only hardware interfaces"},
 	{"updates", "Package updates", "Pending operating system package updates and reboot state.", "software", []string{"linux"}, true, 21600000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "high", "package manager metadata access"},
-	{"gpu", "GPU", "GPU utilization, memory, temperature and power.", "hardware", []string{"linux"}, true, 15000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "GPU driver tooling access"},
-	{"tailscale", "Tailscale", "Tailscale node identity and peer summary.", "network", []string{"linux"}, true, 60000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "tailscale CLI access"},
-	{"processes", "Processes", "Process list and per-process resource snapshots.", "system", []string{"linux"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "procfs read access"},
+	{"gpu", "GPU", "GPU utilization, memory, temperature and power.", "hardware", []string{"linux", "windows"}, true, 15000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "GPU driver tooling access"},
+	{"tailscale", "Tailscale", "Tailscale node identity and peer summary.", "network", []string{"linux", "windows"}, true, 60000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "low", "tailscale CLI access"},
+	{"processes", "Processes", "Process list and per-process resource snapshots.", "system", []string{"linux", "windows"}, true, 5000, CollectorIntervalMin, CollectorIntervalMax, true, []string{}, "medium", "procfs read access"},
 }
 
 var catalogHeartbeat = CatalogHeartbeat{

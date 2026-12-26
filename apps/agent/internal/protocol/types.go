@@ -76,24 +76,28 @@ type CpuSample struct {
 
 // MemorySample mirrors MemorySampleSchema.
 type MemorySample struct {
-	TotalBytes     int64  `json:"totalBytes"`
-	UsedBytes      int64  `json:"usedBytes"`
-	AvailableBytes int64  `json:"availableBytes"`
-	CachedBytes    *int64 `json:"cachedBytes"`
-	BuffersBytes   *int64 `json:"buffersBytes"`
-	SwapTotalBytes int64  `json:"swapTotalBytes"`
-	SwapUsedBytes  int64  `json:"swapUsedBytes"`
+	TotalBytes       int64  `json:"totalBytes"`
+	UsedBytes        int64  `json:"usedBytes"`
+	AvailableBytes   int64  `json:"availableBytes"`
+	CachedBytes      *int64 `json:"cachedBytes"`
+	BuffersBytes     *int64 `json:"buffersBytes"`
+	SwapTotalBytes   int64  `json:"swapTotalBytes"`
+	SwapUsedBytes    int64  `json:"swapUsedBytes"`
+	CommitUsedBytes  *int64 `json:"commitUsedBytes,omitempty"`
+	CommitLimitBytes *int64 `json:"commitLimitBytes,omitempty"`
+	CommitPeakBytes  *int64 `json:"commitPeakBytes,omitempty"`
 }
 
 // FilesystemSample mirrors FilesystemSampleSchema.
 type FilesystemSample struct {
-	Mount          string `json:"mount"`
-	FSType         string `json:"fsType"`
-	Device         string `json:"device"`
-	TotalBytes     int64  `json:"totalBytes"`
-	UsedBytes      int64  `json:"usedBytes"`
-	AvailableBytes int64  `json:"availableBytes"`
-	ReadOnly       bool   `json:"readOnly,omitempty"`
+	Mount          string  `json:"mount"`
+	FSType         string  `json:"fsType"`
+	Device         string  `json:"device"`
+	Label          *string `json:"label,omitempty"`
+	TotalBytes     int64   `json:"totalBytes"`
+	UsedBytes      int64   `json:"usedBytes"`
+	AvailableBytes int64   `json:"availableBytes"`
+	ReadOnly       bool    `json:"readOnly,omitempty"`
 }
 
 // DiskSample mirrors DiskSampleSchema.
@@ -113,6 +117,10 @@ type DiskSample struct {
 // NetworkInterfaceSample mirrors NetworkInterfaceSampleSchema.
 type NetworkInterfaceSample struct {
 	Interface      string   `json:"interface"`
+	Name           *string  `json:"name,omitempty"`
+	Description    *string  `json:"description,omitempty"`
+	MAC            *string  `json:"mac,omitempty"`
+	MTU            *int     `json:"mtu,omitempty"`
 	RxBytes        int64    `json:"rxBytes"`
 	TxBytes        int64    `json:"txBytes"`
 	RxPackets      int64    `json:"rxPackets"`
@@ -237,6 +245,7 @@ type SystemInventory struct {
 	DistributionVersion string  `json:"distributionVersion"`
 	Kernel              string  `json:"kernel"`
 	Arch                string  `json:"arch"`
+	Platform            string  `json:"platform,omitempty"`
 	BootTime            *int64  `json:"bootTime"`
 	Timezone            *string `json:"timezone"`
 	ProcessCount        *int    `json:"processCount"`
@@ -253,6 +262,8 @@ type Inventory struct {
 type CollectorState struct {
 	Key           string  `json:"key"`
 	Available     bool    `json:"available"`
+	Supported     *bool   `json:"supported,omitempty"`
+	Reason        *string `json:"reason,omitempty"`
 	Detail        *string `json:"detail"`
 	LastSuccessAt *int64  `json:"lastSuccessAt"`
 	LastErrorAt   *int64  `json:"lastErrorAt"`
@@ -328,6 +339,7 @@ type AnnouncementOS struct {
 	DistributionVersion string `json:"distributionVersion"`
 	Kernel              string `json:"kernel"`
 	Arch                string `json:"arch"`
+	Platform            string `json:"platform,omitempty"`
 }
 
 // AnnouncementInterface mirrors the summarized interface announcement object.
@@ -350,24 +362,34 @@ type ActiveMonitoringConfig struct {
 	Digest        string `json:"digest"`
 }
 
+// AgentUpdateAnnouncement is the durable helper update state reported after a
+// reconnect or restart so the server can reconcile the update job.
+type AgentUpdateAnnouncement struct {
+	RequestID string `json:"requestId"`
+	State     string `json:"state"`
+	Version   string `json:"version"`
+	Detail    string `json:"detail,omitempty"`
+}
+
 // Announcement is the first message on every WebSocket session.
 type Announcement struct {
-	Type                   string                  `json:"type"`
-	Seq                    int64                   `json:"seq"`
-	ProtocolVersion        int                     `json:"protocolVersion"`
-	AgentVersion           string                  `json:"agentVersion"`
-	MachineID              string                  `json:"machineId"`
-	BootID                 string                  `json:"bootId"`
-	SessionID              string                  `json:"sessionId"`
-	Hostname               string                  `json:"hostname"`
-	StartedAt              int64                   `json:"startedAt"`
-	OS                     AnnouncementOS          `json:"os"`
-	HardwareSummary        HardwareSummary         `json:"hardwareSummary"`
-	Collectors             []CollectorState        `json:"collectors"`
-	Interfaces             []AnnouncementInterface `json:"interfaces"`
-	Tailscale              *TailscaleInfo          `json:"tailscale"`
-	Capabilities           []string                `json:"capabilities"`
-	ActiveMonitoringConfig *ActiveMonitoringConfig `json:"activeMonitoringConfig,omitempty"`
+	Type                   string                   `json:"type"`
+	Seq                    int64                    `json:"seq"`
+	ProtocolVersion        int                      `json:"protocolVersion"`
+	AgentVersion           string                   `json:"agentVersion"`
+	MachineID              string                   `json:"machineId"`
+	BootID                 string                   `json:"bootId"`
+	SessionID              string                   `json:"sessionId"`
+	Hostname               string                   `json:"hostname"`
+	StartedAt              int64                    `json:"startedAt"`
+	OS                     AnnouncementOS           `json:"os"`
+	HardwareSummary        HardwareSummary          `json:"hardwareSummary"`
+	Collectors             []CollectorState         `json:"collectors"`
+	Interfaces             []AnnouncementInterface  `json:"interfaces"`
+	Tailscale              *TailscaleInfo           `json:"tailscale"`
+	Capabilities           []string                 `json:"capabilities"`
+	ActiveMonitoringConfig *ActiveMonitoringConfig  `json:"activeMonitoringConfig,omitempty"`
+	AgentUpdate            *AgentUpdateAnnouncement `json:"agentUpdate,omitempty"`
 }
 
 // HeartbeatMessage mirrors HeartbeatMessageSchema.
@@ -660,6 +682,7 @@ type ServerRevoked struct {
 // EnrollmentRequest mirrors EnrollmentRequestSchema.
 type EnrollmentRequest struct {
 	Token           string  `json:"token"`
+	Platform        string  `json:"platform,omitempty"`
 	MachineID       string  `json:"machineId,omitempty"`
 	Hostname        string  `json:"hostname"`
 	OS              string  `json:"os"`

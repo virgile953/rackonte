@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/buildinfo"
 	"github.com/virgile953/rackonte/apps/agent/internal/config"
+	"github.com/virgile953/rackonte/apps/agent/internal/platform"
 )
 
 func TestURLMapping(t *testing.T) {
@@ -102,7 +104,11 @@ func TestEnrollPersistsIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS == "windows" {
+		if err := platform.VerifyProtectedFile(path); err != nil {
+			t.Errorf("config DACL not protected: %v", err)
+		}
+	} else if info.Mode().Perm() != 0o600 {
 		t.Errorf("config permissions = %o", info.Mode().Perm())
 	}
 }

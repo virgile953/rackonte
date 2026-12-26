@@ -9,10 +9,14 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/virgile953/rackonte/apps/agent/internal/platform"
 	"github.com/virgile953/rackonte/apps/agent/internal/protocol"
 )
 
-const DefaultPath = "/etc/monitoring-agent/agent.json"
+// DefaultPath is resolved from the platform layer (Linux keeps
+// /etc/monitoring-agent/agent.json; Windows uses
+// %ProgramData%\Rackonte\Agent\agent.json).
+var DefaultPath = platform.DefaultConfigPath()
 
 // LocalRestrictions are local administrative constraints that always win over
 // centrally managed monitoring settings. They live only in the local config
@@ -37,6 +41,7 @@ type Config struct {
 	AccountingInterfaces []string           `json:"accountingInterfaces,omitempty"`
 	DockerEnabled        bool               `json:"dockerEnabled"`
 	UpdatesEnabled       bool               `json:"updatesEnabled"`
+	Iperf3Path           string             `json:"iperf3Path,omitempty"`
 	AllowInsecureTLS     bool               `json:"allowInsecureTls"`
 	BufferLimit          int                `json:"bufferLimit"`
 	LogLevel             string             `json:"logLevel"`
@@ -46,7 +51,7 @@ type Config struct {
 // Defaults returns the configuration defaults applied by the Bun agent.
 func Defaults() Config {
 	return Config{
-		DataDir:        "/var/lib/monitoring-agent",
+		DataDir:        platform.DefaultDataDir(),
 		DockerEnabled:  true,
 		UpdatesEnabled: true,
 		BufferLimit:    720,
@@ -85,20 +90,44 @@ func PathFromArgs(args []string) (string, error) {
 	return filepath.Abs(DefaultPath)
 }
 
-// Load reads and validates the configuration file.
+// Load reads and validates the configuration file. On Windows the file ACL
+// must be protected and must not grant access to World/Users principals.
 func Load(path string) (Config, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
+	return load(path, true)
+}
+
+// LoadForEnrollment reads a configuration that may not have an identity or
+// enrollment token yet (used by the `enroll` helper, which supplies the token
+// from stdin). All other fields are validated.
+func LoadForEnrollment(path string) (Config, error) {
+	return load(path, false)
+}
+
+func load(path string, requireIdentity bool) (Config, error) {
+	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
 			return Config{}, fmt.Errorf("Agent configuration not found at %s. Run the installer or provide --config", path)
 		}
+		return Config{}, fmt.Errorf("Unable to read agent configuration: %w", err)
+	}
+	if err := platform.VerifyProtectedFile(path); err != nil {
+		return Config{}, fmt.Errorf("Agent configuration permissions are not secure: %w", err)
+	}
+	raw, err := platform.ReadProtectedFile(path, 1<<20)
+	if err != nil {
 		return Config{}, fmt.Errorf("Unable to read agent configuration: %w", err)
 	}
 	cfg := Defaults()
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("Unable to read agent configuration: %w", err)
 	}
-	if err := cfg.Validate(); err != nil {
+	if requireIdentity {
+		if err := cfg.Validate(); err != nil {
+			return Config{}, fmt.Errorf("Invalid agent configuration: %w", err)
+		}
+		return cfg, nil
+	}
+	if err := cfg.validateFields(); err != nil {
 		return Config{}, fmt.Errorf("Invalid agent configuration: %w", err)
 	}
 	return cfg, nil
@@ -106,6 +135,19 @@ func Load(path string) (Config, error) {
 
 // Validate applies the schema constraints from the Bun agent and the protocol.
 func (cfg *Config) Validate() error {
+	if err := cfg.validateFields(); err != nil {
+		return err
+	}
+	if cfg.MachineID == "" && cfg.EnrollmentToken == "" {
+		return fmt.Errorf("requires machineId/credential or an enrollmentToken")
+	}
+	if cfg.MachineID != "" && cfg.Credential == "" && cfg.EnrollmentToken == "" {
+		return fmt.Errorf("has machineId but no credential or enrollment token")
+	}
+	return nil
+}
+
+func (cfg *Config) validateFields() error {
 	if strings.TrimSpace(cfg.ServerURL) == "" {
 		return fmt.Errorf("serverUrl is required")
 	}
@@ -118,8 +160,16 @@ func (cfg *Config) Validate() error {
 	if cfg.EnrollmentToken != "" && len(cfg.EnrollmentToken) < 8 {
 		return fmt.Errorf("enrollmentToken must be at least 8 characters")
 	}
+	if cfg.Iperf3Path != "" {
+		if len(cfg.Iperf3Path) > 1024 {
+			return fmt.Errorf("iperf3Path must be at most 1024 characters")
+		}
+		if strings.ContainsAny(cfg.Iperf3Path, "\x00\r\n") {
+			return fmt.Errorf("iperf3Path contains invalid control characters")
+		}
+	}
 	if cfg.DataDir == "" {
-		cfg.DataDir = "/var/lib/monitoring-agent"
+		cfg.DataDir = platform.DefaultDataDir()
 	}
 	if cfg.BufferLimit == 0 {
 		cfg.BufferLimit = 720
@@ -142,12 +192,6 @@ func (cfg *Config) Validate() error {
 	}
 	if err := ValidateLocalRestrictions(cfg.LocalRestrictions); err != nil {
 		return err
-	}
-	if cfg.MachineID == "" && cfg.EnrollmentToken == "" {
-		return fmt.Errorf("requires machineId/credential or an enrollmentToken")
-	}
-	if cfg.MachineID != "" && cfg.Credential == "" && cfg.EnrollmentToken == "" {
-		return fmt.Errorf("has machineId but no credential or enrollment token")
 	}
 	return nil
 }
@@ -260,6 +304,7 @@ func (cfg Config) MarshalJSON() ([]byte, error) {
 		AccountingInterfaces []string           `json:"accountingInterfaces,omitempty"`
 		DockerEnabled        bool               `json:"dockerEnabled"`
 		UpdatesEnabled       bool               `json:"updatesEnabled"`
+		Iperf3Path           string             `json:"iperf3Path,omitempty"`
 		AllowInsecureTLS     bool               `json:"allowInsecureTls"`
 		BufferLimit          int                `json:"bufferLimit"`
 		LogLevel             string             `json:"logLevel"`
@@ -276,6 +321,7 @@ func (cfg Config) MarshalJSON() ([]byte, error) {
 		AccountingInterfaces: cfg.AccountingInterfaces,
 		DockerEnabled:        cfg.DockerEnabled,
 		UpdatesEnabled:       cfg.UpdatesEnabled,
+		Iperf3Path:           cfg.Iperf3Path,
 		AllowInsecureTLS:     cfg.AllowInsecureTLS,
 		BufferLimit:          cfg.BufferLimit,
 		LogLevel:             cfg.LogLevel,
@@ -284,52 +330,19 @@ func (cfg Config) MarshalJSON() ([]byte, error) {
 	return json.Marshal(wire)
 }
 
-// Save writes the configuration atomically with 0600 permissions. The parent
-// directory is created with 0700 when needed.
+// Save writes the configuration atomically with 0600 permissions on Linux and
+// a protected restricted DACL inherited before write on Windows.
 func Save(path string, cfg Config) error {
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("refusing to save invalid configuration: %w", err)
-	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create configuration directory: %w", err)
 	}
 	payload, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
 	payload = append(payload, '\n')
-	temporary, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
+	if err := platform.SecureWriteFileAtomic(path, payload, 0o600); err != nil {
 		return err
 	}
-	temporaryName := temporary.Name()
-	cleanup := func() {
-		_ = temporary.Close()
-		_ = os.Remove(temporaryName)
-	}
-	if err := temporary.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := temporary.Write(payload); err != nil {
-		cleanup()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		_ = os.Remove(temporaryName)
-		return err
-	}
-	if err := os.Rename(temporaryName, path); err != nil {
-		_ = os.Remove(temporaryName)
-		return err
-	}
-	// Filesystems without POSIX permissions still get an atomic rename; the
-	// chmod is best-effort, exactly like the Bun agent.
-	_ = os.Chmod(path, 0o600)
 	return nil
 }

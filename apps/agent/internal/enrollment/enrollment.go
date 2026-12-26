@@ -87,8 +87,13 @@ func enrollTo(ctx context.Context, cfg config.Config, path, baseOverride string,
 	if err != nil {
 		return cfg, err
 	}
+	platform := system.Platform
+	if platform == "" {
+		platform = collectors.PlatformName()
+	}
 	request := protocol.EnrollmentRequest{
 		Token:           cfg.EnrollmentToken,
+		Platform:        platform,
 		MachineID:       cfg.MachineID,
 		Hostname:        system.Hostname,
 		OS:              system.Distribution,
