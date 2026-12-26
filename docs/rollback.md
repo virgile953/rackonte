@@ -25,7 +25,8 @@ actions.
 ## Agent rollback
 
 Agent updates preserve the previous binary/artifact references where supported and expose rollback
-through the existing provisioning/rollout mechanism. The verified cache protects artifacts required
+through provisioning/rollout on Linux or the constrained Windows `agent_update.v1` helper (which
+retains a verified helper-only backup and requires explicit admin rollback authorization). The verified cache protects artifacts required
 by active rollouts, active provisioning jobs, pinned releases and known rollback targets, and does
 not automatically remove the only available rollback artifact. Rollback availability is shown in
 release inventory and deployment previews. Operator-supplied read-only artifacts are never deleted.

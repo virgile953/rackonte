@@ -3,10 +3,12 @@
 ## Release channels and lineage
 
 Server and agent release lineages are independent and owned by `version.json`; see
-[versioning.md](versioning.md). Existing agent lineage is preserved (`0.7.0` current; versions are
-not reset for branding). Channels are `stable`, `beta` and historical `legacy`; prereleases require
-the beta channel and stable installations do not opt into beta implicitly. Unknown channels fail
-validation.
+[versioning.md](versioning.md). Existing agent lineage is preserved (current agent `0.9.0`, server
+`0.5.0`; versions are not reset for branding). Published `0.3.6`/`0.8.0` catalog entries are
+immutable Linux-only releases (`server@0.4.0` is the earlier backup row-actions release); Windows
+support ships in `server@0.5.0` and `agent@0.9.0`. Channels
+are `stable`, `beta` and historical `legacy`; prereleases require the beta channel and stable
+installations do not opt into beta implicitly. Unknown channels fail validation.
 
 ## Building locally and verifying
 
@@ -41,8 +43,9 @@ or production signing key has been published yet; activation requires explicit m
 - Native Linux archives (`monitoring-server-linux-{amd64,arm64}.tar.gz`) including compiled server,
   provisioning worker, backup worker, frontend, migrations, templates, config example and version
   metadata. They require a compatible Bun >= 1.3 runtime and are not standalone executables.
-- Signed agent binaries for linux/amd64 and linux/arm64 preserving existing installer/manifest
-  compatibility.
+- Signed agent binaries for linux/amd64, linux/arm64 and windows/amd64 (`monitoring-agent-windows-amd64.exe`)
+  preserving existing installer/manifest compatibility; catalogs may use sparse platform coverage
+  without requiring every platform/architecture cross-product.
 
 ## Release notes and operator actions
 

@@ -7,7 +7,7 @@ enabled or presented as complete.
 
 - **The TypeScript agent is retired.** Historical Bun releases remain in the signed manifest so
   existing installations stay verifiable, but the source is no longer maintained. The Go agent in
-  `apps/agent` (`0.8.0`) is the only supported runtime on Linux (`amd64`/`arm64`) and Windows
+  `apps/agent` (`0.9.0`) is the only supported runtime on Linux (`amd64`/`arm64`) and Windows
   (`amd64`); see [`agent-migration.md`](agent-migration.md) and
   [`windows-agent.md`](windows-agent.md).
 - **Docker monitoring is optional and not provisioned by default.** On Linux the agent can read the
@@ -86,12 +86,13 @@ enabled or presented as complete.
   candidate. Multiple registry servers, port fallback and server fallback are documented in
   [`speedtest.md`](speedtest.md).
 - **The process view is deliberately bounded on both platforms.** It requires a supported agent
-  (current Go agent `0.8.0`), shows up to 160 live processes, and persists at most 48 processes per
+  (current Go agent `0.9.0`), shows up to 160 live processes, and persists at most 48 processes per
   machine per minute for the raw-retention window. It is an operational top view, not a complete
   process audit or per-thread breakdown. Linux reads `/proc`; processes owned by other users may
   expose only their comm name when the executable link is unreadable. Windows uses limited process
-  information with image basenames and skips protected/exiting processes without enabling debug
-  privileges. CPU is top-style (100% = one logical core) and CPU-lazy is a 30-second exponential
+  information with image basenames and keeps the snapshot basename for protected/exiting
+  processes rather than dropping them, without enabling debug privileges. CPU is top-style
+  (100% = one logical core) and CPU-lazy is a 30-second exponential
   average. Process termination/actions are not implemented.
 - **Process command privacy is intentional.** Only the executable basename and comm are collected.
   Arguments and environment variables are not read, so two processes with the same executable name

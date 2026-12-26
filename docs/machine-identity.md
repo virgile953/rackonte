@@ -1,6 +1,6 @@
 # Machine identity lifecycle
 
-Each monitored Linux host has one stable machine identity (`machines.id`, a
+Each monitored Linux or Windows host has one stable machine identity (`machines.id`, a
 UUID). Telemetry, incidents, operations and audit records refer to that id.
 The agent authenticates with a separate bearer credential (`mch_...`).
 
@@ -77,7 +77,13 @@ metadata for a machine identity and a new agent credential:
 - Re-enrolling a **new** agent for the same host with a normal token creates a
   new machine id; historical telemetry remains attached to the old identity.
   To keep history for the same machine, use a recovery token bound to that
-  machine id.
+  machine id and rerun the installer with explicit recovery (Linux
+  `recover=1` on `/install.sh` or `monitoring-agent enroll --replace-identity`;
+  Windows `-RecoverIdentity`). The agent refuses to overwrite an existing
+  identity unless `--replace-identity` is given, requires an existing enrolled
+  configuration, and preserves its local configuration. The server rejects a
+  recovery token presented with a different requested machine id
+  (`409 identity_mismatch`) and keeps the token unconsumed.
 - Token cleanup removes tokens 24 hours after expiry. Credential rows remain
   as metadata tombstones (hash and prefix, never the raw value).
 

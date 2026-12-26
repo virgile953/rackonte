@@ -6,12 +6,18 @@ implemented in both runtimes.
 
 ## Supported versions
 
-| Component                | Supported now                                                                 | Verification                                                                                                                 |
-| ------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Agent protocol           | `1`                                                                           | `bun run test:protocol`, Go integration tests                                                                                |
-| Go agent                 | `0.8.x` on Linux and Windows `amd64` (protocol 1); `0.5.x`–`0.7.x` Linux only | Go unit/integration tests; runtime contract tests both directions; native Windows CI and VM validation track Windows support |
-| Retired TypeScript agent | `0.3.0` (protocol 1)                                                          | Migration path only; no longer built or shipped                                                                              |
-| Server                   | Current release on this branch                                                | Bun tests, Playwright, contract tests                                                                                        |
+| Component                | Supported now                                                                                               | Verification                                                                                                                 |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Agent protocol           | `1`                                                                                                         | `bun run test:protocol`, Go integration tests                                                                                |
+| Go agent                 | `0.9.x` on Linux `amd64`/`arm64` and Windows `amd64` (protocol 1); published `0.5.x`–`0.8.x` are Linux only | Go unit/integration tests; runtime contract tests both directions; native Windows CI and VM validation track Windows support |
+| Retired TypeScript agent | `0.3.0` (protocol 1)                                                                                        | Migration path only; no longer built or shipped                                                                              |
+| Server                   | Current release on this branch (`0.5.0`)                                                                    | Bun tests, Playwright, contract tests                                                                                        |
+
+Windows support requires server `0.5.0` or newer and agent `0.9.0` or newer. Linux agents using
+protocol `1` (including published `0.5.x`–`0.8.x` releases) remain compatible with server `0.5.0`;
+older servers (`0.3.6` and earlier) ignore or lack Windows platform fields, Windows artifact
+routes/installer and `agent_update.v1` job transport, so they do not support Windows machines or
+Windows updates.
 
 A protocol version is an integer. This branch speaks protocol `1` only. There is no
 negotiation range: an agent that announces any other version is rejected. A future
@@ -22,7 +28,7 @@ agent or server ships it.
 
 Within protocol `1`, an agent may omit optional fields and capabilities. The server must:
 
-- Accept unknown optional fields (Zod strips them, Go ignores them). Optional `platform`, `CollectorState.supported`/`reason`, additive telemetry fields (memory commit, filesystem label, network friendly name/description/MAC/MTU) and `Announcement.agentUpdate` follow this rule; absent `supported` means true and absent `platform` is derived from legacy OS fields (Linux fallback).
+- Accept unknown optional fields (Zod strips them, Go ignores them). Optional `platform`, `CollectorState.supported`/`reason`, additive telemetry fields (memory commit, filesystem label, network friendly name/description/MAC/MTU, disk live read/write Bps, split IOPS/latency and queue length) and `Announcement.agentUpdate` follow this rule; absent `supported` means true and absent `platform` is derived from legacy OS fields (Linux fallback).
 - Accept an announcement without `capabilities` and treat it as a legacy agent.
 - Keep mandatory telemetry, heartbeat, ack and inventory behaviour working.
 - Refuse optional operations whose capability is absent, with a clear error rather
@@ -140,8 +146,8 @@ the old agent is lost; history already persisted on the server is not affected.
 
 ## Running historical compatibility checks
 
-Both historical harnesses default to the locally available pre-refactoring baseline revision
-`6c6c90c` and create an isolated temporary Git worktree for it. The temporary worktree is removed
+Both historical harnesses default to the locally available released baseline revision
+`6fdb18e` and create an isolated temporary Git worktree for it. The temporary worktree is removed
 after the run (including failures); your current working tree is never modified.
 
 ```bash
@@ -183,8 +189,10 @@ fixtures must change together.
 ## Release discovery compatibility
 
 Software update compatibility is computed independently from deployment eligibility and from agent
-protocol v1: installed/available versions, Linux platform/architecture, channel semantics, minimum
-server version, protocol range, artifact availability/verification and existing management
-eligibility are evaluated by a pure resolver. Existing previous/current agent binaries and signed
+protocol v1: installed/available versions, platform/architecture (`linux` amd64/arm64 or
+`windows` amd64), channel semantics, minimum server version, protocol range, artifact
+availability/verification and existing management eligibility are evaluated by a pure resolver.
+Windows updates use the capability-gated helper transport in managed or provisioning mode; Linux
+updates remain SSH provisioning only. Existing previous/current agent binaries and signed
 manifests continue to verify and operate; no protocol version is incremented merely for software
 version changes. See [software-updates.md](software-updates.md) and [versioning.md](versioning.md).

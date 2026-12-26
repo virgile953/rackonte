@@ -56,13 +56,17 @@ states include `up_to_date`, `update_available`, `newer_version_installed`, `pre
 `unsupported_architecture`, `unsupported_platform`, `server_update_required`,
 `agent_update_required`, `incompatible_protocol`, `artifact_unavailable`, `artifact_not_downloaded`,
 `verification_failed`, `manual_installation_required` and `update_management_disabled`. It checks
-installed and available versions, Linux platform, normalized architecture (`x86_64`/`amd64`,
-`aarch64`/`arm64`), channel semantics, minimum server version, protocol range, artifact availability
-and verification status. A compatible update on an offline or SSH-unmanaged machine is still shown
-as an update available; deployment eligibility separately reports reasons such as monitoring-only
-operating mode, provisioning disabled, update management disabled, incompatible release, verified
-artifact not cached, offline, manual installation required or active deployment conflict. No
-automatic downgrade is recommended.
+installed and available versions, platform (`linux` or `windows`) and architecture (`amd64` or
+`arm64`; Windows is `amd64` only), channel semantics, minimum server version, protocol range,
+artifact availability and verification status. Linux updates deploy through SSH provisioning when
+provisioning mode is enabled. Windows updates require the `agent_update.v1` capability, the separate
+`RackonteAgentUpdater` helper and per-machine remote management; managed and provisioning modes
+permit that capability-gated helper route without SSH, while monitoring mode disables it. A
+compatible update on an offline or unmanaged machine is still shown as an update available;
+deployment eligibility separately reports reasons such as monitoring-only operating mode,
+provisioning disabled, update management disabled, incompatible release, verified artifact not
+cached, offline, manual installation required or active deployment conflict. No automatic downgrade
+is recommended.
 
 ## Verified artifact cache
 

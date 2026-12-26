@@ -16,11 +16,11 @@ and artifacts. It does not require PostgreSQL, Redis, Kubernetes, Cloudflare or 
 
 Management and provisioning are separate opt-ins:
 
-| Mode           | Management worker | SSH provisioning / updates | Typical installation                         |
-| -------------- | ----------------- | -------------------------- | -------------------------------------------- |
-| `monitoring`   | Off               | Off                        | Telemetry, alerts, dashboards, read-only use |
-| `managed`      | On                | Off                        | Adds allowlisted remote operations over SSH  |
-| `provisioning` | On                | On                         | Adds installs, agent updates and rollbacks   |
+| Mode           | Management worker | SSH provisioning / updates                                                                   | Typical installation                                                       |
+| -------------- | ----------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `monitoring`   | Off               | Off                                                                                          | Telemetry, alerts, dashboards, read-only use                               |
+| `managed`      | On                | Off (Windows helper updates allowed when per-machine remote management and capability allow) | Adds allowlisted remote operations and Windows helper updates/rollbacks    |
+| `provisioning` | On                | On                                                                                           | Adds SSH installs, Linux updates and rollbacks plus Windows helper updates |
 
 ### Terminology
 
@@ -79,7 +79,7 @@ DATA_DIR=/var/lib/monitoring
 DATABASE_PATH=/var/lib/monitoring/monitoring.sqlite
 BACKUP_DIR=/var/lib/monitoring/backups
 AGENT_ARTIFACTS_DIR=/opt/monitoring/artifacts/agent
-AGENT_LATEST_VERSION=0.8.0
+AGENT_LATEST_VERSION=0.9.0
 STATIC_DIR=/opt/monitoring/apps/web/dist
 BETTER_AUTH_SECRET=<48+ random chars>
 MACHINE_TOKEN_PEPPER=<48+ random chars>
@@ -122,8 +122,7 @@ you prefer, but keep the remaining secrets.
 
 ### Agent artifacts and signing
 
-The supported agent is the Go implementation in `apps/agent`. Build both architectures on a Linux
-host with Go 1.27+:
+The supported agent is the Go implementation in `apps/agent`. Build all three targets (Linux `amd64`/`arm64` and Windows `amd64`) on a Linux host with Go 1.27+:
 
 ```bash
 openssl genpkey -algorithm ed25519 -out /etc/monitoring/agent-signing-private.pem
@@ -137,7 +136,7 @@ AGENT_SIGNING_PRIVATE_KEY=/etc/monitoring/agent-signing-private.pem bun run agen
 source has been retired; see [`agent-migration.md`](agent-migration.md).
 
 Copy `artifacts/agent/` to `AGENT_ARTIFACTS_DIR` and set `AGENT_SIGNING_PUBLIC_KEY` to the public
-PEM and `AGENT_LATEST_VERSION=0.8.0`. Production release sync rejects unsigned or invalid
+PEM and `AGENT_LATEST_VERSION=0.9.0`. Production release sync rejects unsigned or invalid
 manifests. Keep the private key offline; it is only needed when publishing a release.
 See [release-signing.md](release-signing.md) for verification, rotation and custom signing keys.
 
@@ -361,10 +360,14 @@ sudo deploy/scripts/uninstall-agent.sh --purge
 
 Reinstall or rotate credentials on a machine that cannot use SSH:
 
-1. In **Agent deployments → Manual**, create a token with kind **recover**. Recovery tokens are
-   bound to an existing machine in the API; for a reinstall select the machine when supported.
-2. Run the new install command. The agent keeps its machine identity but receives a fresh machine
-   credential; the previous credential is revoked by the server.
+1. In **Agent deployments → Manual**, create a token with kind **recover** bound to the existing
+   machine.
+2. Rerun the installer with explicit recovery enabled: Linux uses
+   `/install.sh?token=<RECOVERY_TOKEN>&recover=1` (or `monitoring-agent enroll --replace-identity
+   --config /etc/monitoring-agent/agent.json` with the token on stdin); Windows uses
+   `-RecoverIdentity` on the existing enrolled installation. The installer requires the existing
+   configuration and preserves its identity, server URL and local settings; the agent receives a
+   fresh machine credential and the server revokes previous credentials.
 3. Confirm the machine returns to **Online** and the old token is marked used.
 
 Existing machine credentials can also be revoked from the machine page (administrators only).
@@ -381,7 +384,7 @@ Existing machine credentials can also be revoked from the machine page (administ
   (0.6.0). Agents still on `0.5.0` receive the legacy single-target payload and run the test
   without fallback. The signed `0.6.3` release is published as `stable` for `amd64` and `arm64`
   and adds centralized agent configuration (`monitoring_config.v1`); set
-  `AGENT_LATEST_VERSION=0.8.0` (the default in `.env.example`); this release adds native Windows agent
+  `AGENT_LATEST_VERSION=0.9.0` (the default in `.env.example`); agent 0.9.0 adds native Windows agent
   support alongside the existing Linux targets. Update the agents after publishing the signed release.
 - The factory registry is TCP-only. UDP requires an explicitly configured UDP server and a maximum
   bitrate; never run recurring public bandwidth tests.

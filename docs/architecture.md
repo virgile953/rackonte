@@ -55,10 +55,11 @@ telemetry path.
 ### Agent runtime
 
 `apps/agent` is the supported agent runtime. It is a protocol-compatible Go implementation of the
-original TypeScript agent, is built as a static Linux binary for `amd64` and `arm64`, speaks protocol
-v1, and reads the same `agent.json` format. The signed release manifest marks the Go agent
-(`0.6.3`) `stable`; `0.6.3` adds the `monitoring_config.v1` capability for centrally managed
-agent configuration. `speedtest-fallback` remains available for automatic port/server fallback.
+original TypeScript agent, is built as a static Linux binary for `amd64` and `arm64` and a native
+Windows `amd64` executable, speaks protocol v1, and uses the same `agent.json` format. Native
+Windows support includes native service lifecycle, collectors, a constrained privileged updater
+helper and the `monitoring_config.v1` capability for centrally managed agent configuration;
+`speedtest-fallback` remains available for automatic port/server fallback.
 
 Collectors run in independent goroutines with hard deadlines, and filesystem collection filters
 `/proc/self/mounts` before statfs, skipping NFS/CIFS/SMB/FUSE-remote mounts. This keeps heartbeat and
@@ -81,7 +82,7 @@ unit and configuration file after migrating.
 ## Data flow
 
 ```text
-Linux /proc /sys / sysfs ──► collectors ──► agent buffers ──► WSS /ws/agent
+Linux /proc /sys / sysfs or Windows native APIs/PDH/WMI ──► collectors ──► agent buffers ──► WSS /ws/agent
                                                             │
                  enrollment, authentication, sequence dedupe │
                                                             ▼

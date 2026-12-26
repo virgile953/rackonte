@@ -12,6 +12,18 @@
    source. Official public artifacts will be published through `virgile953/rackonte` after GitHub
    activation; locally built, private-mirror and operator-signed releases remain supported.
 
+## Windows release compatibility (Server 0.5.0 / Agent 0.9.0)
+
+Native Windows support ships in Rackonte Server `0.5.0` and Agent `0.9.0` (published immutable
+`server@0.3.6`, `server@0.4.0` backup row-actions and `agent@0.8.0` catalog entries remain
+Linux-only and are not rewritten). Windows machines require Server `0.5.0` or newer (additive
+migrations `0014`–`0017`, latest `0017_windows_disk_metrics`) and Agent `0.9.0` or newer. Older
+servers do not support Windows platform claims, Windows artifact download/metadata routes,
+`/install.ps1` or the `agent_update.v1` update transport. Existing Linux agents using protocol `1`
+(including `0.5.x`–`0.8.x`) remain compatible with Server `0.5.0`; Linux agent `0.9.0` binaries
+upgrade through the existing rollout/SSH workflow. Back up the database before upgrading the server
+and verify the final signed `0.9.0` Windows binary checksum before fleet rollout.
+
 ## Docker Compose upgrade
 
 Use `deploy/docker/compose.production.yaml` with prebuilt images (no source build required). Pin the
@@ -87,8 +99,10 @@ version; keep migrations ordered before worker startup.
 ## Agent updates
 
 Existing signed release inventory, per-machine update/reinstall/rollback and canary-first rollout
-through SSH provisioning remain the execution mechanism. Software updates adds discovery,
-compatibility, artifact preparation and preview entry points. A machine can be updated through:
+use SSH provisioning for Linux machines. Windows machines use the capability-gated
+`agent_update.v1` helper transport in managed or provisioning mode when remote management is
+enabled. Software updates adds discovery, compatibility, artifact preparation and preview entry
+points. A machine can be updated through:
 
 - **Software updates → Agents**: filter/select eligible machines, review the authoritative preview
   (target versions, architecture distribution, eligible/offline/unsupported/manual/up-to-date
@@ -99,7 +113,8 @@ compatibility, artifact preparation and preview entry points. A machine can be u
 - **Manual update**: machines without SSH management (or monitoring-only installations) remain
   visible with accurate reasons; download a compatible verified artifact and update manually using
   the existing agent installation procedure. The dashboard does not implement privileged agent
-  self-update or automatic unattended fleet updates by default.
+  self-update on Linux or automatic unattended fleet updates; Windows agents explicitly advertise
+  `agent_update.v1` only when the native updater helper is operational and local policy allows it.
 
 Successful update verification uses the existing authenticated agent session and fresh telemetry;
 artifact transfer/service restart alone is not success. Machine identity, enrollment credentials,

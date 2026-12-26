@@ -25,6 +25,14 @@ bun run release:catalog merge|revoke ...
 bun run release:publish --tag server-v<version>  # prints/validates plan; remote publication via tag workflow
 ```
 
+Release notes are limited to 4000 characters, matching the server's legacy agent manifest limit.
+The limit applies to the final embedded string, including the
+`Development build (not an official release). ` prefix added to dry-run/development builds.
+`release:prepare`, `release:validate`, `release:doctor`, `release:build` and `release:verify`
+reject over-limit notes before producing or accepting a manifest/catalog; keep
+`release-notes/<component>-<version>.md` within 4000 characters minus the 45-character development
+prefix so dry-run and official builds both comply.
+
 `release:manifest` re-signs an existing catalog after explicit metadata follow-up (requires
 `RELEASE_SIGNING_PRIVATE_KEY`). `release:build` uses `RELEASE_SIGNING_PRIVATE_KEY` (or
 `RELEASE_CATALOG_PRIVATE_KEY`/`AGENT_SIGNING_PRIVATE_KEY`), and refuses an unsigned official build.
@@ -51,14 +59,25 @@ dist/releases/
 └── agent/<version>/
     ├── monitoring-agent-linux-amd64
     ├── monitoring-agent-linux-arm64
+    ├── monitoring-agent-windows-amd64.exe
     ├── manifest.json
     ├── release-catalog.json
     ├── sbom.spdx.json
     └── checksums.txt
 ```
 
+Agent releases build `linux/amd64`, `linux/arm64` and `windows/amd64` with `CGO_ENABLED=0`;
+server native archives remain `linux/amd64` and `linux/arm64` only. Release catalogs and legacy
+agent manifests carry explicit platform/architecture identity (`linux` or `windows`, `amd64` or
+`arm64`) and permit sparse coverage (for example Linux `amd64`/`arm64` plus Windows `amd64`)
+without requiring every platform/architecture cross-product. Verification checks that Windows
+artifacts are PE32+ AMD64 executables and Linux agent binaries are native ELF64 binaries for
+their declared architecture. Rackonte's trust model is Ed25519 signed release metadata plus
+SHA-256 integrity; no Microsoft Authenticode signature or certificate is claimed or required.
+
 The agent layout preserves the existing installer/release-manifest integration
-(`manifest.json` with the historical Ed25519 signature over UTF-8 `JSON.stringify(releases)`) while
+(`manifest.json` with the historical Ed25519 signature over UTF-8 `JSON.stringify(releases)` and
+optional `platform` fields defaulting to `linux` for historical entries) while
 adding the versioned signed catalog envelope. Server native archives contain compiled server,
 provisioning worker and backup-worker bundles, compiled frontend, migrations, systemd templates,
 `env.example`, launcher `bin/monitoring-server`, the coordinator bundle `lib/rackonte-updater.js`, coordinator systemd/polkit/script files, and `RELEASE.json`; they do not contain databases,
@@ -81,8 +100,9 @@ configure the operator public key and trust it explicitly; no official project k
 ## SBOM and reproducibility
 
 `sbom.spdx.json` is generated as SPDX-2.3 JSON covering server/runtime and frontend dependency
-manifests and Go agent module information from `go version -m` (no external tool is required; the
-generation command is built into `release:build`). The tooling is isolated in `scripts/lib/sbom.ts`
+manifests and Go agent module information from `go version -m` across the built Linux ELF and
+Windows PE target binaries (no external tool is required; the generation command is built into
+`release:build`). The tooling is isolated in `scripts/lib/sbom.ts`
 and `scripts/lib/release-build.ts`, not shipped in the runtime server image.
 
 Reproducibility controls: frozen Bun dependencies, committed Go module checksums (`go.sum`),

@@ -32,21 +32,26 @@ sudo journalctl -u monitoring-agent -f
   reachability to the agent hostname, TLS trust and the credential. Do not expect the central server
   to know why a host disappeared; the UI reports last observation only.
 - **Credential revoked:** create an identity-recovery token bound to the same machine, rerun the
-  installer, and confirm the new session replaces the old one.
-- **Version update:** a controlled update is initiated per machine, verifies the artifact checksum,
-  atomically replaces the binary, restarts and verifies heartbeat/version; failure restores the
-  `.previous` binary. The signed `stable` release is the Go agent `0.7.0`, which advertises
-  `speedtest-fallback`. The Bun `0.3.0`
-  entries remain available only as history.
+  installer with recovery enabled (Linux: `install.sh?token=<RECOVERY_TOKEN>&recover=1`; Windows:
+  `-RecoverIdentity` on an existing enrolled install), and confirm the new session replaces the old
+  one. The agent CLI equivalent is `monitoring-agent enroll --replace-identity --config <path>`
+  with the recovery token on stdin; it preserves the existing machine identity and configuration.
+- **Version update:** a controlled update is initiated per machine, verifies the signed release
+  metadata and artifact checksum, installs, restarts and verifies heartbeat/version. On Linux the
+  provisioning worker replaces the binary atomically and restores `.previous` on failure. On Windows
+  the capability-gated privileged helper installs from an immutable verified snapshot, restores its
+  backup once on local failure, and supports explicit rollback until the new version is confirmed.
+  The current signed `stable` release is the Go agent `0.9.0` with Linux amd64/arm64 and Windows
+  amd64 targets. Older entries remain available only as history.
 
 Agent config changes for collector intervals and monitored services can be applied live. CPU/memory
 snapshot interval and heartbeat interval changes require an agent restart (known limitation).
 
 ### Process view
 
-- The machine **Processes** tab requires agent 0.3.0 or newer (the current signed Go release is
-  `0.5.0`). If it is empty on an older agent, update the agent; the rest of the machine telemetry
-  remains valid.
+- The machine **Processes** tab requires a current Go agent (the latest signed release is `0.9.0`).
+  If it is empty on an older agent, update the agent; the rest of the machine telemetry remains
+  valid.
 - Verify the agent reports the `processes` collector as available. Linux hides some other users'
   executable links; the UI then shows the `/proc` comm name instead.
 - The table refreshes every five seconds while the machine is online. Process history is sampled once

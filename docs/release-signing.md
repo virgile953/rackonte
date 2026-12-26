@@ -23,17 +23,24 @@ public key also rejects every manifest (`agent_release_public_key_missing`).
    `manifest.json`. The server verifies it with Node's `crypto.verify`, loading
    `AGENT_SIGNING_PUBLIC_KEY` either as an inline PEM or as a path to a public-key file.
    No custom signature construction is used.
-2. **Metadata validation.** Each release must have a semantic version, architecture
-   `amd64` or `arm64`, lowercase 64-character SHA-256 checksum, positive bounded
-   `sizeBytes`, protocol version `1`, positive integer build timestamp, a basename
-   `artifactFile`, and channel `stable` or `legacy`. Duplicate `version:arch` entries
-   keep the first valid entry; invalid entries are skipped without importing partial
-   data.
+2. **Metadata validation.** Each release must have a semantic version, platform
+   `linux` or `windows` (default `linux` for historical manifest entries; server
+   artifacts are Linux-only), architecture `amd64` or `arm64`, lowercase
+   64-character SHA-256 checksum, positive bounded `sizeBytes`, protocol version `1`,
+   positive integer build timestamp, a basename `artifactFile`, and channel `stable`
+   or `legacy`. Release identity is `version:platform:arch`; duplicate entries keep the
+   first valid entry, and invalid entries are skipped without importing partial data.
+   Sparse platform coverage (for example Windows `amd64` without Windows `arm64`) is
+   valid; Windows artifacts must use the `.exe` suffix and Linux artifacts must not.
 3. **Filesystem containment.** Artifact paths must resolve inside the artifact root,
    must be regular files (symlinks are rejected), and are checked again after realpath
    resolution.
 4. **Artifact integrity.** File size must equal `sizeBytes` and the SHA-256 digest must
-   equal `checksum` before a release is inserted or updated.
+   equal `checksum` before a release is inserted or updated. Windows `.exe` artifacts
+   must be PE32+ AMD64 executables and Linux agent binaries must be ELF64 executables
+   matching their declared architecture; these structural checks run at build and
+   verification time. Rackonte does not claim or require Microsoft Authenticode
+   signatures or certificates for Windows binaries.
 5. **Download and update.** The agent download endpoint re-verifies the artifact on each
    request and refuses invalid files with `503 artifact_invalid`. The provisioning
    worker re-hashes the artifact before upload, verifies the remote checksum after

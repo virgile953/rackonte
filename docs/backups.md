@@ -147,7 +147,10 @@ If SQLite reports corruption:
 ## Credential rotation
 
 - **Machine credential:** create a recovery enrollment token bound to the machine, rerun the agent
-  installer, then confirm the old credential is revoked.
+  installer with recovery enabled (Linux `recover=1` on `/install.sh` or `enroll
+  --replace-identity`; Windows `-RecoverIdentity`), then confirm the old credential is revoked. The
+  installer refuses recovery without an existing enrolled configuration and preserves the existing
+  machine identity and local configuration.
 - **Dashboard sessions:** revoke sessions in Better Auth/admin tooling; rotate TOTP if compromise is
   suspected.
 - **SSH keys:** generate/upload or place a new deployment key under `PROVISIONING_KEY_DIR`, update

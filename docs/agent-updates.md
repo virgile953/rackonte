@@ -17,7 +17,10 @@ release inventory). The UI states explicitly:
 No machine is modified by downloading. Per-architecture readiness is shown independently; partial
 failure of one architecture does not hide ready architectures. Repeated downloads are idempotent
 and an existing version identity is never silently replaced with different content. Additional
-architectures can be downloaded later from the same release details.
+architectures can be downloaded later from the same release details. Releases may cover sparse
+platform/architecture combinations (currently Linux `amd64`/`arm64` and Windows `amd64`); missing
+combinations are reported as unavailable for the matching machine rather than fabricated or
+downloaded from the wrong platform.
 
 ## Deployment and rollback
 
@@ -54,18 +57,30 @@ distinct `agent.rollback` operation using the retained previous release;
 `agent.reinstall` is rejected (use the installer).
 
 A job progresses through `pending`, `downloading`, `verifying`, `installing`,
-`restarting`, `awaiting_confirmation`, and terminal `completed`, `failed`,
-`rolling_back` or `rolled_back` states. The agent downloads approved metadata
+`restarting`, `awaiting_confirmation`, transient `rolling_back`, and terminal
+`completed`, `failed` or `rolled_back` states. The agent downloads approved metadata
 and the artifact from machine-bound, short-lived authenticated endpoints using
 its machine credential, verifies the Ed25519-signed metadata and SHA-256/size,
 stages the file in the protected update directory and hands a fixed request to
-the updater helper. The helper stops the agent gracefully, replaces the binary
-only after independent verification, verifies restart/health and server
-confirmation, and restores the previous executable once on confirmed failure.
-Transient server outages do not trigger rollback loops; durable state is
-reconciled after reconnect or reboot. Updates are explicit and never automatic.
-See [Windows agent](windows-agent.md) for paths, permissions and manual
-recovery.
+the updater helper. The helper stops the agent gracefully, snapshots the
+verified artifact into its own `.helper-state` directory, replaces the binary
+only after independent verification, persists `awaiting_confirmation` before
+restarting the service, verifies restart/health and server confirmation, and
+restores the previous executable once on confirmed local failure. The restarted
+agent waits for transient helper states to settle before announcing so the
+server can reconcile/confirm the job, then writes its fixed confirmation file
+for the helper to finalize promptly via fast confirmation polling and an
+immediate post-restart reconcile wait. A rapid follow-up update/rollback is
+accepted after that terminal local state (waiting briefly by releasing the
+update lock if helper finalization is still in flight); active matching retries
+remain idempotently rejected and concurrent installs stay serialized. Transient
+server outages do not trigger rollback loops; durable state is reconciled after
+reconnect or reboot. If the server does not confirm within
+15 minutes, the job becomes durably failed without automatic rollback: the
+verified new binary stays installed, its retained backup remains available for
+an explicit administrator rollback, and later updates are unblocked. Updates
+are explicit and never automatic. See [Windows agent](windows-agent.md) for
+paths, permissions and manual recovery.
 
 ## Reminders and skipped versions
 

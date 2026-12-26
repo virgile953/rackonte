@@ -11,7 +11,7 @@ directory or production configuration.
 - Node is only needed by Playwright tooling; Bun runs the tests.
 - Optional: Docker for container verification, `iperf3` on a machine that will run speedtests.
 
-The server and dashboard are developed on Linux. The Go agent targets Linux `amd64` and `arm64`.
+The server and dashboard are developed on Linux. The Go agent targets Linux `amd64`/`arm64` and Windows `amd64`; native Windows tests run on Windows or via the VM 101 harness.
 
 ## First start
 
@@ -105,8 +105,8 @@ Agent builds are cross-compiled from any Linux host:
 bun run agent:build
 ```
 
-This writes `monitoring-agent-go-<version>-linux-amd64` and `-arm64` plus `manifest.json` under
-`artifacts/agent/`. Locally built unsigned manifests are for development only; production requires
+This writes `monitoring-agent-go-<version>-linux-amd64`, `-linux-arm64` and
+`-windows-amd64.exe` plus `manifest.json` under `artifacts/agent/`. Locally built unsigned manifests are for development only; production requires
 a signed manifest. See [agent-installation.md](agent-installation.md) and
 [deployment.md](deployment.md#agent-artifacts-and-signing).
 

@@ -19,7 +19,7 @@ Three numbers describe a deployment:
 
 | Value            | Location                                                                    | Meaning                            |
 | ---------------- | --------------------------------------------------------------------------- | ---------------------------------- |
-| Server version   | root `package.json`                                                         | Application release.               |
+| Server version   | `version.json` → `server`                                                   | Application release.               |
 | Agent version    | `apps/agent/internal/buildinfo/version.go`                                  | Agent software release.            |
 | Protocol version | `packages/shared/src/constants.ts`, `apps/agent/internal/protocol/types.go` | Wire compatibility. Currently `1`. |
 
@@ -37,7 +37,7 @@ Capabilities are advertised separately in the announcement:
 {
   "type": "announce",
   "protocolVersion": 1,
-  "agentVersion": "0.8.0",
+  "agentVersion": "0.9.0",
   "capabilities": [
     "commands",
     "latency",
@@ -253,10 +253,13 @@ For backward compatibility the Go agent still applies legacy `config` messages w
 when no versioned snapshot is present:
 
 - Collector intervals: positive values are merged; zero or negative values are ignored
-  individually and leave the previous interval in place.
-- Enabled collectors: a present list replaces the local list, including explicit `[]`.
+  individually and leave the previous interval in place. Local `minimumIntervalMs` values
+  are always raised to the local minimum, and unknown/platform-unsupported keys are dropped.
+- Enabled collectors: a present list replaces the local list, including explicit `[]`,
+  then is filtered through the local `allowedCollectors` allowlist.
 - Monitored services and accounting interfaces: a present list replaces the local value.
-- Docker and update collection: a present boolean toggles the feature independently.
+- Docker and update collection: a present boolean toggles the feature independently unless
+  the local collector allowlist blocks that collector, in which case the local restriction wins.
 
 Updates are compared semantically with the running configuration; equal effective settings do not
 restart collection. When an update changes something, the previous collection generation is

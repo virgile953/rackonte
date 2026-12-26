@@ -125,8 +125,12 @@ Administrators can update, reinstall or roll back an agent from the machine page
 dispatched as controlled operations through the provisioning/SSH path and a signed release manifest.
 Windows agents advertise `agent_update.v1` only when the installed `RackonteAgentUpdater` helper is
 operational and local remote management is permitted; the server then offers signed helper-based
-update/rollback transport without SSH. The server verifies the manifest before offering a release.
-A canary-first fleet rollout pauses between machines when configured.
+update/rollback transport without SSH. The server additionally requires per-machine remote
+management (enabled by an administrator from the machine's Agent tab; new machines default to
+disabled) for Windows helper updates, rollback, agent commands and remote self-uninstall. The
+server verifies the manifest before offering a release. A canary-first fleet rollout pauses between
+Linux provisioning targets when configured; eligible Windows helper update jobs are dispatched
+immediately and independently of the Linux canary.
 
 Machines without a supported transport can be reinstalled manually with a fresh token (on Windows,
 the PowerShell installer preserves existing identity/configuration and uses signed metadata). Local
@@ -137,9 +141,17 @@ buffered telemetry is kept unless the data directory is removed.
 If a machine credential is lost or compromised:
 
 1. Revoke the credential from the machine page (administrators only).
-2. Create a recovery token in **Agent deployments → Manual**.
-3. Reinstall the agent with that token. The machine ID and history are preserved because recovery
-   is bound to the existing machine.
+2. Create a recovery token in **Agent deployments → Manual** and bind it to the existing machine.
+3. Rerun the installer with recovery enabled:
+   - Linux: fetch `/install.sh?token=<RECOVERY_TOKEN>&recover=1` (or run
+     `monitoring-agent enroll --replace-identity --config /etc/monitoring-agent/agent.json` with
+     the token on stdin). The installer requires an existing enrolled config and preserves it.
+   - Windows: run `install-rackonte.ps1 -RecoverIdentity` (with `-ConfigPath` when using a custom
+     config). The existing config and `serverUrl` are preserved; an explicit `-ServerUrl` /
+     `-AgentUrl` is only required when the existing config has no `serverUrl`.
+     The machine ID and history are preserved because recovery is bound to the existing machine. The
+     server rejects a recovery token presented with a different requested machine ID
+     (`409 identity_mismatch`).
 
 The old credential stops working immediately. Never copy a credential between machines.
 
