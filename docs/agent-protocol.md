@@ -37,8 +37,16 @@ Capabilities are advertised separately in the announcement:
 {
   "type": "announce",
   "protocolVersion": 1,
-  "agentVersion": "0.6.3",
-  "capabilities": ["commands", "latency", "speedtest", "speedtest-fallback", "wol-relay"]
+  "agentVersion": "0.8.0",
+  "capabilities": [
+    "commands",
+    "latency",
+    "speedtest",
+    "speedtest-fallback",
+    "wol-relay",
+    "monitoring_config.v1",
+    "platform.windows"
+  ]
 }
 ```
 
@@ -63,9 +71,9 @@ bytes per second. CPU, memory and disk percentages are `0..100`.
 | `telemetry_batch`    | agent    | telemetry service | 1–120 sequence-numbered snapshots.                                                                                                                    |
 | `inventory`          | agent    | telemetry service | Hardware and OS inventory.                                                                                                                            |
 | `containers`         | agent    | telemetry service | Docker container state, optional.                                                                                                                     |
-| `services`           | agent    | telemetry service | systemd unit state.                                                                                                                                   |
-| `updates`            | agent    | telemetry service | Pending OS updates.                                                                                                                                   |
-| `collector_status`   | agent    | machines service  | Availability and last error per collector.                                                                                                            |
+| `services`           | agent    | telemetry service | Linux systemd unit or Windows SCM service state (same Service shape; Windows is read-only).                                                           |
+| `updates`            | agent    | telemetry service | Pending OS updates (Linux apt; Windows marks updates unsupported and never sends fabricated zero counts).                                             |
+| `collector_status`   | agent    | machines service  | Availability, optional `supported`/`reason` (unsupported-platform, disabled, missing-dependency, etc.) and last error per collector.                  |
 | `processes`          | agent    | telemetry service | Bounded process sample (160 entries maximum). Commands are executable names only.                                                                     |
 | `shutdown`           | agent    | realtime hub      | Graceful stop reason.                                                                                                                                 |
 | `command_result`     | agent    | commands service  | Result of a server command.                                                                                                                           |
@@ -82,15 +90,17 @@ bytes per second. CPU, memory and disk percentages are `0..100`.
 | `config`       | realtime hub     | agent    | Legacy live collector configuration update plus optional versioned `monitoringConfig` snapshot.                 |
 | `error`        | realtime hub     | agent    | Protocol or authentication error; `fatal` closes the session.                                                   |
 | `revoked`      | realtime hub     | agent    | Credential revoked; the agent stops.                                                                            |
-| `command`      | commands service | agent    | Refresh, latency, speedtest or self-uninstall command with a deadline.                                          |
+| `command`      | commands service | agent    | Refresh, latency, speedtest, self-uninstall or capability-gated `agent_update` command with a deadline.         |
 | `latency_plan` | latency service  | agent    | Directed probe targets and schedule.                                                                            |
 
 ### HTTP
 
-| Message             | Direction      | Notes                                                                                                                    |
-| ------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| Enrollment request  | agent → server | Token, hostname, OS, arch, agent version, protocol version, optional boot id.                                            |
-| Enrollment response | server → agent | Machine id, credential, status (`online` or `pending`), protocol version and a reserved config object (currently empty). |
+| Message             | Direction      | Notes                                                                                                                       |
+| ------------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Enrollment request  | agent → server | Token, hostname, OS, optional platform, arch, agent version, protocol version, optional boot id.                            |
+| Enrollment response | server → agent | Machine id, credential, status (`online` or `pending`), protocol version and a reserved config object (currently empty).    |
+| Release manifest    | server → agent | Token-gated signed release metadata envelope (`GET /api/v1/agents/release-manifest?platform=windows&arch=amd64`).           |
+| Agent download      | server → agent | Token-gated OS/arch/version-selected artifact (`GET /api/v1/agents/download?platform=...&arch=...`, token header or query). |
 
 ## Optional and unknown fields
 
@@ -103,6 +113,9 @@ bytes per second. CPU, memory and disk percentages are `0..100`.
   values. Existing agents must keep sending the documented shape.
 - Unknown message _types_ are rejected. Do not send a new type to an old server or agent
   and expect it to be ignored.
+- Platform-specific unknown collector keys are not introduced: Windows and Linux share the 13
+  collector keys. Platform-unsupported collectors are reported with `supported=false` and a
+  `reason`, and old servers that send all-13 snapshots are tolerated as no-ops for unsupported keys.
 
 ## Units and precision
 
@@ -231,10 +244,7 @@ snapshot on reconnect and never queues obsolete revision chains; repeated equiva
 synchronized reconnects and capability reports are no-ops with no state write. See
 [agent-configuration.md](agent-configuration.md) for the full lifecycle.
 
-The `command` union additionally includes `self_uninstall`. The server sends it only to agents
-advertising `commands` and `self-uninstall`; the Go agent writes the root-watched marker file and
-returns `{requested:true}`. Agents without the helper or with `disableRemoteManagement` neither
-advertise the capability nor execute the command. The server treats the acknowledgement as the
+The `command` union additionally includes `self_uninstall` and `agent_update`. `self_uninstall` is sent only to agents advertising `commands` and `self-uninstall`; Linux writes the protected root-watched marker file, Windows writes the fixed protected marker consumed by the `RackonteAgentUpdater` helper, and the agent returns `{requested:true}`. `agent_update` is sent only to Windows agents advertising `commands` and `agent_update.v1` under the software-update authorization policy; its strict payload references an approved release/artifact and never carries arbitrary URLs, paths or commands. Agents without the relevant helper or with `disableRemoteManagement` neither advertise the capability nor execute the command. The server treats the acknowledgement as the
 point after which it revokes credentials and removes the machine record.
 
 ### Legacy partial `config` messages

@@ -5,7 +5,7 @@ There are three supported ways to use the project. Pick the one that matches you
 | Goal                                        | Workflow                                  | Requirements                                  |
 | ------------------------------------------- | ----------------------------------------- | --------------------------------------------- |
 | Explore the dashboard without real machines | [Demonstration mode](#demonstration-mode) | Bun 1.3+                                      |
-| Change the code or run from source          | [Development](#development)               | Bun 1.3+, Go 1.23+ for agent work             |
+| Change the code or run from source          | [Development](#development)               | Bun 1.3+, Go 1.27+ for agent work             |
 | Monitor real infrastructure                 | [Production](#production)                 | Linux host, Bun 1.3+, TLS proxy (recommended) |
 
 The application is a single Bun process with SQLite. It does not require PostgreSQL, Redis, a

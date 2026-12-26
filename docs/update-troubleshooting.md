@@ -54,6 +54,15 @@ active deployment conflict). Partial architecture download failure is shown per 
 retry or download the missing architecture from release details. Rollback requires a verified
 retained previous artifact and a compatible server protocol.
 
+On Windows, native SSH agent updates are not available. Windows agents advertise a separate
+`agent_update.v1` capability only when the installed `RackonteAgentUpdater` helper is operational and
+local remote management is enabled; update/rollback commands are limited to approved platform/arch
+artifacts and independently verify signed metadata plus SHA-256 inside the helper. If the capability
+is absent, check the helper service, the protected state/update directories, and
+`localRestrictions.disableRemoteManagement` in `%ProgramData%\Rackonte\Agent\agent.json`. Missing
+`agent_update.v1` never removes the ability to install a signed release locally with
+`install-rackonte.ps1`.
+
 ## Publication failures
 
 Official tags fail closed if signing secret is absent/untrusted, notes are missing/unresolved,

@@ -129,7 +129,15 @@ mode. `bun run release:rehearse` runs the complete isolated local release rehear
 catalog/artifact format and offline source details are in [update-sources.md](update-sources.md),
 and server/agent upgrade procedures are in [upgrading.md](upgrading.md).
 
-## Mixed Linux fleets
+## Mixed Linux and Windows fleets
+
+Releases and machine eligibility are keyed by platform and architecture. Windows machines appear
+with their friendly OS label and support only explicitly available Windows `amd64` artifacts;
+Linux SSH provisioning and update workers never target Windows machines. Servers may hold sparse
+platform coverage (for example Linux `amd64`/`arm64` plus Windows `amd64`), and compatibility
+recommendations never offer an artifact for the wrong OS. Windows agents with `agent_update.v1` can
+be targeted through the capability-gated helper update transport described in
+[agent-updates.md](agent-updates.md); agents without it remain manual-installation only.
 
 Select a target version, preview the selected machines, review each platform and release,
 choose an eligible canary and confirm. Only eligible machines receive jobs. The server

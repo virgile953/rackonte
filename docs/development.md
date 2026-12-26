@@ -6,7 +6,7 @@ directory or production configuration.
 ## Requirements
 
 - Bun 1.3 or newer (`bun --version`). Bun is the runtime, package manager and test runner.
-- Go 1.23 or newer for agent work (`go version`). The agent is a standalone binary and does not
+- Go 1.27 or newer for agent work (`go version`). The agent is a standalone binary and does not
   use Bun at runtime.
 - Node is only needed by Playwright tooling; Bun runs the tests.
 - Optional: Docker for container verification, `iperf3` on a machine that will run speedtests.

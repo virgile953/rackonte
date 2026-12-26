@@ -9,6 +9,23 @@ This file records implementation milestones rather than replacing per-release no
 
 ## Unreleased
 
+- Native Windows agent support (Phase 9): Go agent builds for Windows `amd64` (CGO-free) alongside
+  Linux `amd64`/`arm64`, with native collectors for CPU, memory/commit/pagefile, volumes, physical
+  disks, network adapters, processes (limited info, no debug privileges), read-only Windows services
+  (SCM), native hardware/OS inventory, best-effort GPU/temperature providers, Docker named pipe,
+  Tailscale and native ICMP latency; Windows Update collection is explicitly unsupported and reports
+  `supported=false`/`unsupported-platform` instead of zeros. Adds native Windows service lifecycle
+  (`RackonteAgent`, restricted virtual service account, `RackonteAgentUpdater` helper), foreground
+  mode, stdin-only enrollment, `doctor`, protected ProgramData ACLs/atomic config replacement and a
+  signed-release PowerShell installer served at `/install.ps1`. Protocol/DB/server support adds
+  optional `platform`, collector `supported`/`reason`, platform-aware release catalog/download/
+  software-update selection, signed release-manifest endpoint, centralized configuration filtering
+  for platform-unsupported collectors, optional Windows commit/pagefile, volume-label,
+  adapter MAC/MTU/description persistence (migration `0016_telemetry_windows_metadata`),
+  platform-aware dashboard/onboarding UI, and the
+  capability-gated `agent_update.v1` Windows helper update/rollback transport with durable state
+  and remote uninstall through the same constrained helper. Windows CI job and opt-in VM harness
+  are included; real Windows VM results are recorded separately.
 - Official release preparation/validation/doctor/catalog/publication workflows for the public
   `virgile953/rackonte` repository, including fail-closed signing, multi-architecture GHCR images,
   GitHub Pages signed catalog and anonymous post-publication verification.

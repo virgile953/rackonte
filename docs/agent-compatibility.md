@@ -6,12 +6,12 @@ implemented in both runtimes.
 
 ## Supported versions
 
-| Component                | Supported now                    | Verification                                                      |
-| ------------------------ | -------------------------------- | ----------------------------------------------------------------- |
-| Agent protocol           | `1`                              | `bun run test:protocol`, Go integration tests                     |
-| Go agent                 | `0.5.x` and `0.6.x` (protocol 1) | Go unit/integration tests; runtime contract tests both directions |
-| Retired TypeScript agent | `0.3.0` (protocol 1)             | Migration path only; no longer built or shipped                   |
-| Server                   | Current release on this branch   | Bun tests, Playwright, contract tests                             |
+| Component                | Supported now                                                                 | Verification                                                                                                                 |
+| ------------------------ | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Agent protocol           | `1`                                                                           | `bun run test:protocol`, Go integration tests                                                                                |
+| Go agent                 | `0.8.x` on Linux and Windows `amd64` (protocol 1); `0.5.x`–`0.7.x` Linux only | Go unit/integration tests; runtime contract tests both directions; native Windows CI and VM validation track Windows support |
+| Retired TypeScript agent | `0.3.0` (protocol 1)                                                          | Migration path only; no longer built or shipped                                                                              |
+| Server                   | Current release on this branch                                                | Bun tests, Playwright, contract tests                                                                                        |
 
 A protocol version is an integer. This branch speaks protocol `1` only. There is no
 negotiation range: an agent that announces any other version is rejected. A future
@@ -22,7 +22,7 @@ agent or server ships it.
 
 Within protocol `1`, an agent may omit optional fields and capabilities. The server must:
 
-- Accept unknown optional fields (Zod strips them, Go ignores them).
+- Accept unknown optional fields (Zod strips them, Go ignores them). Optional `platform`, `CollectorState.supported`/`reason`, additive telemetry fields (memory commit, filesystem label, network friendly name/description/MAC/MTU) and `Announcement.agentUpdate` follow this rule; absent `supported` means true and absent `platform` is derived from legacy OS fields (Linux fallback).
 - Accept an announcement without `capabilities` and treat it as a legacy agent.
 - Keep mandatory telemetry, heartbeat, ack and inventory behaviour working.
 - Refuse optional operations whose capability is absent, with a clear error rather
@@ -52,13 +52,16 @@ new message type is a breaking change.
 
 Optional features must degrade independently:
 
-| Missing capability   | Expected behaviour                                                              |
-| -------------------- | ------------------------------------------------------------------------------- |
-| `commands`           | Dashboard shows operations as unavailable; no command is queued.                |
-| `latency`            | Latency matrix omits the machine or marks it unavailable; telemetry continues.  |
-| `speedtest`          | Speedtest start is refused with an actionable message; other features continue. |
-| `speedtest-fallback` | The server still starts a test but does not expect a fallback attempt log.      |
-| `wol-relay`          | Wake-on-LAN relay actions are unavailable.                                      |
+| Missing capability     | Expected behaviour                                                                                 |
+| ---------------------- | -------------------------------------------------------------------------------------------------- |
+| `commands`             | Dashboard shows operations as unavailable; no command is queued.                                   |
+| `latency`              | Latency matrix omits the machine or marks it unavailable; telemetry continues.                     |
+| `speedtest`            | Speedtest start is refused with an actionable message; other features continue.                    |
+| `speedtest-fallback`   | The server still starts a test but does not expect a fallback attempt log.                         |
+| `wol-relay`            | Wake-on-LAN relay actions are unavailable.                                                         |
+| `platform.windows`     | Informational only; identifies a Windows agent, never grants permissions.                          |
+| `monitoring_config.v1` | Server keeps legacy empty config; agent retains local defaults.                                    |
+| `agent_update.v1`      | Windows helper update/rollback actions are unavailable; existing Linux SSH updates are unaffected. |
 
 The backend enforces these checks. Disabled dashboard controls are a convenience, not
 the security boundary.
@@ -106,7 +109,7 @@ ignore the unknown revision while current servers surface `out-of-sync`/agent-ah
 generation renewal. Previous agents continue receiving only the legacy empty config and are never
 marked synchronized or sent versioned snapshot fields.
 
-Remote machine deletion uses the optional `self-uninstall` capability. Only agents that advertise it
+Remote machine deletion uses the optional `self-uninstall` capability (Linux systemd path helper or Windows updater helper marker). Only agents that advertise it
 (and have the installer-provided root helper, with local `disableRemoteManagement` not set) receive
 the `self_uninstall` command; older agents and locally restricted agents never receive it and the
 server keeps the machine until an administrator explicitly chooses local-only deletion. Adding the

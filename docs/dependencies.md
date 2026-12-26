@@ -9,8 +9,11 @@ Bun, Go modules, Docker and GitHub Actions.
 - **Bun workspace**: server (`better-auth`, `hono`, `drizzle-orm`, `nodemailer`, `zod`), web
   (`react`, `vite`, TanStack Query/Router, `better-auth` client) and shared workspace packages;
   development tooling (`@biomejs/biome`, TypeScript, Playwright, `drizzle-kit`).
-- **Go agent**: `github.com/gorilla/websocket v1.5.3`; standard library only otherwise. Minimum
-  language version remains Go 1.23 in `go.mod`; CI uses a patched Go 1.27.5 toolchain.
+- **Go agent**: `github.com/gorilla/websocket v1.5.3`, `golang.org/x/sys v0.51.0` (BSD-3-Clause;
+  Windows service APIs, native collector syscalls and ACL helpers) and
+  `github.com/Microsoft/go-winio v0.6.4` (MIT; Docker named-pipe transport on Windows). All are
+  CGO-free and pinned in `go.mod`/`go.sum`. Minimum language version in `go.mod` is Go 1.27.0.
+  CI and release builds use Go 1.27.5 or newer.
 - **Containers**: `deploy/docker/Dockerfile` uses `oven/bun:1.4-alpine` for build and runtime.
 - **GitHub Actions**: checkout, setup-bun, setup-go, upload-artifact and workflow actions.
 
@@ -27,7 +30,7 @@ Bun, Go modules, Docker and GitHub Actions.
   fixed in Go 1.27.5 (`GO-2026-7052`, `GO-2026-7051`, `GO-2026-7049`, `GO-2026-7038`) reachable
   through net/http, encoding/json and httputil; no vulnerability was reported in required module
   `gorilla/websocket`. CI and release builds must use Go 1.27.5 or newer; the developer environment
-  toolchain should be upgraded to match. The module's `go 1.23` line is retained for compatibility.
+  toolchain should be upgraded to match. The module requires Go 1.27.0 or newer.
 - Docker base image tags are not digest-pinned locally; pin digests or rely on reviewed Dependabot
   digest update PRs for reproducible production builds.
 - GitHub Actions references use maintained major version tags; Dependabot updates them. A future

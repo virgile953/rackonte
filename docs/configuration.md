@@ -26,7 +26,7 @@ Values marked **sensitive** must never be committed, logged or copied into an im
 | `ALLOW_INSECURE_HTTP`  | bool   | `false`                 | Allows an `http://` `APP_URL` in production. Evaluation installs only. |
 | `LOG_LEVEL`            | enum   | `info`                  | `debug`, `info`, `warn` or `error`.                                    |
 | `METRICS_ENABLED`      | bool   | `false`                 | Reserved; no metrics endpoint is exposed by the current server.        |
-| `AGENT_LATEST_VERSION` | string | `0.6.3`                 | Version label used when a machine does not report one.                 |
+| `AGENT_LATEST_VERSION` | string | `0.8.0`                 | Version label used when a machine does not report one.                 |
 
 ## HTTP listeners
 

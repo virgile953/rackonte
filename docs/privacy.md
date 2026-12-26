@@ -15,11 +15,19 @@ Subject to enabled collectors and configuration, a monitoring agent reports:
 - Network interfaces, addresses, traffic counters and configured network accounting; latency probe
   results and speedtest results when enabled/triggered.
 - Process metrics: PID, executable name/basename, state, thread count, CPU and memory usage.
-  **Process arguments (`/proc/<pid>/cmdline`) and environment variables (`/proc/<pid>/environ`) are
-  never read or collected** by the agent process collector; the command field is always the
-  executable basename.
-- Service and systemd status (configured/monitored units), optionally Docker/container metadata
-  and stats when enabled, package update availability, and optional Tailscale status.
+  **Process arguments and environment variables are never read or collected** by the agent process
+  collector on either platform (Linux `/proc/<pid>/cmdline` and `/proc/<pid>/environ` are not opened;
+  Windows uses limited process information with image basenames and does not enable debug
+  privileges); the command field is always the executable basename.
+- Service and systemd status (configured/monitored units; Windows uses native Service Control
+  Manager read-only inventory), optionally Docker/container metadata and stats when enabled
+  (Linux Unix socket or Windows named pipe), package update availability on Linux (Windows Update
+  collection is unsupported and reports no fabricated counts), and optional Tailscale status.
+- On Windows, hardware/boot identity is read from native APIs and registry/SMBIOS/device inventory
+  without serial numbers or system UUIDs; temperatures/GPU metrics use existing trusted local
+  providers (`nvidia-smi`/LibreHardwareMonitor WMI) only when present. Installation credentials live
+  under protected `%ProgramData%\Rackonte\Agent` ACLs; they are never transmitted by centralized
+  configuration or logged.
 - Collector status, logs/metrics needed for alerts, incidents and notifications.
 
 The central server stores machine inventory, telemetry/rollups, availability, alerts/incidents,
@@ -50,7 +58,9 @@ operator.
 ## Optional collection and disabling
 
 - Agents accept `enabledCollectors` to restrict which collectors run (an explicitly empty list
-  disables all collectors) and per-collector intervals.
+  disables all collectors) and per-collector intervals. Platform-unsupported collectors (for example
+  Windows OS updates) report `supported=false` with an explicit reason and never run or retry;
+  unavailable optional providers are reported as status rather than fabricated zero values.
 - In local ownership, Docker collection can be disabled (`dockerEnabled: false`, written by
   provisioning as the local-mode baseline); update checking can be disabled (`updatesEnabled: false`).
   In centralized mode, desired `enabledCollectors` enables or disables them unless the local

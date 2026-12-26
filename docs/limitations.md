@@ -7,12 +7,27 @@ enabled or presented as complete.
 
 - **The TypeScript agent is retired.** Historical Bun releases remain in the signed manifest so
   existing installations stay verifiable, but the source is no longer maintained. The Go agent in
-  `apps/agent` (`0.7.0`) is the only supported runtime; see
-  [`agent-migration.md`](agent-migration.md).
-- **Docker monitoring is optional and not provisioned by default.** The agent can read the Docker
-  API over a Unix socket, but a read-only socket mount is not truly read-only. The shipped systemd
-  unit does not grant Docker access. Use a narrowly scoped socket proxy if needed; a production-ready
-  proxy is not bundled.
+  `apps/agent` (`0.8.0`) is the only supported runtime on Linux (`amd64`/`arm64`) and Windows
+  (`amd64`); see [`agent-migration.md`](agent-migration.md) and
+  [`windows-agent.md`](windows-agent.md).
+- **Docker monitoring is optional and not provisioned by default.** On Linux the agent can read the
+  Docker API over a Unix socket; on Windows it uses Docker Desktop/compatible engine named pipe
+  `\\.\pipe\docker_engine`. A read-only Linux socket mount is not truly read-only. The shipped
+  systemd unit does not grant Docker access. Use a narrowly scoped socket proxy where needed; a
+  production-ready proxy is not bundled.
+- **Windows OS package updates are not collected.** Windows Update discovery/install is out of scope
+  in this phase: the `updates` collector reports `supported=false` with reason
+  `unsupported-platform`, never zero or fully patched, and `refresh_updates`/apply controls are
+  rejected/disabled. Agent updates are separate.
+- **Windows optional collectors depend on existing tools/providers.** GPU metrics need
+  `nvidia-smi`, temperatures need an existing trustworthy provider such as LibreHardwareMonitor WMI
+  (ACPI zones are rejected, never reported as 0 °C), Docker needs the named pipe, Tailscale/iPerf3
+  need their executables in trusted locations/`PATH` or local `iperf3Path`. Nothing is installed or
+  downloaded automatically; unavailable data is omitted with an explicit status.
+- **Windows services are read-only inventory.** Native SCM services are mapped into the existing
+  service schema without systemd-specific wording; arbitrary service start/stop and Windows
+  equivalents of Linux-only actions are not exposed. SSH provisioning, apt/systemctl actions and
+  `/proc` controls remain Linux-only and unavailable on Windows.
 - **SMART health is reported as unavailable.** Implementing it requires a separate restricted helper
   and capability design; the agent does not run as root.
 - **Centralized configuration requires an agent advertising `monitoring_config.v1`.** The server
@@ -28,22 +43,25 @@ enabled or presented as complete.
   after 15 minutes and intentionally do not survive a server restart; clients must re-preview.
   Changes after a dirty browser edit are preserved as a visible conflict draft and require
   explicit reapply or reload. See [agent-configuration.md](agent-configuration.md).
-- **Package update collection supports apt-based Ubuntu/Debian only.** Other distributions report
-  unavailable rather than zero. Security-update counts rely on repository naming and are advisory.
+- **Package update collection supports apt-based Ubuntu/Debian on Linux only.** Other Linux
+  distributions report unavailable rather than zero; Windows reports unsupported-by-platform.
+  Security-update counts rely on repository naming and are advisory.
 - **Local network counters are not provider billing.** Quotas are estimates from OS counters; gaps,
   offloaded traffic, provider measurement points and free-tier rules can differ. Incomplete periods
   are flagged, never silently filled.
 - **No per-service traffic attribution** (for example Jellyfin) is attempted without service-level
   measurements.
-- **Agent updates and rollouts require SSH management.** Signed releases, per-machine update/
-  reinstall/rollback and canary-first sequential rollouts are available in the UI. Machines without
-  SSH require a manual reinstall, and only one operation per machine runs at a time.
-- **Remote agent self-uninstall requires the installer-provided root helper.** Manual installations
-  that did not install `/usr/local/lib/rackonte-agent/uninstall-agent` and the
-  `rackonte-agent-uninstall.path` unit, older agents without the `self-uninstall` capability,
-  offline agents and agents with `localRestrictions.disableRemoteManagement` cannot self-remove.
-  Deleting such a machine removes only the server record and local data; remove the agent manually
-  if needed.
+- **Linux agent updates and rollouts require SSH management; Windows uses the capability-gated
+  helper transport.** Signed releases, per-machine update/reinstall/rollback and canary-first
+  sequential rollouts are available in the UI. Machines without SSH need the Windows
+  `RackonteAgentUpdater` helper and advertised `agent_update.v1` capability or a manual reinstall;
+  only one operation per machine runs at a time.
+- **Remote agent self-uninstall requires the installer-provided privileged helper.** On Linux this
+  is `/usr/local/lib/rackonte-agent/uninstall-agent` plus `rackonte-agent-uninstall.path`; on Windows
+  it is `RackonteAgentUpdater` and the protected fixed marker path. Manual installations without
+  the helper, older agents without the `self-uninstall` capability, offline agents and agents with
+  `localRestrictions.disableRemoteManagement` cannot self-remove. Deleting such a machine removes
+  only the server record and local data; remove the agent manually if needed.
 - **S3-compatible offsite backups are not implemented.** Local verified backups meet the core
   requirement; offsite storage is an enhancement.
 - **Docker Compose provisioning worker** is an optional profile. It needs a bind-mounted dedicated key
@@ -67,12 +85,14 @@ enabled or presented as complete.
   only. Lowest-latency selection uses stored history, not a pre-selection latency sweep across every
   candidate. Multiple registry servers, port fallback and server fallback are documented in
   [`speedtest.md`](speedtest.md).
-- **The process view is deliberately bounded and Linux-specific.** It requires agent 0.3.0 or newer
-  (the current Go agent is `0.7.0`), shows up to 160 live processes, and persists at most 48
-  processes per machine per minute for the raw-retention window. It is an operational top view, not a complete process audit or per-thread
-  breakdown. Processes owned by other users may expose only their `/proc` comm name when the agent
-  cannot read the executable link. CPU is top-style (100% = one logical core) and CPU-lazy is a
-  30-second exponential average. Process termination/actions are not implemented.
+- **The process view is deliberately bounded on both platforms.** It requires a supported agent
+  (current Go agent `0.8.0`), shows up to 160 live processes, and persists at most 48 processes per
+  machine per minute for the raw-retention window. It is an operational top view, not a complete
+  process audit or per-thread breakdown. Linux reads `/proc`; processes owned by other users may
+  expose only their comm name when the executable link is unreadable. Windows uses limited process
+  information with image basenames and skips protected/exiting processes without enabling debug
+  privileges. CPU is top-style (100% = one logical core) and CPU-lazy is a 30-second exponential
+  average. Process termination/actions are not implemented.
 - **Process command privacy is intentional.** Only the executable basename and comm are collected.
   Arguments and environment variables are not read, so two processes with the same executable name
   cannot be distinguished by their full command line.
@@ -145,15 +165,27 @@ enabled or presented as complete.
   review remain maintainer decisions; no license has been selected or changed.
 - Automatic agent installation is disabled by default and automatic unattended fleet updates are not
   performed; rollouts reuse explicit administrator actions, canary support and existing provisioning
-  policy. There is no privileged agent self-updater during this phase.
+  policy. Windows agent updates are explicit, capability-gated (`agent_update.v1`), helper-based
+  updates/rollbacks rather than automatic unattended updates; Linux retains SSH provisioning.
 - Native Linux archives are runtime-dependent Bun >= 1.3 archives, not self-contained executables.
 - Reproducibility is verified for Go agent binaries and normalized server archives with fixed
   toolchains and `SOURCE_DATE_EPOCH`; container image config digests and differing toolchain/base
   versions are not claimed byte-identical. SBOM covers dependency/manifests and Go module metadata
   without external SBOM tooling; container OS package SBOM coverage depends on the base image and is
   not claimed as complete.
-- Windows agents, Kubernetes deployment, APT/RPM repository publication, generic remote shell and
-  unattended production publication remain out of scope.
+- Windows Server 2016+ / Windows 10/11 `amd64` agents are supported; `arm64` Windows, Windows
+  Update collection/installation, Kubernetes deployment, APT/RPM repository publication, generic
+  remote shell and unattended production publication remain out of scope. Windows CI
+  (`windows-latest`) and cross-builds exist. Real Windows 11 VM 101 validation passed isolated
+  foreground, native service install/enroll/telemetry, centralized config change, restart identity,
+  services/inventory/filesystem/network/process collection, optional-dependency states, corrupt
+  update rejection, helper request rejection, upgrade/rollback, and uninstall/reinstall/purge.
+  Recorded caveats: the VM service account received `permission-denied` for `diskio` on virtual
+  storage (actionable unavailable state, no fabricated disk samples); the 30-minute soak was not
+  completed (only a 20-second diagnostic soak: ~19.6 MiB working set, ~22 threads, 269–275 handles,
+  no log growth or subprocesses); remote self-uninstall, online signed-metadata installation,
+  real iperf3 speedtests and GPU-present hardware were not exercised on the VM. Details are in
+  `.agent-progress/phase-9-vm-report.md` and `docs/windows-agent.md`.
 - No open-source license has been selected yet; Phase 8C maintainers must decide license, repository
   namespace/visibility, security reporting channel, signing key custody/rotation and release
   approval process before official publication.

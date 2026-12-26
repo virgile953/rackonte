@@ -18,10 +18,11 @@ Racky, the Rackonte raccoon, appears in the login experience, sidebar, empty sta
 ## What is implemented
 
 - Machine inventory with stable machine identities, enrollment tokens, approval and recovery.
-- Standalone Go x86-64 and ARM64 agents (the supported runtime), systemd lifecycle, local telemetry
-  buffering and reconnect.
-- Real CPU, memory, filesystem, disk I/O, network, temperature, hardware, OS update, systemd,
-  container (optional) and Tailscale collection.
+- Standalone Go agents for Linux (`amd64`/`arm64`) and Windows (`amd64`), with native systemd or
+  Windows service lifecycle, PowerShell installation, local telemetry buffering and reconnect.
+- Real CPU, memory, filesystem, disk I/O, network, temperature, hardware, OS update (Linux apt),
+  services, container (optional) and Tailscale collection, with native Windows collectors using
+  platform APIs rather than per-sample PowerShell/WMI polling.
 - Machine process view with CPU, CPU-lazy, resident memory, sorting, filtering and per-process
   CPU/memory history. Commands are executable names only; arguments and environments are never sent.
 - Live dashboard over WebSocket, history over REST, time-series rollups and retention.
@@ -45,7 +46,7 @@ The detailed architecture, security boundaries and limitations are in [`docs/`](
 ```text
 apps/server        Hono API, WebSocket hub, dashboard/agent listeners, provisioning worker
 apps/web           React + Vite + TanStack frontend (shadcn/ui)
-apps/agent         Go agent: supported runtime (`0.7.0`, stable, signed)
+apps/agent         Go agent: supported runtime (`0.8.0`, stable, signed; Linux + Windows)
 packages/protocol  Shared Zod protocol and DTO contracts
 packages/database  Drizzle SQLite schema and migrations
 packages/shared    Shared constants, formatting, time, redaction and crypto helpers
@@ -116,7 +117,7 @@ bun run check            # deterministic verification suite
 bun run check:full       # check plus race detector and Playwright
 bun run db:generate      # generate a Drizzle migration from schema changes
 bun run db:migrate       # apply pending migrations
-bun run agent:build      # Go agent release for linux amd64 + arm64
+bun run agent:build      # Go agent release for linux amd64/arm64 + windows amd64
 bun run release:build    # signed server + agent release set into isolated output
 bun run release:dry-run  # preflight + ephemeral-test-key build and verification (no publication)
 bun run release:verify   # verify checksums, signatures, metadata, SBOM and completeness
@@ -131,8 +132,9 @@ The responsibilities of each verification command are documented in
 [docs/development.md](docs/development.md#verification).
 
 Agent artifacts and the release manifest are written to `artifacts/agent/`. The Go agent is the
-supported release: `bun run agent:build` builds both architectures, marks them `stable`, preserves
-historical releases in the manifest and Ed25519-signs it. In production the manifest must be signed;
+supported release: `bun run agent:build` builds
+Linux `amd64`/`arm64` and Windows `amd64`, marks them `stable`, preserves historical releases in the
+manifest and Ed25519-signs it. In production the manifest must be signed;
 see [docs/security.md](docs/security.md) and [apps/agent/README.md](apps/agent/README.md).
 Hosts still running the retired TypeScript agent (0.3.0 or older) can follow
 [docs/agent-migration.md](docs/agent-migration.md).
@@ -141,17 +143,32 @@ Hosts still running the retired TypeScript agent (0.3.0 or older) can follow
 
 1. Sign in as an administrator and open **Agent deployments → Manual**.
 2. Create a short-lived, single-use enrollment token (auto-approve or pending approval).
-3. Run the generated command as root on the target machine:
+3. Choose the target platform:
+   - **Linux**: run the generated command as root on the target machine:
 
-   ```bash
-   curl -fsSL "https://monitoring.example.com/install.sh?token=enr_..." | sudo bash
-   ```
+     ```bash
+     curl -fsSL "https://monitoring.example.com/install.sh?token=enr_..." | sudo bash
+     ```
 
-4. The agent starts under systemd as the unprivileged `monitoring-agent` user, enrolls outbound,
-   and begins sending heartbeats and telemetry. The token cannot be reused.
+     The agent starts under systemd as the unprivileged `monitoring-agent` user, enrolls outbound,
+     and begins sending heartbeats and telemetry. The token cannot be reused.
+   - **Windows**: in an elevated PowerShell session on Windows 10/11 or Server 2016+ (`amd64`),
+     download and run the installer with the server URL and enter the enrollment token at the secure
+     prompt:
 
-SSH-based installation is available through **Agent deployments → SSH provisioning** after an
-SSH host key has been explicitly approved.
+     ```powershell
+     $p = Join-Path $env:TEMP 'install-rackonte.ps1'
+     Invoke-WebRequest -UseBasicParsing 'https://monitoring.example.com/install.ps1' -OutFile $p
+     powershell -NoProfile -ExecutionPolicy Bypass -File $p -ServerUrl 'https://monitoring.example.com'
+     ```
+
+     The native `RackonteAgent` service installs with the privileged `RackonteAgentUpdater` helper.
+     See [docs/windows-agent.md](docs/windows-agent.md) for unattended/offline options, service
+     management, updates, rollback, permissions and troubleshooting.
+
+SSH-based installation is available for Linux through **Agent deployments → SSH provisioning** after
+an SSH host key has been explicitly approved; Windows agents are installed with the PowerShell
+installer instead.
 
 Uninstall and credential recovery commands are documented in
 [docs/deployment.md](docs/deployment.md#agent-operations).
@@ -178,6 +195,7 @@ redistributing the project.
 - [Centralized agent configuration](docs/agent-configuration.md)
 - [Docker Compose](docs/docker.md)
 - [Native Linux](docs/native-installation.md)
+- [Windows agent](docs/windows-agent.md)
 - [Agent installation](docs/agent-installation.md)
 - [Architecture](docs/architecture.md)
 - [Deployment reference](docs/deployment.md)

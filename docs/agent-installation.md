@@ -1,18 +1,26 @@
 # Agent installation and lifecycle
 
-The Go agent in `apps/agent` is the only supported agent runtime. It is a single static Linux binary
-for `amd64` and `arm64`; it does not need Bun, Node or Go on the monitored machine. See
-[agent-migration.md](agent-migration.md) if a machine still runs the retired TypeScript agent
-(`0.3.0` or older).
+The Go agent in `apps/agent` is the only supported agent runtime. It is a single static binary for
+Linux (`amd64`, `arm64`) and Windows (`amd64`); it does not need Bun, Node, Go or the .NET runtime
+on the monitored machine. See [agent-migration.md](agent-migration.md) if a machine still runs the
+retired TypeScript agent (`0.3.0` or older). Linux installation and lifecycle are described below;
+for Windows use the PowerShell installer and native service workflow in
+[windows-agent.md](windows-agent.md).
 
 ## Supported systems
 
-- Linux kernel with systemd.
-- `x86_64`/`amd64` or `aarch64`/`arm64`.
-- A systemd service account is created by the installer; root is only needed for installation.
-- `iperf3` is required only on machines that run speedtests.
-- Docker monitoring is optional. The shipped installer disables it and never grants Docker socket
-  access automatically.
+- Linux kernel with systemd, `x86_64`/`amd64` or `aarch64`/`arm64`; or Windows 10/11 or Windows
+  Server 2016+ (`amd64`), PowerShell 5.1 or 7+ with an elevated session for installation.
+- On Linux a systemd service account is created by the installer; root is only needed for
+  installation. On Windows the installer registers the native `RackonteAgent` service (virtual
+  `NT SERVICE\RackonteAgent` account where available) and elevated `RackonteAgentUpdater` helper.
+- `iperf3`/`iperf3.exe` is required only on machines that run speedtests; Windows also accepts a
+  local `iperf3Path` and searches trusted locations/`PATH`. It is never auto-downloaded.
+- Docker monitoring is optional. Linux installer access is disabled by default and never grants
+  Docker socket access automatically; Windows accesses the Docker Desktop/compatible engine named
+  pipe when available and never changes permissions.
+- Windows OS package updates are unsupported in this phase (`updates` reports
+  `unsupported-platform`, never zero); Linux apt collection remains available.
 
 The agent connects outbound to the agent ingress. It does not need an inbound port, SSH or a
 Tailscale connection, although Tailscale is supported when present.
@@ -113,13 +121,16 @@ the installation's key. See [deployment.md](deployment.md#agent-artifacts-and-si
 
 ## Updates and rollback
 
-Administrators can update, reinstall or roll back an agent from the machine page. Updates are
-dispatched as controlled operations that require the provisioning/SSH path and a signed release
-manifest. The server verifies the manifest before offering a release. A canary-first fleet rollout
-pauses between machines when configured.
+Administrators can update, reinstall or roll back an agent from the machine page. Linux updates are
+dispatched as controlled operations through the provisioning/SSH path and a signed release manifest.
+Windows agents advertise `agent_update.v1` only when the installed `RackonteAgentUpdater` helper is
+operational and local remote management is permitted; the server then offers signed helper-based
+update/rollback transport without SSH. The server verifies the manifest before offering a release.
+A canary-first fleet rollout pauses between machines when configured.
 
-Machines without SSH can be reinstalled manually with a fresh token. Local buffered telemetry is
-kept unless the data directory is removed.
+Machines without a supported transport can be reinstalled manually with a fresh token (on Windows,
+the PowerShell installer preserves existing identity/configuration and uses signed metadata). Local
+buffered telemetry is kept unless the data directory is removed.
 
 ## Credential recovery
 
@@ -138,11 +149,12 @@ The old credential stops working immediately. Never copy a credential between ma
 
 An administrator with a fresh session can delete a machine from its detail page. The default
 action sends an authenticated `self_uninstall` command to the agent only when it advertises the
-`commands` and `self-uninstall` capabilities. The agent writes `/var/lib/monitoring-agent/uninstall-request`;
-the root path unit invokes the uninstall helper after a short delay so the command acknowledgement
-can be delivered. The helper stops and disables the service, removes the service/alias/path units,
-binary, symlinks and helper directory, then purges `/etc/monitoring-agent` and
-`/var/lib/monitoring-agent` and deletes the `monitoring-agent` service account. After the
+`commands` and `self-uninstall` capabilities. On Linux the agent writes
+`/var/lib/monitoring-agent`'s protected `uninstall-request` marker; the root path unit invokes the
+uninstall helper after a short delay so the command acknowledgement can be delivered. On Windows it
+writes the fixed protected marker processed by the `RackonteAgentUpdater` helper; the helper accepts
+no paths or commands from the marker. In both cases the helper stops and removes the service(s),
+binary and privileged helper files, then purges local configuration/data/logs/state. After the
 acknowledgement the server revokes the credential, disconnects the socket and deletes the machine
 and all local machine data. See [machine-identity.md](machine-identity.md#revocation-removal-and-re-enrollment).
 
@@ -169,7 +181,9 @@ sudo deploy/scripts/uninstall-agent.sh --purge
 ```
 
 Purging is irreversible. The server-side machine history remains until it is deleted from the
-dashboard or API. To re-enroll after a purge, create a new token.
+dashboard or API. To re-enroll after a purge, create a new token. On Windows use
+`monitoring-agent.exe service uninstall` (keeps local config/data) or `--purge`; see
+[windows-agent.md](windows-agent.md).
 
 ## Troubleshooting
 

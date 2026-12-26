@@ -2,7 +2,7 @@
 
 This repository is a self-hosted infrastructure monitoring platform: a Bun/Hono
 server, a React dashboard, and a standalone Go agent. It targets Bun >= 1.3,
-Go >= 1.23, Node compatibility where needed, SQLite, and Docker.
+Go >= 1.27, Node compatibility where needed, SQLite, and Docker.
 
 ## Workspace layout
 

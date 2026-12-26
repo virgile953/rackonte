@@ -79,7 +79,7 @@ DATA_DIR=/var/lib/monitoring
 DATABASE_PATH=/var/lib/monitoring/monitoring.sqlite
 BACKUP_DIR=/var/lib/monitoring/backups
 AGENT_ARTIFACTS_DIR=/opt/monitoring/artifacts/agent
-AGENT_LATEST_VERSION=0.7.0
+AGENT_LATEST_VERSION=0.8.0
 STATIC_DIR=/opt/monitoring/apps/web/dist
 BETTER_AUTH_SECRET=<48+ random chars>
 MACHINE_TOKEN_PEPPER=<48+ random chars>
@@ -123,7 +123,7 @@ you prefer, but keep the remaining secrets.
 ### Agent artifacts and signing
 
 The supported agent is the Go implementation in `apps/agent`. Build both architectures on a Linux
-host with Go 1.23+:
+host with Go 1.27+:
 
 ```bash
 openssl genpkey -algorithm ed25519 -out /etc/monitoring/agent-signing-private.pem
@@ -131,13 +131,13 @@ openssl pkey -in /etc/monitoring/agent-signing-private.pem -pubout -out /etc/mon
 AGENT_SIGNING_PRIVATE_KEY=/etc/monitoring/agent-signing-private.pem bun run agent:build
 ```
 
-`bun run agent:build` compiles the Go agent for `amd64` and `arm64`, updates
+`bun run agent:build` compiles the Go agent for Linux `amd64`/`arm64` and Windows `amd64`, updates
 `artifacts/agent/manifest.json` as `stable`, preserves historical releases already in that manifest
 (including the Bun `0.1.0`–`0.3.0` history), and signs the manifest. The legacy TypeScript agent
 source has been retired; see [`agent-migration.md`](agent-migration.md).
 
 Copy `artifacts/agent/` to `AGENT_ARTIFACTS_DIR` and set `AGENT_SIGNING_PUBLIC_KEY` to the public
-PEM and `AGENT_LATEST_VERSION=0.7.0`. Production release sync rejects unsigned or invalid
+PEM and `AGENT_LATEST_VERSION=0.8.0`. Production release sync rejects unsigned or invalid
 manifests. Keep the private key offline; it is only needed when publishing a release.
 See [release-signing.md](release-signing.md) for verification, rotation and custom signing keys.
 
@@ -381,7 +381,8 @@ Existing machine credentials can also be revoked from the machine page (administ
   (0.6.0). Agents still on `0.5.0` receive the legacy single-target payload and run the test
   without fallback. The signed `0.6.3` release is published as `stable` for `amd64` and `arm64`
   and adds centralized agent configuration (`monitoring_config.v1`); set
-  `AGENT_LATEST_VERSION=0.7.0` (the default in `.env.example`) and update the agents.
+  `AGENT_LATEST_VERSION=0.8.0` (the default in `.env.example`); this release adds native Windows agent
+  support alongside the existing Linux targets. Update the agents after publishing the signed release.
 - The factory registry is TCP-only. UDP requires an explicitly configured UDP server and a maximum
   bitrate; never run recurring public bandwidth tests.
 
