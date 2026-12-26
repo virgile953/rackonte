@@ -162,6 +162,10 @@ test('maintenance responses serve progress JSON, a progress page and retryable 5
   expect(html).toContain('role="progressbar"')
   expect(html).toContain('Backing up data')
   expect(html).toContain('"stage":"backup"')
+  expect(html).toContain("localStorage.getItem('monitoring-theme')")
+  expect(html).toContain('--primary: oklch(0.55 0.16 250)')
+  expect(html).toContain('--primary: oklch(0.68 0.15 250)')
+  expect(html).not.toContain('#ea580c')
 
   const unavailable = maintenanceResponse(
     new Request('http://localhost/api/v1/ready', { headers: { accept: 'application/json' } }),
