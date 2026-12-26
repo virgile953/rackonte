@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "server": "0.3.5",
+  "server": "0.3.6",
   "agent": "0.8.0",
   "api": "v1",
   "agentProtocol": 1,
-  "databaseMigration": "0012_provisioning_keys",
+  "databaseMigration": "0013_backup_s3",
   "releaseCatalogSchema": 1,
   "releaseManifestSchema": 1
 }
