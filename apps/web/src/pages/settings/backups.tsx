@@ -105,6 +105,7 @@ function BackupsPage() {
                 <th className="px-3 py-2">Size</th>
                 <th className="px-3 py-2">Verified</th>
                 <th className="px-3 py-2">Checksum</th>
+                <th className="px-3 py-2">Offsite</th>
               </tr>
             </thead>
             <tbody>
@@ -135,6 +136,19 @@ function BackupsPage() {
                   <td className="px-3 py-2">
                     <code className="text-[10px]">{backup.checksum.slice(0, 16)}…</code>
                   </td>
+                  <td className="px-3 py-2">
+                    {backup.s3Key ? (
+                      <Badge variant="success" title={backup.s3Key}>
+                        uploaded
+                      </Badge>
+                    ) : backup.s3Error ? (
+                      <div className="max-w-40 text-[10px] text-destructive" title={backup.s3Error}>
+                        upload failed
+                      </div>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -143,7 +157,8 @@ function BackupsPage() {
       )}
       <p className="mt-3 text-[11px] text-muted-foreground">
         Backups contain infrastructure inventory and authentication data. Protect them as sensitive.
-        Do not copy a live SQLite file while ignoring its WAL.
+        Do not copy a live SQLite file while ignoring its WAL. When offsite storage is configured,
+        snapshots are uploaded to your S3-compatible bucket; keep that bucket private.
       </p>
     </div>
   )
