@@ -39,7 +39,8 @@ Defaults are configurable in settings/environment (see [configuration.md](config
 - Hourly rollups: 365 days.
 - Availability events: 365 days.
 - Synthetic monitor checks: 90 days.
-- Database backups: 14 days, keeping at least the three newest verified backups.
+- Database backups: 14 days, keeping the `BACKUP_LOCAL_KEEP` newest verified backups (default 3)
+  as local files; older backups with an offsite copy keep their row and bucket object.
 
 Retention workers delete expired rows; database backups expire according to backup retention.
 Removing a machine cascades deletion of its telemetry, credentials, incidents and related records

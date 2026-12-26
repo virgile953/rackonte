@@ -129,7 +129,7 @@ describe('database backups', () => {
       expect(backup.s3Error).toContain('bucket unreachable')
     })
 
-    test('prune removes the offsite object together with the local backup', async () => {
+    test('prune frees the local file of an aged offsite backup but keeps the row', async () => {
       context = createTestContext()
       const removed: string[] = []
       const service = backupServiceWithS3(context, {
@@ -140,8 +140,8 @@ describe('database backups', () => {
       })
       const backup = await service.create('manual')
       expect(backup.s3Key).not.toBeNull()
-      // Prune keeps the three newest backups regardless of age; add newer
-      // backups so the aged one falls outside the keep window.
+      // Prune keeps the newest backups regardless of age; add newer backups
+      // so the aged one falls outside the keep window.
       await service.create('manual')
       await service.create('manual')
       await service.create('manual')
@@ -153,8 +153,55 @@ describe('database backups', () => {
       service.prune()
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(existsSync(backup.path)).toBe(false)
-      expect(removed).toContain(backup.s3Key)
-      expect(removed).toHaveLength(1)
+      // The row stays as the index for the offsite archive; the object is kept.
+      const row = context.services.db.select().from(backups).where(eq(backups.id, backup.id)).get()
+      expect(row?.s3Key).toBe(backup.s3Key)
+      expect(removed).toHaveLength(0)
+    })
+
+    test('backupLocalKeep controls how many recent backups stay on the host', async () => {
+      context = createTestContext({ backupLocalKeep: 1 })
+      const service = backupServiceWithS3(context, {
+        upload: async () => {},
+        remove: async () => {},
+      })
+      const older = await service.create('manual')
+      const newer = await service.create('manual')
+      // The older backup has an offsite copy and is outside the keep window:
+      // its local file is freed while the row remains.
+      expect(existsSync(older.path)).toBe(false)
+      expect(existsSync(newer.path)).toBe(true)
+      const olderRow = context.services.db
+        .select()
+        .from(backups)
+        .where(eq(backups.id, older.id))
+        .get()
+      expect(olderRow?.s3Key).toBe(older.s3Key)
+    })
+
+    test('prune keeps a backup without an offsite copy until the retention cutoff', async () => {
+      context = createTestContext({ backupLocalKeep: 1 })
+      const service = backupServiceWithS3(context, null)
+      const older = await service.create('manual')
+      await service.create('manual')
+      // Outside the keep window but inside the retention window: kept.
+      context.services.db
+        .update(backups)
+        .set({ createdAt: Date.now() - 5 * 86_400_000 })
+        .where(eq(backups.id, older.id))
+        .run()
+      service.prune()
+      expect(existsSync(older.path)).toBe(true)
+      // Past the retention cutoff: the only copy is dropped.
+      context.services.db
+        .update(backups)
+        .set({ createdAt: Date.now() - 30 * 86_400_000 })
+        .where(eq(backups.id, older.id))
+        .run()
+      service.prune()
+      expect(existsSync(older.path)).toBe(false)
+      const row = context.services.db.select().from(backups).where(eq(backups.id, older.id)).get()
+      expect(row).toBeUndefined()
     })
 
     test('demonstration mode skips the upload at the execution boundary', async () => {

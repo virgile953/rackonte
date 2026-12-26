@@ -77,6 +77,9 @@ export interface AppConfig {
   speedtestRetentionDays: number
   backupRetentionDays: number
   backupScheduleHours: number
+  /** How many of the most recent backups stay as local files; older verified
+   * backups with an offsite copy have their local file removed (row kept). */
+  backupLocalKeep: number
   /** Optional S3-compatible offsite copy of verified backups. */
   backupS3Enabled: boolean
   backupS3Endpoint?: string
@@ -403,6 +406,7 @@ export function createConfig(
     speedtestRetentionDays: clampInt(envInt('SPEEDTEST_RETENTION_DAYS', 365), 1, 3650),
     backupRetentionDays: envInt('BACKUP_RETENTION_DAYS', 14),
     backupScheduleHours: envInt('BACKUP_SCHEDULE_HOURS', 24),
+    backupLocalKeep: clampInt(envInt('BACKUP_LOCAL_KEEP', 3), 1, 365),
     backupS3Enabled: envBool('BACKUP_S3_ENABLED', false),
     backupS3Endpoint: optionalEnv('BACKUP_S3_ENDPOINT')?.trim() || undefined,
     backupS3Region: optionalEnv('BACKUP_S3_REGION')?.trim() || undefined,

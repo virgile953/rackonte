@@ -6,7 +6,7 @@ import type { AppDatabase } from '@monitoring/database'
 import { backups } from '@monitoring/database'
 import type { BackupDTO } from '@monitoring/protocol'
 import { redactText } from '@monitoring/shared/redact.ts'
-import { desc, eq, lt } from 'drizzle-orm'
+import { desc, eq } from 'drizzle-orm'
 import type { AppConfig } from '../config.ts'
 import type { Logger } from '../logger.ts'
 import { type BackupS3Uploader, createBackupS3Uploader } from './backup-s3.ts'
@@ -204,33 +204,42 @@ export class BackupService {
     }
   }
 
+  /**
+   * Keeps the `backupLocalKeep` newest backups as local files. Verified
+   * backups outside that window with a successful offsite copy lose their
+   * local file but keep their row as the index for restoring from the
+   * bucket. Backups without an offsite copy are only dropped once they are
+   * older than `backupRetentionDays`, since the local file is their only
+   * copy.
+   */
   prune(): void {
     const cutoff = Date.now() - this.config.backupRetentionDays * 86_400_000
-    const expired = this.db.select().from(backups).where(lt(backups.createdAt, cutoff)).all()
     const keep = new Set(
       this.db
         .select()
         .from(backups)
         .orderBy(desc(backups.createdAt))
-        .limit(3)
+        .limit(this.config.backupLocalKeep)
         .all()
         .map((row) => row.id),
     )
-    for (const row of expired) {
+    for (const row of this.db.select().from(backups).all()) {
       if (keep.has(row.id) || row.status !== 'verified') continue
+      if (row.s3Key && this.s3) {
+        try {
+          if (existsSync(row.path)) unlinkSync(row.path)
+        } catch (error) {
+          this.logger.warn('backup.prune.failed', {
+            id: row.id,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }
+        continue
+      }
+      if (row.createdAt >= cutoff) continue
       try {
         if (existsSync(row.path)) unlinkSync(row.path)
         this.db.delete(backups).where(eq(backups.id, row.id)).run()
-        if (row.s3Key && this.s3) {
-          const key = row.s3Key
-          void this.s3.remove(key).catch((error: unknown) => {
-            this.logger.warn('backup.s3.prune_failed', {
-              id: row.id,
-              key,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          })
-        }
       } catch (error) {
         this.logger.warn('backup.prune.failed', {
           id: row.id,

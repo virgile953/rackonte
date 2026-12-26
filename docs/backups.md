@@ -21,7 +21,12 @@ critical incident.
 - Default location: `BACKUP_DIR` (for example `/var/lib/monitoring/backups`).
 - Default schedule: `BACKUP_SCHEDULE_HOURS` (24 hours); retention `BACKUP_RETENTION_DAYS`.
 - Manual backups: **Settings → Backups → Create backup**, or `POST /api/v1/backups`.
-- At least the three newest verified backups are kept even when older than retention.
+- The `BACKUP_LOCAL_KEEP` newest verified backups (default 3) are always kept as local files, even
+  when older than retention.
+- Verified backups outside the keep window with a successful offsite copy lose their local file but
+  keep their database row as the index for restoring from the bucket. Backups without an offsite
+  copy are only dropped once older than `BACKUP_RETENTION_DAYS`, since the local file is their only
+  copy.
 - Automatic cleanup only removes verified backups recorded in the database; unrecognized files in
   the backup directory are never deleted.
 
@@ -34,8 +39,10 @@ bucket must be private and access-restricted.
 
 When `BACKUP_S3_ENABLED=true`, each verified backup is uploaded to the configured bucket after
 verification. An upload failure never fails the local backup: it is recorded on the backup row
-(`s3_error`), shown in **Settings → Backups** and raises a warning incident. Retention pruning
-deletes the offsite object together with the local backup on a best-effort basis.
+(`s3_error`), shown in **Settings → Backups** and raises a warning incident. Offsite objects are
+kept as the long-term archive: pruning frees the local file of backups outside the keep window but
+never deletes the bucket object, and the database row remains so the backup stays restorable from
+the bucket.
 
 | Variable                         | Purpose                                                    |
 | -------------------------------- | ---------------------------------------------------------- |
