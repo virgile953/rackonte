@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"runtime"
 	"strconv"
 	"sync"
 	"unsafe"
@@ -21,15 +20,16 @@ const (
 )
 
 var (
-	windowsQueryProcesses           = queryWindowsSystemProcessInformation
-	windowsQueryProcessImage        = queryWindowsProcessImageBasename
-	windowsReadSystemCPUTime        = readWindowsSystemCPUTime
-	windowsReadTotalPhysicalMemory  = readWindowsTotalPhysicalMemory
-	windowsLogicalProcessorCountFn  = runtime.NumCPU
-	errWindowsProcessReused         = errors.New("process PID was reused")
-	errWindowsImageNameUnavailable  = errors.New("process image name unavailable")
-	procGetSystemTimesWindows       = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetSystemTimes")
-	procGlobalMemoryStatusExWindows = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
+	windowsQueryProcesses          = queryWindowsSystemProcessInformation
+	windowsQueryProcessImage       = queryWindowsProcessImageBasename
+	windowsReadSystemCPUTime       = readWindowsSystemCPUTime
+	windowsReadTotalPhysicalMemory = readWindowsTotalPhysicalMemory
+	// Match the CPU collector's aggregate capacity. runtime.NumCPU uses
+	// GetProcessAffinityMask and only reflects the calling processor group on
+	// Windows, while SystemTimes sums every active processor group.
+	windowsLogicalProcessorCountFn = windowsActiveProcessorCount
+	errWindowsProcessReused        = errors.New("process PID was reused")
+	errWindowsImageNameUnavailable = errors.New("process image name unavailable")
 )
 
 type processCollector struct {
@@ -37,6 +37,12 @@ type processCollector struct {
 	counters            map[string]processCounters
 	previousSystemTotal *uint64
 	previousObservedAt  int64
+	imageCache          map[windowsProcessKey]string
+}
+
+type windowsProcessKey struct {
+	PID        int
+	CreateTime int64
 }
 
 type windowsProcessEntry struct {
@@ -64,6 +70,9 @@ func (set *Set) Processes(ctx context.Context) (ProcessCollection, error) {
 	if ctx.Err() != nil {
 		return ProcessCollection{}, ctx.Err()
 	}
+	// Use the full active processor count across all processor groups, not
+	// runtime.NumCPU (which is affinity/group-limited on Windows). This matches
+	// the aggregate system CPU time returned by readWindowsSystemCPUTime.
 	logical := windowsLogicalProcessorCountFn()
 	if logical < 1 {
 		logical = 1
@@ -96,14 +105,25 @@ func (set *Set) Processes(ctx context.Context) (ProcessCollection, error) {
 	collector.mu.Unlock()
 
 	raw := make([]rawProcessSample, 0, len(entries))
+	seenImages := make(map[windowsProcessKey]struct{}, len(entries))
 	for _, entry := range entries {
 		if ctx.Err() != nil {
+			collector.pruneImageCache(seenImages)
 			return ProcessCollection{}, ctx.Err()
 		}
 		if entry.PID <= 0 {
 			continue
 		}
-		imageBase, imageErr := windowsQueryProcessImage(entry.PID, entry.CreateTime)
+		key := windowsProcessKey{PID: entry.PID, CreateTime: entry.CreateTime}
+		seenImages[key] = struct{}{}
+		imageBase, cachedImage := collector.cachedImageName(key)
+		var imageErr error
+		if !cachedImage {
+			imageBase, imageErr = windowsQueryProcessImage(entry.PID, entry.CreateTime)
+			if imageErr == nil && imageBase != "" {
+				collector.storeImageName(key, imageBase)
+			}
+		}
 		name := entry.Name
 		command := entry.Name
 		if imageErr == nil && imageBase != "" {
@@ -149,6 +169,7 @@ func (set *Set) Processes(ctx context.Context) (ProcessCollection, error) {
 			MemoryBytes: workingSet,
 		})
 	}
+	collector.pruneImageCache(seenImages)
 	totalMemory, memoryErr := windowsReadTotalPhysicalMemory()
 	if memoryErr != nil {
 		totalMemory = 0
@@ -188,6 +209,9 @@ func queryWindowsSystemProcessInformation() ([]windowsProcessEntry, error) {
 		next := size * 2
 		if needed > size && needed <= windowsMaxProcessBuffer {
 			next = needed + 4096
+			if next > windowsMaxProcessBuffer {
+				next = windowsMaxProcessBuffer
+			}
 		}
 		if next <= size {
 			return nil, fmt.Errorf("process snapshot buffer size did not grow")
@@ -310,52 +334,56 @@ func processFiletimeTicks(value windows.Filetime) int64 {
 	return int64(ticks)
 }
 
-func readWindowsSystemCPUTime() (uint64, error) {
-	if err := procGetSystemTimesWindows.Find(); err != nil {
-		return 0, err
+func (collector *processCollector) cachedImageName(key windowsProcessKey) (string, bool) {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	if collector.imageCache == nil {
+		return "", false
 	}
-	var idle, kernel, user windows.Filetime
-	result, _, callErr := procGetSystemTimesWindows.Call(
-		uintptr(unsafe.Pointer(&idle)),
-		uintptr(unsafe.Pointer(&kernel)),
-		uintptr(unsafe.Pointer(&user)),
-	)
-	if result == 0 {
-		if callErr != nil && callErr != windows.ERROR_SUCCESS {
-			return 0, callErr
-		}
-		return 0, errors.New("GetSystemTimes failed")
-	}
-	// GetSystemTimes returns kernel time inclusive of idle time.
-	kernelTicks := uint64(kernel.HighDateTime)<<32 | uint64(kernel.LowDateTime)
-	userTicks := uint64(user.HighDateTime)<<32 | uint64(user.LowDateTime)
-	return kernelTicks + userTicks, nil
+	name, ok := collector.imageCache[key]
+	return name, ok
 }
 
-type processWindowsMemoryStatusEx struct {
-	Length               uint32
-	MemoryLoad           uint32
-	TotalPhys            uint64
-	AvailPhys            uint64
-	TotalPageFile        uint64
-	AvailPageFile        uint64
-	TotalVirtual         uint64
-	AvailVirtual         uint64
-	AvailExtendedVirtual uint64
+func (collector *processCollector) storeImageName(key windowsProcessKey, name string) {
+	if name == "" {
+		return
+	}
+	collector.mu.Lock()
+	if collector.imageCache == nil {
+		collector.imageCache = make(map[windowsProcessKey]string)
+	}
+	collector.imageCache[key] = name
+	collector.mu.Unlock()
+}
+
+func (collector *processCollector) pruneImageCache(seen map[windowsProcessKey]struct{}) {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+	for key := range collector.imageCache {
+		if _, ok := seen[key]; !ok {
+			delete(collector.imageCache, key)
+		}
+	}
+	if len(collector.imageCache) == 0 {
+		collector.imageCache = nil
+	}
+}
+
+func readWindowsSystemCPUTime() (uint64, error) {
+	times, err := windowsNativeCPUProvider{}.SystemTimes()
+	if err != nil {
+		return 0, err
+	}
+	// GetSystemTimes reports kernel time inclusive of idle time; kernel + user
+	// is the total CPU capacity of all active logical processors across every
+	// processor group.
+	return times.Kernel + times.User, nil
 }
 
 func readWindowsTotalPhysicalMemory() (int64, error) {
-	if err := procGlobalMemoryStatusExWindows.Find(); err != nil {
+	status, err := readWindowsGlobalMemoryStatus()
+	if err != nil {
 		return 0, err
-	}
-	var status processWindowsMemoryStatusEx
-	status.Length = uint32(unsafe.Sizeof(status))
-	result, _, callErr := procGlobalMemoryStatusExWindows.Call(uintptr(unsafe.Pointer(&status)))
-	if result == 0 {
-		if callErr != nil && callErr != windows.ERROR_SUCCESS {
-			return 0, callErr
-		}
-		return 0, errors.New("GlobalMemoryStatusEx failed")
 	}
 	if status.TotalPhys > math.MaxInt64 {
 		return math.MaxInt64, nil

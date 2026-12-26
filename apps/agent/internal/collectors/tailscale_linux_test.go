@@ -23,6 +23,26 @@ func TestTailscaleMissingBinaryLinux(t *testing.T) {
 	}
 }
 
+func TestTailscaleStoppedDaemonLinuxIsDependencyMissing(t *testing.T) {
+	fakeCollectorBin(t, map[string]string{
+		"tailscale": `#!/bin/sh
+echo "failed to connect to local tailscaled; it doesn't appear to be running" >&2
+exit 1
+`,
+	})
+	set := &Set{}
+	_, err := set.Tailscale(context.Background())
+	if err == nil {
+		t.Fatal("expected stopped tailscale error")
+	}
+	if reason, ok := UnavailableReason(err); !ok || reason != "missing-dependency" {
+		t.Fatalf("reason = %q ok=%v err=%v", reason, ok, err)
+	}
+	if !errors.Is(err, ErrTailscaleUnavailable) {
+		t.Fatalf("expected ErrTailscaleUnavailable in chain: %v", err)
+	}
+}
+
 func TestCollectTailscaleWithFakeCLILinux(t *testing.T) {
 	fakeCollectorBin(t, map[string]string{
 		"tailscale": `#!/bin/sh

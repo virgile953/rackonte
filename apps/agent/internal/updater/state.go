@@ -1,7 +1,6 @@
 package updater
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -49,7 +48,7 @@ func SaveUpdateState(paths Paths, state UpdateState) error {
 	if err := ValidateProtectedHelperPaths(paths); err != nil {
 		return err
 	}
-	if err := ensureProtectedDir(paths.UpdateDir); err != nil {
+	if err := ensureProtectedDir(filepath.Dir(paths.UpdateState)); err != nil {
 		return err
 	}
 	return WriteUpdateState(paths, payload)
@@ -72,14 +71,8 @@ func LoadUpdateState(paths Paths) (UpdateState, bool, error) {
 	if len(raw) == 0 {
 		return state, true, fmt.Errorf("update state is empty")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&state); err != nil {
+	if err := decodeStrictJSON(raw, &state); err != nil {
 		return UpdateState{}, true, fmt.Errorf("invalid update state: %w", err)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return UpdateState{}, true, fmt.Errorf("invalid update state: trailing data")
 	}
 	if err := ValidateState(state); err != nil {
 		return UpdateState{}, true, err
@@ -116,7 +109,10 @@ func ConfirmAfterServerHandshake(paths Paths, version string) error {
 	}
 	var release func()
 	var err error
-	for attempt := 0; attempt < 20; attempt++ {
+	// The helper may still hold the update lock while verifying the restarted
+	// service after writing awaiting_confirmation. Retry long enough for the
+	// confirmation handshake to land instead of silently dropping it.
+	for attempt := 0; attempt < 200; attempt++ {
 		release, err = AcquireUpdateLock(paths)
 		if err == nil {
 			break
@@ -128,7 +124,7 @@ func ConfirmAfterServerHandshake(paths Paths, version string) error {
 	}
 	if err != nil {
 		if errors.Is(err, ErrUpdateBusy) {
-			return nil
+			return fmt.Errorf("update lock busy while recording confirmation: %w", ErrUpdateBusy)
 		}
 		return err
 	}
@@ -156,20 +152,33 @@ func ConfirmAfterServerHandshake(paths Paths, version string) error {
 	return platformSecureWriteFileAtomic(ConfirmationPath(paths), payload, 0o600)
 }
 
+// ConfirmationRecordedFor reports whether the fixed confirmation file is
+// valid and matches the durable awaiting_confirmation state. It lets the
+// unprivileged agent distinguish "server handshake confirmed, helper
+// finalization pending" from a genuinely active install without writing
+// helper-terminal state itself.
+func ConfirmationRecordedFor(paths Paths, state UpdateState) bool {
+	if state.State != StateAwaitingConfirmation {
+		return false
+	}
+	if strings.TrimSpace(state.RequestID) == "" || strings.TrimSpace(state.Version) == "" {
+		return false
+	}
+	confirmation, err := readConfirmation(paths)
+	if err != nil {
+		return false
+	}
+	return confirmation.RequestID == state.RequestID && confirmation.Version == state.Version
+}
+
 func readConfirmation(paths Paths) (Confirmation, error) {
 	var confirmation Confirmation
 	raw, err := platformReadProtectedFile(ConfirmationPath(paths), 64*1024)
 	if err != nil {
 		return confirmation, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&confirmation); err != nil {
+	if err := decodeStrictJSON(raw, &confirmation); err != nil {
 		return confirmation, err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return confirmation, fmt.Errorf("trailing confirmation data")
 	}
 	if !requestIDRegexp.MatchString(confirmation.RequestID) || !semverPattern.MatchString(confirmation.Version) || confirmation.ConfirmedAt <= 0 {
 		return confirmation, fmt.Errorf("invalid confirmation")
@@ -204,7 +213,7 @@ func saveBackupMetadata(paths Paths, meta BackupMetadata) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureProtectedDir(paths.UpdateDir); err != nil {
+	if err := ensureProtectedDir(HelperStateDir(paths)); err != nil {
 		return err
 	}
 	return platformSecureWriteFileAtomic(BackupMetadataPath(paths), append(payload, '\n'), 0o600)
@@ -212,18 +221,15 @@ func saveBackupMetadata(paths Paths, meta BackupMetadata) error {
 
 func loadBackupMetadata(paths Paths, path string) (BackupMetadata, error) {
 	var meta BackupMetadata
+	if err := rejectReparsePath(path); err != nil {
+		return meta, err
+	}
 	raw, err := platformReadProtectedFile(path, 64*1024)
 	if err != nil {
 		return meta, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&meta); err != nil {
+	if err := decodeStrictJSON(raw, &meta); err != nil {
 		return meta, err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return meta, fmt.Errorf("trailing backup metadata")
 	}
 	if err := backupMetadataValid(meta); err != nil {
 		return meta, err
@@ -246,7 +252,7 @@ func saveSafetyMetadata(paths Paths, meta BackupMetadata) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureProtectedDir(paths.UpdateDir); err != nil {
+	if err := ensureProtectedDir(HelperStateDir(paths)); err != nil {
 		return err
 	}
 	return platformSecureWriteFileAtomic(SafetyMetadataPath(paths), append(payload, '\n'), 0o600)

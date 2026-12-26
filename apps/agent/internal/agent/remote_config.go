@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 
@@ -37,8 +36,14 @@ type remoteCacheState struct {
 
 const remoteCacheFormatVersion = 1
 
+// remoteConfigCachePath resolves the protected cache path. Production uses the
+// platform policy (on Windows this is the fixed protected CacheDir even when a
+// custom dataDir is configured); tests may override the seam to redirect cache
+// writes into isolated temporary directories.
+var remoteConfigCachePath = platform.RemoteConfigCachePath
+
 func remoteCachePath(cfg config.Config) string {
-	return filepath.Join(cfg.DataDir, remoteConfigCacheFile)
+	return remoteConfigCachePath(cfg.DataDir, remoteConfigCacheFile)
 }
 
 func writeAtomicFile(path string, data []byte) error {

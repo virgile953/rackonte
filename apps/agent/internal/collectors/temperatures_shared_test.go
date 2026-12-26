@@ -3,22 +3,22 @@ package collectors
 import "testing"
 
 func TestParseTemperatureProviderAbsent(t *testing.T) {
-	samples, available, providerError, err := parseTemperatureProviderResponse([]byte(`{"provider":"librehardwaremonitor","available":false,"sensors":[]}`))
-	if err != nil || available || providerError != "" {
-		t.Fatalf("samples=%v available=%v providerError=%q err=%v", samples, available, providerError, err)
+	samples, available, providerError, providerErrorKind, err := parseTemperatureProviderResponse([]byte(`{"provider":"librehardwaremonitor","available":false,"sensors":[]}`))
+	if err != nil || available || providerError != "" || providerErrorKind != "" {
+		t.Fatalf("samples=%v available=%v providerError=%q kind=%q err=%v", samples, available, providerError, providerErrorKind, err)
 	}
 	if samples == nil || len(samples) != 0 {
 		t.Fatalf("samples = %#v, want empty non-nil", samples)
 	}
-	if _, _, _, err := parseTemperatureProviderResponse([]byte("not json")); err == nil {
+	if _, _, _, _, err := parseTemperatureProviderResponse([]byte("not json")); err == nil {
 		t.Fatal("invalid JSON should error")
 	}
-	if _, _, _, err := parseTemperatureProviderResponse(nil); err == nil {
+	if _, _, _, _, err := parseTemperatureProviderResponse(nil); err == nil {
 		t.Fatal("empty output should error")
 	}
-	samples, available, providerError, err = parseTemperatureProviderResponse([]byte(`{"available":false,"error":"namespace access denied","sensors":[]}`))
-	if err != nil || available || providerError != "namespace access denied" || len(samples) != 0 {
-		t.Fatalf("provider error response = %v %v %q %v", samples, available, providerError, err)
+	samples, available, providerError, providerErrorKind, err = parseTemperatureProviderResponse([]byte(`{"available":false,"error":"namespace access denied","errorKind":"Permission-Denied","sensors":[]}`))
+	if err != nil || available || providerError != "namespace access denied" || providerErrorKind != "permission-denied" || len(samples) != 0 {
+		t.Fatalf("provider error response = %v %v %q %q %v", samples, available, providerError, providerErrorKind, err)
 	}
 }
 
@@ -36,9 +36,9 @@ func TestParseTemperatureProviderSensors(t *testing.T) {
 			{"sensor":"","label":"","sensorType":"Temperature","celsius":30}
 		]
 	}`)
-	samples, available, providerError, err := parseTemperatureProviderResponse(output)
-	if err != nil || !available || providerError != "" {
-		t.Fatalf("available=%v providerError=%q err=%v", available, providerError, err)
+	samples, available, providerError, providerErrorKind, err := parseTemperatureProviderResponse(output)
+	if err != nil || !available || providerError != "" || providerErrorKind != "" {
+		t.Fatalf("available=%v providerError=%q kind=%q err=%v", available, providerError, providerErrorKind, err)
 	}
 	if len(samples) != 2 {
 		t.Fatalf("samples = %+v", samples)
@@ -53,17 +53,17 @@ func TestParseTemperatureProviderSensors(t *testing.T) {
 
 func TestParseTemperatureProviderSingleSensorObjectAndNull(t *testing.T) {
 	single := []byte(`{"available":true,"sensors":{"sensor":"/amdcpu/0/temperature/0","label":"CPU","sensorType":"Temperature","celsius":61}}`)
-	samples, available, _, err := parseTemperatureProviderResponse(single)
+	samples, available, _, _, err := parseTemperatureProviderResponse(single)
 	if err != nil || !available || len(samples) != 1 || samples[0].Celsius != 61 {
 		t.Fatalf("single = %+v available=%v err=%v", samples, available, err)
 	}
 	nullSensors := []byte(`{"available":true,"sensors":null}`)
-	samples, available, _, err = parseTemperatureProviderResponse(nullSensors)
+	samples, available, _, _, err = parseTemperatureProviderResponse(nullSensors)
 	if err != nil || !available || len(samples) != 0 {
 		t.Fatalf("null sensors = %+v available=%v err=%v", samples, available, err)
 	}
 	badShape := []byte(`{"available":true,"sensors":"nope"}`)
-	if _, _, _, err := parseTemperatureProviderResponse(badShape); err == nil {
+	if _, _, _, _, err := parseTemperatureProviderResponse(badShape); err == nil {
 		t.Fatal("bad sensor shape should error")
 	}
 }

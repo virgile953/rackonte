@@ -13,19 +13,24 @@ func TestDeriveDiskSamplesRatesResetRolloverAndVanished(t *testing.T) {
 	now := int64(1_000_000)
 	first := deriveDiskSamples(now, []diskReading{{
 		device: "PhysicalDrive0", readBytes: 1000, writeBytes: 2000,
-		readOps: 10, writeOps: 20, ioTimeNs: 1_000_000_000, timeReliable: true,
+		readOps: 10, writeOps: 20, readTimeNs: 100_000_000, writeTimeNs: 200_000_000,
+		ioTimeNs: 1_000_000_000, timeReliable: true,
 	}}, previous)
 	if len(first) != 1 || first[0].ReadBytes != 1000 || first[0].WriteBytes != 2000 {
 		t.Fatalf("first sample = %+v", first)
 	}
-	if first[0].ReadBps != nil || first[0].WriteBps != nil || first[0].UtilizationPct != nil || first[0].LatencyMs != nil {
+	if first[0].ReadBps != nil || first[0].WriteBps != nil || first[0].ReadIops != nil ||
+		first[0].WriteIops != nil || first[0].UtilizationPct != nil || first[0].LatencyMs != nil ||
+		first[0].ReadLatencyMs != nil || first[0].WriteLatencyMs != nil {
 		t.Fatalf("first sample rates should be nil: %+v", first[0])
 	}
 
 	now += 2000
+	queue := 3.0
 	second := deriveDiskSamples(now, []diskReading{{
 		device: "PhysicalDrive0", readBytes: 5000, writeBytes: 6000,
-		readOps: 20, writeOps: 40, ioTimeNs: 1_500_000_000, timeReliable: true,
+		readOps: 20, writeOps: 40, readTimeNs: 150_000_000, writeTimeNs: 400_000_000,
+		ioTimeNs: 1_500_000_000, timeReliable: true, queueLength: &queue,
 	}}, previous)
 	sample := second[0]
 	if sample.ReadBps == nil || math.Abs(*sample.ReadBps-2000) > 0.001 {
@@ -40,16 +45,30 @@ func TestDeriveDiskSamplesRatesResetRolloverAndVanished(t *testing.T) {
 	if sample.LatencyMs == nil || math.Abs(*sample.LatencyMs-16.6666666667) > 0.001 {
 		t.Fatalf("latency = %v", sample.LatencyMs)
 	}
+	if sample.ReadIops == nil || math.Abs(*sample.ReadIops-5) > 0.001 ||
+		sample.WriteIops == nil || math.Abs(*sample.WriteIops-10) > 0.001 {
+		t.Fatalf("iops = read %v write %v", sample.ReadIops, sample.WriteIops)
+	}
+	if sample.ReadLatencyMs == nil || math.Abs(*sample.ReadLatencyMs-5) > 0.001 ||
+		sample.WriteLatencyMs == nil || math.Abs(*sample.WriteLatencyMs-10) > 0.001 {
+		t.Fatalf("split latency = read %v write %v", sample.ReadLatencyMs, sample.WriteLatencyMs)
+	}
+	if sample.QueueLength == nil || *sample.QueueLength != 3 {
+		t.Fatalf("queue length = %v", sample.QueueLength)
+	}
 
 	// Counter reset: lower counters start a new baseline with nil rates instead
 	// of overflowing into a spike.
 	now += 2000
 	reset := deriveDiskSamples(now, []diskReading{{
 		device: "PhysicalDrive0", readBytes: 100, writeBytes: 200,
-		readOps: 1, writeOps: 2, ioTimeNs: 10_000_000, timeReliable: true,
+		readOps: 1, writeOps: 2, readTimeNs: 5_000_000, writeTimeNs: 5_000_000,
+		ioTimeNs: 10_000_000, timeReliable: true,
 	}}, previous)
 	sample = reset[0]
-	if sample.ReadBps != nil || sample.WriteBps != nil || sample.UtilizationPct != nil || sample.LatencyMs != nil {
+	if sample.ReadBps != nil || sample.WriteBps != nil || sample.ReadIops != nil ||
+		sample.WriteIops != nil || sample.UtilizationPct != nil || sample.LatencyMs != nil ||
+		sample.ReadLatencyMs != nil || sample.WriteLatencyMs != nil || sample.QueueLength != nil {
 		t.Fatalf("reset sample should have nil rates: %+v", sample)
 	}
 	if sample.ReadBytes != 100 || sample.WriteBytes != 200 || sample.ReadOps != 1 || sample.WriteOps != 2 {
@@ -59,7 +78,8 @@ func TestDeriveDiskSamplesRatesResetRolloverAndVanished(t *testing.T) {
 	now += 2000
 	afterReset := deriveDiskSamples(now, []diskReading{{
 		device: "PhysicalDrive0", readBytes: 300, writeBytes: 400,
-		readOps: 3, writeOps: 4, ioTimeNs: 20_000_000, timeReliable: true,
+		readOps: 3, writeOps: 4, readTimeNs: 25_000_000, writeTimeNs: 35_000_000,
+		ioTimeNs: 20_000_000, timeReliable: true,
 	}}, previous)
 	sample = afterReset[0]
 	if sample.ReadBps == nil || math.Abs(*sample.ReadBps-100) > 0.001 {
@@ -73,6 +93,10 @@ func TestDeriveDiskSamplesRatesResetRolloverAndVanished(t *testing.T) {
 	}
 	if sample.LatencyMs == nil || math.Abs(*sample.LatencyMs-2.5) > 0.001 {
 		t.Fatalf("post-reset latency = %v", sample.LatencyMs)
+	}
+	if sample.ReadLatencyMs == nil || math.Abs(*sample.ReadLatencyMs-10) > 0.001 ||
+		sample.WriteLatencyMs == nil || math.Abs(*sample.WriteLatencyMs-15) > 0.001 {
+		t.Fatalf("post-reset split latency = read %v write %v", sample.ReadLatencyMs, sample.WriteLatencyMs)
 	}
 
 	// Vanished device is forgotten; reappearing with high counters starts a
@@ -192,6 +216,7 @@ func buildDiskPerformanceBuffer(readBytes, writeBytes, readTime, writeTime int64
 	little.PutUint64(buffer[32:40], 12345)
 	little.PutUint32(buffer[40:44], readOps)
 	little.PutUint32(buffer[44:48], writeOps)
+	little.PutUint32(buffer[48:52], 7)
 	little.PutUint64(buffer[56:64], 999)
 	little.PutUint32(buffer[64:68], 3)
 	return buffer
@@ -209,8 +234,12 @@ func TestParseDiskPerformance(t *testing.T) {
 	if parsed.readOps != 4294967295 || parsed.writeOps != 77 {
 		t.Fatalf("ops = %+v", parsed)
 	}
-	if !parsed.timeReliable || parsed.ioTimeNs != (123_456+23_456)*100 {
+	if !parsed.timeReliable || parsed.ioTimeNs != (123_456+23_456)*100 ||
+		parsed.readTimeNs != 123_456*100 || parsed.writeTimeNs != 23_456*100 {
 		t.Fatalf("timing = %+v", parsed)
+	}
+	if parsed.queueLength == nil || *parsed.queueLength != 7 {
+		t.Fatalf("queue length = %v", parsed.queueLength)
 	}
 
 	zeroTimingWithOps := buildDiskPerformanceBuffer(1000, 2000, 0, 0, 5, 5)

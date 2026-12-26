@@ -3,7 +3,9 @@
 package main
 
 import (
+	"fmt"
 	"io"
+	"os"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/config"
 	"github.com/virgile953/rackonte/apps/agent/internal/logging"
@@ -16,6 +18,13 @@ import (
 // Control Manager. Both services use the same installed executable with an
 // explicit `run` (agent) or `updater` (helper) argument.
 func platformServiceEntry(args []string) (bool, int) {
+	if present, valid := internalRemoteUninstallRequest(args); present {
+		if !valid {
+			fmt.Fprintln(os.Stderr, "Rackonte Agent: internal remote uninstall helper accepts no arguments")
+			return true, 2
+		}
+		return true, updater.RunRemoteUninstallHelperCLI()
+	}
 	isService, err := svc.IsWindowsService()
 	if err != nil || !isService {
 		return false, 0

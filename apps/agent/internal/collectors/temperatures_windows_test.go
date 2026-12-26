@@ -41,7 +41,7 @@ func TestWindowsTemperaturesProviderQueryErrorIsTemporary(t *testing.T) {
 	})
 	windowsFindTemperatureCLI = func() (string, error) { return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, nil }
 	windowsRunTemperatureCLI = func(context.Context, string) ([]byte, error) {
-		return []byte(`{"provider":"librehardwaremonitor","available":false,"error":"access denied","sensors":[]}`), nil
+		return []byte(`{"provider":"librehardwaremonitor","available":false,"errorKind":"failed","error":"The RPC server is unavailable","sensors":[]}`), nil
 	}
 	set := &Set{}
 	_, err := set.Temperatures()
@@ -53,6 +53,39 @@ func TestWindowsTemperaturesProviderQueryErrorIsTemporary(t *testing.T) {
 	}
 	if !errors.Is(err, ErrTemperatureUnavailable) {
 		t.Fatalf("sentinel missing: %v", err)
+	}
+}
+
+func TestWindowsTemperaturesProviderAccessDenied(t *testing.T) {
+	originalFind := windowsFindTemperatureCLI
+	originalRun := windowsRunTemperatureCLI
+	t.Cleanup(func() {
+		windowsFindTemperatureCLI = originalFind
+		windowsRunTemperatureCLI = originalRun
+	})
+	windowsFindTemperatureCLI = func() (string, error) { return `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, nil }
+	windowsRunTemperatureCLI = func(context.Context, string) ([]byte, error) {
+		return []byte(`{"provider":"librehardwaremonitor","available":false,"error":"Access is denied. (0x80070005)","sensors":[]}`), nil
+	}
+	set := &Set{}
+	_, err := set.Temperatures()
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if reason, ok := UnavailableReason(err); !ok || reason != "permission-denied" {
+		t.Fatalf("reason = %q ok=%v err=%v", reason, ok, err)
+	}
+	if !errors.Is(err, ErrTemperatureAccessDenied) {
+		t.Fatalf("sentinel missing: %v", err)
+	}
+	// Localized exception text still classifies via the structured kind.
+	windowsRunTemperatureCLI = func(context.Context, string) ([]byte, error) {
+		return []byte(`{"provider":"librehardwaremonitor","available":false,"errorKind":"permission-denied","error":"Acces refuse","sensors":[]}`), nil
+	}
+	if _, err := set.Temperatures(); err == nil {
+		t.Fatal("expected error")
+	} else if reason, ok := UnavailableReason(err); !ok || reason != "permission-denied" {
+		t.Fatalf("structured kind reason = %q ok=%v err=%v", reason, ok, err)
 	}
 }
 

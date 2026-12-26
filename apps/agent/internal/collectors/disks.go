@@ -1,6 +1,7 @@
 package collectors
 
 import (
+	"math"
 	"strings"
 	"sync"
 
@@ -13,6 +14,8 @@ type diskCounters struct {
 	writeBytes   int64
 	readOps      int64
 	writeOps     int64
+	readTimeNs   int64
+	writeTimeNs  int64
 	ioTimeNs     int64
 	timeReliable bool
 	at           int64
@@ -31,8 +34,11 @@ type diskReading struct {
 	writeBytes   int64
 	readOps      int64
 	writeOps     int64
+	readTimeNs   int64
+	writeTimeNs  int64
 	ioTimeNs     int64
 	timeReliable bool
+	queueLength  *float64
 	model        *string
 }
 
@@ -56,20 +62,33 @@ func deriveDiskSamples(now int64, readings []diskReading, previous map[string]di
 			continue
 		}
 		seen[device] = struct{}{}
+		if entry.readTimeNs < 0 || entry.writeTimeNs < 0 {
+			continue
+		}
 		prev, exists := previous[device]
-		var readBps, writeBps, utilization, latency *float64
+		var readBps, writeBps, readIops, writeIops, utilization, latency, readLatency, writeLatency *float64
 		if exists {
 			elapsed := float64(now-prev.at) / 1000
 			if elapsed > 0 {
 				readDelta := entry.readBytes - prev.readBytes
 				writeDelta := entry.writeBytes - prev.writeBytes
+				readOpsDelta := entry.readOps - prev.readOps
+				writeOpsDelta := entry.writeOps - prev.writeOps
 				opsDelta := (entry.readOps + entry.writeOps) - (prev.readOps + prev.writeOps)
 				ioDelta := entry.ioTimeNs - prev.ioTimeNs
+				readTimeDelta := entry.readTimeNs - prev.readTimeNs
+				writeTimeDelta := entry.writeTimeNs - prev.writeTimeNs
 				if readDelta >= 0 {
 					readBps = floatPtr(float64(readDelta) / elapsed)
 				}
 				if writeDelta >= 0 {
 					writeBps = floatPtr(float64(writeDelta) / elapsed)
+				}
+				if readOpsDelta >= 0 {
+					readIops = floatPtr(float64(readOpsDelta) / elapsed)
+				}
+				if writeOpsDelta >= 0 {
+					writeIops = floatPtr(float64(writeOpsDelta) / elapsed)
 				}
 				if entry.timeReliable && prev.timeReliable && ioDelta >= 0 {
 					value := (float64(ioDelta) / (elapsed * 1e9)) * 100
@@ -83,6 +102,12 @@ func deriveDiskSamples(now int64, readings []diskReading, previous map[string]di
 					if opsDelta > 0 {
 						latency = floatPtr(float64(ioDelta) / float64(opsDelta) / 1e6)
 					}
+					if readOpsDelta > 0 && readTimeDelta >= 0 {
+						readLatency = floatPtr(float64(readTimeDelta) / float64(readOpsDelta) / 1e6)
+					}
+					if writeOpsDelta > 0 && writeTimeDelta >= 0 {
+						writeLatency = floatPtr(float64(writeTimeDelta) / float64(writeOpsDelta) / 1e6)
+					}
 				}
 			}
 		}
@@ -91,9 +116,17 @@ func deriveDiskSamples(now int64, readings []diskReading, previous map[string]di
 			writeBytes:   entry.writeBytes,
 			readOps:      entry.readOps,
 			writeOps:     entry.writeOps,
+			readTimeNs:   entry.readTimeNs,
+			writeTimeNs:  entry.writeTimeNs,
 			ioTimeNs:     entry.ioTimeNs,
 			timeReliable: entry.timeReliable,
 			at:           now,
+		}
+		var queueLength *float64
+		if entry.queueLength != nil && !math.IsNaN(*entry.queueLength) &&
+			!math.IsInf(*entry.queueLength, 0) && *entry.queueLength >= 0 {
+			value := *entry.queueLength
+			queueLength = floatPtr(value)
 		}
 		var model *string
 		if entry.model != nil {
@@ -111,8 +144,13 @@ func deriveDiskSamples(now int64, readings []diskReading, previous map[string]di
 			WriteOps:       entry.writeOps,
 			ReadBps:        readBps,
 			WriteBps:       writeBps,
+			ReadIops:       readIops,
+			WriteIops:      writeIops,
 			UtilizationPct: utilization,
 			LatencyMs:      latency,
+			ReadLatencyMs:  readLatency,
+			WriteLatencyMs: writeLatency,
+			QueueLength:    queueLength,
 			Model:          model,
 		})
 		if len(samples) >= 256 {

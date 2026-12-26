@@ -13,10 +13,13 @@ import (
 func TestTailscaleWindowsDiscovery(t *testing.T) {
 	originalStat := tailscaleStatFile
 	originalLook := tailscaleLookPath
+	originalVerify := verifyDiscoveredExecutable
 	t.Cleanup(func() {
 		tailscaleStatFile = originalStat
 		tailscaleLookPath = originalLook
+		verifyDiscoveredExecutable = originalVerify
 	})
+	verifyDiscoveredExecutable = func(string) error { return nil }
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "tailscale.exe")
 	if err := os.WriteFile(binary, []byte("stub"), 0o644); err != nil {

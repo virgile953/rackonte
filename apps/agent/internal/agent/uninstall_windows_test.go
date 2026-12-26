@@ -94,7 +94,7 @@ func TestWindowsDefaultUninstallPathsUseFixedMarker(t *testing.T) {
 	if paths.Helper != platform.HelperServiceName {
 		t.Fatalf("helper = %q", paths.Helper)
 	}
-	if !strings.HasSuffix(strings.ToLower(paths.Marker), `\rackonte\agent\uninstall-request`) {
+	if !strings.HasSuffix(strings.ToLower(paths.Marker), `\rackonte\agent\state\uninstall-request`) {
 		t.Fatalf("marker = %q", paths.Marker)
 	}
 	if _, err := os.Stat(paths.Marker); err == nil {

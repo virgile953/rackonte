@@ -75,10 +75,13 @@ func TestGPUsWindowsRunsFixtureAndParsesCSV(t *testing.T) {
 func TestNvidiaSMIDefaultDiscoveryWindows(t *testing.T) {
 	originalStat := nvidiaSMIStatFile
 	originalLook := nvidiaSMILookPath
+	originalVerify := verifyDiscoveredExecutable
 	t.Cleanup(func() {
 		nvidiaSMIStatFile = originalStat
 		nvidiaSMILookPath = originalLook
+		verifyDiscoveredExecutable = originalVerify
 	})
+	verifyDiscoveredExecutable = func(string) error { return nil }
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "nvidia-smi.exe")
 	if err := os.WriteFile(binary, []byte("stub"), 0o644); err != nil {

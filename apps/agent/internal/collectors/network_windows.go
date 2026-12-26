@@ -151,53 +151,58 @@ func windowsAdapterAddresses() (map[uint32]windowsAdapterInfo, error) {
 	flags := uint32(windows.GAA_FLAG_SKIP_ANYCAST | windows.GAA_FLAG_SKIP_MULTICAST | windows.GAA_FLAG_SKIP_DNS_SERVER)
 	var size uint32
 	err := windows.GetAdaptersAddresses(windows.AF_UNSPEC, flags, 0, nil, &size)
-	if err != nil && err != windows.ERROR_BUFFER_OVERFLOW {
+	for attempt := 0; attempt < 4; attempt++ {
 		if err == windows.ERROR_NO_DATA {
 			return result, nil
 		}
-		return result, err
-	}
-	if size == 0 {
-		return result, nil
-	}
-	buffer := make([]byte, size)
-	first := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buffer[0]))
-	err = windows.GetAdaptersAddresses(windows.AF_UNSPEC, flags, 0, first, &size)
-	if err != nil {
+		if err != nil && err != windows.ERROR_BUFFER_OVERFLOW {
+			return result, err
+		}
+		if size == 0 {
+			return result, nil
+		}
+		buffer := make([]byte, size)
+		first := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buffer[0]))
+		err = windows.GetAdaptersAddresses(windows.AF_UNSPEC, flags, 0, first, &size)
+		if err == nil {
+			for adapter := first; adapter != nil; adapter = adapter.Next {
+				info := windowsAdapterInfo{
+					friendlyName: strings.TrimSpace(windows.UTF16PtrToString(adapter.FriendlyName)),
+					description:  strings.TrimSpace(windows.UTF16PtrToString(adapter.Description)),
+					mtu:          adapter.Mtu,
+					ifType:       adapter.IfType,
+					receiveLink:  adapter.ReceiveLinkSpeed,
+					transmitLink: adapter.TransmitLinkSpeed,
+				}
+				if adapter.PhysicalAddressLength > 0 && int(adapter.PhysicalAddressLength) <= len(adapter.PhysicalAddress) {
+					info.mac = net.HardwareAddr(append([]byte(nil), adapter.PhysicalAddress[:adapter.PhysicalAddressLength]...)).String()
+				}
+				for unicast := adapter.FirstUnicastAddress; unicast != nil; unicast = unicast.Next {
+					if len(info.addresses) >= 64 {
+						break
+					}
+					ip := unicast.Address.IP()
+					if ip == nil {
+						continue
+					}
+					text := strings.TrimSpace(ip.String())
+					if text == "" || text == "<nil>" {
+						continue
+					}
+					info.addresses = append(info.addresses, text)
+				}
+				sort.Strings(info.addresses)
+				result[adapter.IfIndex] = info
+			}
+			runtime.KeepAlive(buffer)
+			return result, nil
+		}
 		if err == windows.ERROR_NO_DATA {
 			return result, nil
 		}
-		return result, err
+		if err != windows.ERROR_BUFFER_OVERFLOW {
+			return result, err
+		}
 	}
-	for adapter := first; adapter != nil; adapter = adapter.Next {
-		info := windowsAdapterInfo{
-			friendlyName: strings.TrimSpace(windows.UTF16PtrToString(adapter.FriendlyName)),
-			description:  strings.TrimSpace(windows.UTF16PtrToString(adapter.Description)),
-			mtu:          adapter.Mtu,
-			ifType:       adapter.IfType,
-			receiveLink:  adapter.ReceiveLinkSpeed,
-			transmitLink: adapter.TransmitLinkSpeed,
-		}
-		if adapter.PhysicalAddressLength > 0 && int(adapter.PhysicalAddressLength) <= len(adapter.PhysicalAddress) {
-			info.mac = net.HardwareAddr(append([]byte(nil), adapter.PhysicalAddress[:adapter.PhysicalAddressLength]...)).String()
-		}
-		for unicast := adapter.FirstUnicastAddress; unicast != nil; unicast = unicast.Next {
-			if len(info.addresses) >= 64 {
-				break
-			}
-			ip := unicast.Address.IP()
-			if ip == nil {
-				continue
-			}
-			text := strings.TrimSpace(ip.String())
-			if text == "" || text == "<nil>" {
-				continue
-			}
-			info.addresses = append(info.addresses, text)
-		}
-		sort.Strings(info.addresses)
-		result[adapter.IfIndex] = info
-	}
-	runtime.KeepAlive(buffer)
-	return result, nil
+	return result, err
 }

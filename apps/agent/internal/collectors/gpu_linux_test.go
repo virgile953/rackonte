@@ -23,6 +23,26 @@ func TestGPUsMissingBinaryLinux(t *testing.T) {
 	}
 }
 
+func TestGPUsFailedNvidiaSMILinuxIsDependencyMissing(t *testing.T) {
+	fakeCollectorBin(t, map[string]string{
+		"nvidia-smi": `#!/bin/sh
+echo "NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA driver." >&2
+exit 9
+`,
+	})
+	set := &Set{}
+	_, err := set.GPUs(context.Background())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if reason, ok := UnavailableReason(err); !ok || reason != "missing-dependency" {
+		t.Fatalf("reason = %q ok=%v err=%v", reason, ok, err)
+	}
+	if !errors.Is(err, ErrNvidiaSMIUnavailable) {
+		t.Fatalf("sentinel missing: %v", err)
+	}
+}
+
 func TestCollectGPUsWithFakeSMILinux(t *testing.T) {
 	fakeCollectorBin(t, map[string]string{
 		"nvidia-smi": `#!/bin/sh

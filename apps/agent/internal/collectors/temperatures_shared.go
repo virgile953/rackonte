@@ -14,14 +14,16 @@ import (
 // Exported sentinels distinguish an absent trustworthy provider from a
 // provider that exists but could not be queried right now.
 var (
-	ErrNoTemperatureProvider  = errors.New("no trustworthy temperature provider available")
-	ErrTemperatureUnavailable = errors.New("temperature provider temporarily unavailable")
+	ErrNoTemperatureProvider   = errors.New("no trustworthy temperature provider available")
+	ErrTemperatureUnavailable  = errors.New("temperature provider temporarily unavailable")
+	ErrTemperatureAccessDenied = errors.New("temperature provider access denied")
 )
 
 type temperatureProviderResponse struct {
 	Provider  string          `json:"provider"`
 	Available bool            `json:"available"`
 	Error     string          `json:"error"`
+	ErrorKind string          `json:"errorKind"`
 	Sensors   json.RawMessage `json:"sensors"`
 }
 
@@ -36,18 +38,19 @@ type temperatureProviderSensor struct {
 // LibreHardwareMonitor WMI query. It never invents a reading when the provider
 // is absent/unavailable, when a sensor value is missing/null, or when a sensor
 // is an ACPI thermal zone (not trustworthy as CPU package temperature).
-func parseTemperatureProviderResponse(output []byte) (samples []protocol.TemperatureSample, available bool, providerError string, err error) {
+func parseTemperatureProviderResponse(output []byte) (samples []protocol.TemperatureSample, available bool, providerError string, providerErrorKind string, err error) {
 	trimmed := bytes.TrimSpace(output)
 	if len(trimmed) == 0 {
-		return nil, false, "", errors.New("empty temperature provider response")
+		return nil, false, "", "", errors.New("empty temperature provider response")
 	}
 	var response temperatureProviderResponse
 	if err := json.Unmarshal(trimmed, &response); err != nil {
-		return nil, false, "", err
+		return nil, false, "", "", err
 	}
 	providerError = strings.TrimSpace(response.Error)
+	providerErrorKind = strings.ToLower(strings.TrimSpace(response.ErrorKind))
 	if !response.Available {
-		return []protocol.TemperatureSample{}, false, providerError, nil
+		return []protocol.TemperatureSample{}, false, providerError, providerErrorKind, nil
 	}
 	var rawSensors []temperatureProviderSensor
 	raw := bytes.TrimSpace(response.Sensors)
@@ -55,16 +58,16 @@ func parseTemperatureProviderResponse(output []byte) (samples []protocol.Tempera
 		rawSensors = nil
 	} else if raw[0] == '[' {
 		if err := json.Unmarshal(raw, &rawSensors); err != nil {
-			return nil, true, "", err
+			return nil, true, "", "", err
 		}
 	} else if raw[0] == '{' {
 		var single temperatureProviderSensor
 		if err := json.Unmarshal(raw, &single); err != nil {
-			return nil, true, "", err
+			return nil, true, "", "", err
 		}
 		rawSensors = []temperatureProviderSensor{single}
 	} else {
-		return nil, true, "", errors.New("temperature provider sensors field has invalid shape")
+		return nil, true, "", "", errors.New("temperature provider sensors field has invalid shape")
 	}
 	samples = make([]protocol.TemperatureSample, 0, len(rawSensors))
 	for _, sensor := range rawSensors {
@@ -104,7 +107,7 @@ func parseTemperatureProviderResponse(output []byte) (samples []protocol.Tempera
 			break
 		}
 	}
-	return samples, true, providerError, nil
+	return samples, true, providerError, "", nil
 }
 
 func isACPIthermalZone(identifier, label string) bool {

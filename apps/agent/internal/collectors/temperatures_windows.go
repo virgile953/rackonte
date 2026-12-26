@@ -26,21 +26,22 @@ var (
 // namespace first, then reads Temperature sensors only. No user input is
 // interpolated, no execution policy is changed, no drivers are installed and
 // ACPI thermal zones are filtered out in Go as well.
-const libreHardwareMonitorQuery = `$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-$namespace = Get-CimInstance -Namespace root -ClassName __Namespace -Filter "Name='LibreHardwareMonitor'"
-if (-not $namespace) {
-  @{ provider='librehardwaremonitor'; available=$false; sensors=@() } | ConvertTo-Json -Depth 4 -Compress
-  exit 0
-}
-$ErrorActionPreference = 'Stop'
+const libreHardwareMonitorQuery = `$ErrorActionPreference = 'Stop'
 try {
-  $rows = @(Get-CimInstance -Namespace 'root/LibreHardwareMonitor' -ClassName Sensor -ErrorAction Stop | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Value -ne $null } | Select-Object -First 256 Identifier, Name, SensorType, Value)
+  try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+  $OutputEncoding = [System.Text.Encoding]::UTF8
+  $namespace = Get-CimInstance -Namespace root -ClassName __Namespace -Filter "Name='LibreHardwareMonitor'" -ErrorAction Stop
+  if (-not $namespace) {
+    @{ provider='librehardwaremonitor'; available=$false; sensors=@() } | ConvertTo-Json -Depth 4 -Compress
+    exit 0
+  }
+  $rows = @(Get-CimInstance -Namespace 'root/LibreHardwareMonitor' -ClassName Sensor -ErrorAction Stop | Where-Object { $_.SensorType -eq 'Temperature' -and $_.Value -ne $null } | Select-Object -First 256 -Property Identifier, Name, SensorType, Value)
   $sensors = @($rows | ForEach-Object { @{ sensor = [string]$_.Identifier; label = [string]$_.Name; sensorType = [string]$_.SensorType; celsius = [double]$_.Value } })
   @{ provider='librehardwaremonitor'; available=$true; sensors=@($sensors) } | ConvertTo-Json -Depth 4 -Compress
 } catch {
-  @{ provider='librehardwaremonitor'; available=$false; error=$_.Exception.Message; sensors=@() } | ConvertTo-Json -Depth 4 -Compress
+  $kind = 'failed'
+  if ($_.Exception.HResult -eq -2147024891 -or [string]$_.CategoryInfo.Category -eq 'PermissionDenied') { $kind = 'permission-denied' }
+  @{ provider='librehardwaremonitor'; available=$false; errorKind=$kind; error=$_.Exception.Message; sensors=@() } | ConvertTo-Json -Depth 4 -Compress
 }`
 
 // Temperatures returns best-effort temperature samples from a trustworthy
@@ -65,7 +66,7 @@ func collectWindowsTemperatures(ctx context.Context) ([]protocol.TemperatureSamp
 	binary, err := windowsFindTemperatureCLI()
 	if err != nil {
 		return nil, DependencyMissing(
-			"No trustworthy temperature provider is available (LibreHardwareMonitor WMI was not detected and no built-in Windows sensor source is used)",
+			fmt.Sprintf("Unable to query LibreHardwareMonitor WMI (Windows PowerShell is unavailable: %v); install/run LibreHardwareMonitor with WMI or omit the temperature collector", err),
 			errors.Join(ErrNoTemperatureProvider, err),
 		)
 	}
@@ -85,7 +86,7 @@ func collectWindowsTemperatures(ctx context.Context) ([]protocol.TemperatureSamp
 			errors.Join(ErrTemperatureUnavailable, err),
 		)
 	}
-	samples, available, providerError, err := parseTemperatureProviderResponse(output)
+	samples, available, providerError, providerErrorKind, err := parseTemperatureProviderResponse(output)
 	if err != nil {
 		return nil, TemporarilyUnavailable(
 			fmt.Sprintf("LibreHardwareMonitor temperature response was invalid: %v", err),
@@ -94,6 +95,12 @@ func collectWindowsTemperatures(ctx context.Context) ([]protocol.TemperatureSamp
 	}
 	if !available {
 		if providerError != "" {
+			if providerErrorKind == "permission-denied" || isWindowsTemperatureAccessDenied(providerError) {
+				return nil, PermissionDenied(
+					"LibreHardwareMonitor WMI temperature query was denied access; grant the agent service account read access to root/LibreHardwareMonitor: "+providerError,
+					errors.Join(ErrTemperatureAccessDenied, errors.New(providerError)),
+				)
+			}
 			return nil, TemporarilyUnavailable(
 				"LibreHardwareMonitor temperature query failed: "+providerError,
 				errors.Join(ErrTemperatureUnavailable, errors.New(providerError)),
@@ -111,6 +118,16 @@ func collectWindowsTemperatures(ctx context.Context) ([]protocol.TemperatureSamp
 		)
 	}
 	return samples, nil
+}
+
+func isWindowsTemperatureAccessDenied(message string) bool {
+	lower := strings.ToLower(message)
+	for _, marker := range []string{"access is denied", "access denied", "0x80070005", "e_accessdenied", "permission denied", "permissiondenied", "unauthorized"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultFindPowerShellExecutable() (string, error) {
@@ -134,12 +151,14 @@ func defaultFindPowerShellExecutable() (string, error) {
 	}
 	for _, root := range roots {
 		candidate := root + `\System32\WindowsPowerShell\v1.0\powershell.exe`
-		if info, err := powershellStatFile(candidate); err == nil && info.Mode().IsRegular() {
+		if info, err := powershellStatFile(candidate); err == nil && info.Mode().IsRegular() &&
+			verifyDiscoveredExecutable(candidate) == nil {
 			return candidate, nil
 		}
 	}
 	if found, err := powershellLookPath("powershell.exe"); err == nil && found != "" {
-		if info, statErr := powershellStatFile(found); statErr == nil && info.Mode().IsRegular() {
+		if info, statErr := powershellStatFile(found); statErr == nil && info.Mode().IsRegular() &&
+			verifyDiscoveredExecutable(found) == nil {
 			if abs, absErr := filepath.Abs(found); absErr == nil {
 				return abs, nil
 			}

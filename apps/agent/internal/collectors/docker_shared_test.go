@@ -31,6 +31,7 @@ func TestDockerHelpers(t *testing.T) {
 func TestNormalizeDockerPipeEndpoint(t *testing.T) {
 	valid := map[string]string{
 		`\\.\pipe\docker_engine`:         `\\.\pipe\docker_engine`,
+		`\\.\PIPE\docker_engine`:         `\\.\pipe\docker_engine`,
 		`//./pipe/docker_engine`:         `\\.\pipe\docker_engine`,
 		"npipe:////./pipe/docker_engine": `\\.\pipe\docker_engine`,
 		"npipe://./pipe/docker_engine":   `\\.\pipe\docker_engine`,
@@ -131,7 +132,9 @@ func TestCollectDockerContainersSharedLogicAndWindowsMemoryFallback(t *testing.T
 			BlkioStats:  &dockerBlkioStats{IOServiceBytesRecursive: []dockerBlkioEntry{{Op: "Read", Value: 1000}, {Op: "Write", Value: 2000}}},
 		},
 		"container2": {
-			MemoryStats: &dockerMemoryStats{Usage: 0, Limit: 8192, Stats: map[string]uint64{"commit_bytes": 700}},
+			OSType:      "windows",
+			NumProcs:    4,
+			MemoryStats: &dockerMemoryStats{Commit: 1000, PrivateWorkingSet: 700},
 		},
 	}
 	request := fakeDockerTransport(list, firstStats)
@@ -160,6 +163,9 @@ func TestCollectDockerContainersSharedLogicAndWindowsMemoryFallback(t *testing.T
 	if win.MemoryBytes == nil || *win.MemoryBytes != 700 {
 		t.Fatalf("windows memory fallback = %+v", win.MemoryBytes)
 	}
+	if win.MemoryLimitBytes != nil {
+		t.Fatalf("windows memory limit must stay null, got %+v", *win.MemoryLimitBytes)
+	}
 	if win.CPUPct != nil || containers[2].State != "exited" || containers[2].CPUPct != nil {
 		t.Fatalf("unexpected CPU/state = %+v / %+v", win, containers[2])
 	}
@@ -174,7 +180,9 @@ func TestCollectDockerContainersSharedLogicAndWindowsMemoryFallback(t *testing.T
 			MemoryStats: &dockerMemoryStats{Usage: 500, Limit: 4096, Stats: map[string]uint64{"cache": 100}},
 		},
 		"container2": {
-			MemoryStats: &dockerMemoryStats{Usage: 600, Limit: 8192, Stats: map[string]uint64{}},
+			OSType:      "windows",
+			NumProcs:    4,
+			MemoryStats: &dockerMemoryStats{Commit: 700, PrivateWorkingSet: 500},
 		},
 	}
 	request = fakeDockerTransport(list, secondStats)
@@ -185,8 +193,172 @@ func TestCollectDockerContainersSharedLogicAndWindowsMemoryFallback(t *testing.T
 	if second[0].CPUPct == nil || *second[0].CPUPct != 10 {
 		t.Fatalf("cached CPU = %+v, want 10", second[0].CPUPct)
 	}
-	if second[0].MemoryBytes == nil || *second[0].MemoryBytes != 400 || second[1].MemoryBytes == nil || *second[1].MemoryBytes != 600 {
+	if second[0].MemoryBytes == nil || *second[0].MemoryBytes != 400 || second[1].MemoryBytes == nil || *second[1].MemoryBytes != 500 {
 		t.Fatalf("memory fallback = %+v / %+v", second[0].MemoryBytes, second[1].MemoryBytes)
+	}
+	if second[1].MemoryLimitBytes != nil {
+		t.Fatalf("windows memory limit must stay null, got %+v", *second[1].MemoryLimitBytes)
+	}
+}
+
+func TestCollectDockerContainersWindowsStatsJSON(t *testing.T) {
+	list := []dockerContainer{{ID: "wincontainer1", Names: []string{"/win"}, State: "running"}}
+	var stats dockerStats
+	if err := json.Unmarshal([]byte(`{
+		"read":"2024-01-01T00:00:01Z",
+		"preread":"2024-01-01T00:00:00Z",
+		"os_type":"windows",
+		"num_procs":4,
+		"cpu_stats":{"cpu_usage":{"total_usage":5000000}},
+		"precpu_stats":{"cpu_usage":{"total_usage":1000000}},
+		"memory_stats":{"commitbytes":1000,"commitpeakbytes":1500,"privateworkingset":700},
+		"networks":{"nat":{"rx_bytes":30,"tx_bytes":40}},
+		"storage_stats":{"read_size_bytes":1234,"write_size_bytes":5678}
+	}`), &stats); err != nil {
+		t.Fatal(err)
+	}
+	request := fakeDockerTransport(list, map[string]dockerStats{"wincontainer1": stats})
+	containers, err := collectDockerContainers(context.Background(), func() error { return nil }, request, &dockerCollector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(containers) != 1 {
+		t.Fatalf("containers = %+v", containers)
+	}
+	win := containers[0]
+	if win.CPUPct == nil || *win.CPUPct != 10 {
+		t.Fatalf("windows cpu = %+v, want 10", win.CPUPct)
+	}
+	if win.MemoryBytes == nil || *win.MemoryBytes != 700 {
+		t.Fatalf("windows memory = %+v, want 700", win.MemoryBytes)
+	}
+	if win.MemoryLimitBytes != nil {
+		t.Fatalf("windows memory limit = %+v, want nil", win.MemoryLimitBytes)
+	}
+	if win.BlockReadBytes == nil || *win.BlockReadBytes != 1234 || win.BlockWriteBytes == nil || *win.BlockWriteBytes != 5678 {
+		t.Fatalf("windows block io = %+v / %+v", win.BlockReadBytes, win.BlockWriteBytes)
+	}
+	if win.NetworkRxBytes == nil || *win.NetworkRxBytes != 30 || win.NetworkTxBytes == nil || *win.NetworkTxBytes != 40 {
+		t.Fatalf("windows network = %+v / %+v", win.NetworkRxBytes, win.NetworkTxBytes)
+	}
+
+	// Commit-only Windows responses fall back to commitbytes; responses with
+	// no usable memory counters must stay null rather than report zero.
+	commitOnly := stats
+	commitOnly.MemoryStats = &dockerMemoryStats{Commit: 900}
+	request = fakeDockerTransport(list, map[string]dockerStats{"wincontainer1": commitOnly})
+	containers, err = collectDockerContainers(context.Background(), func() error { return nil }, request, &dockerCollector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containers[0].MemoryBytes == nil || *containers[0].MemoryBytes != 900 || containers[0].MemoryLimitBytes != nil {
+		t.Fatalf("commit fallback = %+v / %+v", containers[0].MemoryBytes, containers[0].MemoryLimitBytes)
+	}
+	missing := stats
+	missing.MemoryStats = &dockerMemoryStats{}
+	missing.StorageStats = nil
+	request = fakeDockerTransport(list, map[string]dockerStats{"wincontainer1": missing})
+	containers, err = collectDockerContainers(context.Background(), func() error { return nil }, request, &dockerCollector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containers[0].MemoryBytes != nil || containers[0].MemoryLimitBytes != nil {
+		t.Fatalf("absent windows memory must stay null: %+v / %+v", containers[0].MemoryBytes, containers[0].MemoryLimitBytes)
+	}
+	if containers[0].BlockReadBytes != nil || containers[0].BlockWriteBytes != nil {
+		t.Fatalf("absent storage stats must stay null: %+v / %+v", containers[0].BlockReadBytes, containers[0].BlockWriteBytes)
+	}
+}
+
+func TestCollectDockerContainersWindowsStorageStatsPresence(t *testing.T) {
+	list := []dockerContainer{{ID: "wincontainer", Names: []string{"/win"}, State: "running"}}
+	cases := []struct {
+		name         string
+		storageField string
+		wantRead     *int64
+		wantWrite    *int64
+	}{
+		{name: "absent storage_stats"},
+		{name: "empty object", storageField: `"storage_stats":{}`},
+		{name: "null object", storageField: `"storage_stats":null`},
+		{name: "null fields", storageField: `"storage_stats":{"read_size_bytes":null,"write_size_bytes":null}`},
+		{name: "partial read only", storageField: `"storage_stats":{"read_size_bytes":77}`, wantRead: shared.Ptr(int64(77))},
+		{name: "partial write only", storageField: `"storage_stats":{"write_size_bytes":88}`, wantWrite: shared.Ptr(int64(88))},
+		{name: "explicit zeros", storageField: `"storage_stats":{"read_size_bytes":0,"write_size_bytes":0}`, wantRead: shared.Ptr(int64(0)), wantWrite: shared.Ptr(int64(0))},
+		{name: "explicit zero and value", storageField: `"storage_stats":{"read_size_bytes":0,"write_size_bytes":123}`, wantRead: shared.Ptr(int64(0)), wantWrite: shared.Ptr(int64(123))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := `{"os_type":"windows","num_procs":4,"memory_stats":{"commitbytes":1000}`
+			if tc.storageField != "" {
+				payload += "," + tc.storageField
+			}
+			payload += "}"
+			var stats dockerStats
+			if err := json.Unmarshal([]byte(payload), &stats); err != nil {
+				t.Fatal(err)
+			}
+			request := fakeDockerTransport(list, map[string]dockerStats{"wincontainer": stats})
+			containers, err := collectDockerContainers(context.Background(), func() error { return nil }, request, &dockerCollector{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(containers) != 1 {
+				t.Fatalf("containers = %+v", containers)
+			}
+			win := containers[0]
+			check := func(label string, got, want *int64) {
+				t.Helper()
+				if want == nil {
+					if got != nil {
+						t.Fatalf("%s = %d, want nil", label, *got)
+					}
+					return
+				}
+				if got == nil || *got != *want {
+					t.Fatalf("%s = %v, want %d", label, got, *want)
+				}
+			}
+			check("block read bytes", win.BlockReadBytes, tc.wantRead)
+			check("block write bytes", win.BlockWriteBytes, tc.wantWrite)
+		})
+	}
+}
+
+func TestCollectDockerContainersLinuxStatsWithEmptyStorageObject(t *testing.T) {
+	// Docker's API types can serialize an empty storage_stats object on Linux;
+	// it must not switch Linux stats over to the Windows schema.
+	list := []dockerContainer{{ID: "linuxcontainer1", Names: []string{"/linux"}, State: "running"}}
+	var stats dockerStats
+	if err := json.Unmarshal([]byte(`{
+		"read":"2024-01-01T00:00:01Z",
+		"preread":"2024-01-01T00:00:00Z",
+		"os_type":"linux",
+		"cpu_stats":{"cpu_usage":{"total_usage":200},"system_cpu_usage":2000,"online_cpus":2},
+		"precpu_stats":{"cpu_usage":{"total_usage":100},"system_cpu_usage":1000},
+		"memory_stats":{"usage":1000,"limit":4096,"stats":{"inactive_file":100}},
+		"storage_stats":{},
+		"blkio_stats":{"io_service_bytes_recursive":[{"op":"Read","value":10},{"op":"Write","value":20}]}
+	}`), &stats); err != nil {
+		t.Fatal(err)
+	}
+	if dockerStatsIsWindows(&stats) {
+		t.Fatal("Linux stats with empty storage_stats misclassified as Windows")
+	}
+	request := fakeDockerTransport(list, map[string]dockerStats{"linuxcontainer1": stats})
+	containers, err := collectDockerContainers(context.Background(), func() error { return nil }, request, &dockerCollector{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	linux := containers[0]
+	if linux.CPUPct == nil || *linux.CPUPct != 20 {
+		t.Fatalf("linux cpu = %+v, want 20", linux.CPUPct)
+	}
+	if linux.MemoryBytes == nil || *linux.MemoryBytes != 900 || linux.MemoryLimitBytes == nil || *linux.MemoryLimitBytes != 4096 {
+		t.Fatalf("linux memory = %+v / %+v", linux.MemoryBytes, linux.MemoryLimitBytes)
+	}
+	if linux.BlockReadBytes == nil || *linux.BlockReadBytes != 10 || linux.BlockWriteBytes == nil || *linux.BlockWriteBytes != 20 {
+		t.Fatalf("linux block io = %+v / %+v", linux.BlockReadBytes, linux.BlockWriteBytes)
 	}
 }
 
@@ -251,10 +423,17 @@ func TestCollectDockerContainersHonorsStatusError(t *testing.T) {
 
 func TestDockerStructsJSONFixtureShape(t *testing.T) {
 	var stats dockerStats
-	if err := json.Unmarshal([]byte(`{"memory_stats":{"usage":10,"limit":20,"stats":{"commit_bytes":7}}}`), &stats); err != nil {
+	if err := json.Unmarshal([]byte(`{"os_type":"windows","num_procs":4,"memory_stats":{"usage":10,"limit":20,"stats":{"inactive_file":3},"commitbytes":100,"commitpeakbytes":120,"privateworkingset":70},"storage_stats":{"read_size_bytes":1,"write_size_bytes":2}}`), &stats); err != nil {
 		t.Fatal(err)
 	}
-	if stats.MemoryStats == nil || stats.MemoryStats.Stats["commit_bytes"] != 7 {
+	if stats.OSType != "windows" || stats.NumProcs != 4 || stats.MemoryStats == nil || stats.MemoryStats.Stats["inactive_file"] != 3 {
 		t.Fatalf("stats = %+v", stats)
+	}
+	if stats.MemoryStats.Commit != 100 || stats.MemoryStats.CommitPeak != 120 || stats.MemoryStats.PrivateWorkingSet != 70 {
+		t.Fatalf("windows memory stats = %+v", stats.MemoryStats)
+	}
+	if stats.StorageStats == nil || stats.StorageStats.ReadSizeBytes == nil || *stats.StorageStats.ReadSizeBytes != 1 ||
+		stats.StorageStats.WriteSizeBytes == nil || *stats.StorageStats.WriteSizeBytes != 2 {
+		t.Fatalf("storage stats = %+v", stats.StorageStats)
 	}
 }

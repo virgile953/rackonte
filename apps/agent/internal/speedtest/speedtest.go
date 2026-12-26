@@ -325,7 +325,15 @@ func download(
 		if elapsed >= duration || total >= maxBytes {
 			break
 		}
-		read, readError := response.Body.Read(buffer)
+		remaining := maxBytes - total
+		if remaining <= 0 {
+			break
+		}
+		readBuffer := buffer
+		if int64(len(readBuffer)) > remaining {
+			readBuffer = buffer[:int(remaining)]
+		}
+		read, readError := response.Body.Read(readBuffer)
 		if read > 0 {
 			total += int64(read)
 			if time.Since(lastTick) >= progressInterval {

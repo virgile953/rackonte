@@ -19,6 +19,21 @@ import (
 
 func remoteTestLocalConfig(t *testing.T, dataDir string) config.Config {
 	t.Helper()
+	// Windows production uses the fixed protected CacheDir, but tests must
+	// never write into the real ProgramData cache. Redirect cache paths into
+	// the test-provided temporary dataDir on every platform.
+	previousCachePath := remoteConfigCachePath
+	fallbackDir := ""
+	remoteConfigCachePath = func(cfgDataDir, fileName string) string {
+		if strings.TrimSpace(cfgDataDir) == "" {
+			if fallbackDir == "" {
+				fallbackDir = t.TempDir()
+			}
+			cfgDataDir = fallbackDir
+		}
+		return filepath.Join(cfgDataDir, fileName)
+	}
+	t.Cleanup(func() { remoteConfigCachePath = previousCachePath })
 	cfg := config.Defaults()
 	cfg.ServerURL = "wss://monitoring.example.test/ws/agent"
 	cfg.MachineID = "machine-remote-0001"
@@ -166,7 +181,7 @@ func TestApplyMonitoringSnapshotLifecycle(t *testing.T) {
 	if ack.EffectiveConfig == nil || ack.EffectiveConfig.Intervals["cpu"] != 6000 {
 		t.Fatalf("ack effective config = %+v", ack.EffectiveConfig)
 	}
-	if len(ack.SupportedCollectors) != len(protocol.SnapshotCatalog().Collectors) || len(ack.ActiveCollectors) != 3 {
+	if len(ack.SupportedCollectors) != len(runtime.supportedCollectors()) || len(ack.ActiveCollectors) != 3 {
 		t.Fatalf("reported collectors = %+v / %+v", ack.SupportedCollectors, ack.ActiveCollectors)
 	}
 	got := runtime.Config()
@@ -460,6 +475,10 @@ func TestRemoteConfigPersistenceFailurePreservesLastWorkingConfig(t *testing.T) 
 		t.Fatal(err)
 	}
 	local := remoteTestLocalConfig(t, notADir)
+	cachePath := remoteCachePath(local)
+	if !strings.HasPrefix(filepath.Clean(cachePath), filepath.Clean(root)+string(filepath.Separator)) {
+		t.Fatalf("test cache path escaped temporary root: %q", cachePath)
+	}
 	runtime, session := newRemoteTestRuntime(t, local)
 	runtime.applyMonitoringSnapshot(*managedTestSnapshot(1, "generation-persist", managedTestConfig(func(cfg *protocol.MonitoringConfig) {
 		cfg.Intervals["cpu"] = 9000

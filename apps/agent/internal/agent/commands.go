@@ -65,7 +65,6 @@ func (runtime *Runtime) handleCommand(command protocol.AgentCommand) {
 	case "refresh_services":
 		commandErr = runtime.collectServices(ctx)
 		if commandErr == nil {
-			runtime.sendServices()
 			runtime.mu.Lock()
 			count := len(runtime.state.services)
 			runtime.mu.Unlock()

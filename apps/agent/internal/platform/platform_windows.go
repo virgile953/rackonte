@@ -27,6 +27,27 @@ import (
 const (
 	windowsBinaryName = "monitoring-agent.exe"
 	fileAllAccess     = windows.ACCESS_MASK(0x1F01FF)
+	// agentWriteAccess grants the agent service account read/write/delete on
+	// its writable log/state/update/cache directories while withholding
+	// WRITE_DAC and WRITE_OWNER so it can never rewrite its own ACL or owner.
+	agentWriteAccess = fileAllAccess &^ windows.ACCESS_MASK(windows.WRITE_DAC|windows.WRITE_OWNER)
+	// agentReadOnlyAccess is used for config files/parents and install paths.
+	agentReadOnlyAccess = windows.ACCESS_MASK(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE)
+	// agentForbiddenWriteMask covers write/delete/metadata ownership rights the
+	// agent must never hold on read-only protected paths.
+	agentForbiddenWriteMask = windows.ACCESS_MASK(
+		windows.FILE_WRITE_DATA |
+			windows.FILE_APPEND_DATA |
+			windows.FILE_WRITE_EA |
+			windows.FILE_WRITE_ATTRIBUTES |
+			0x00000040 | // FILE_DELETE_CHILD
+			windows.DELETE |
+			windows.WRITE_DAC |
+			windows.WRITE_OWNER |
+			windows.GENERIC_WRITE |
+			windows.GENERIC_ALL)
+	agentMetadataForbiddenMask      = windows.ACCESS_MASK(windows.WRITE_DAC | windows.WRITE_OWNER | windows.GENERIC_ALL)
+	performanceMonitorUsersGroupSID = "S-1-5-32-558"
 )
 
 func programDataDir() string {
@@ -56,6 +77,7 @@ func DefaultDataDir() string    { return dataRootDir() }
 func LogDir() string            { return filepath.Join(dataRootDir(), "logs") }
 func StateDir() string          { return filepath.Join(dataRootDir(), "state") }
 func UpdateDir() string         { return filepath.Join(dataRootDir(), "updates") }
+func CacheDir() string          { return filepath.Join(dataRootDir(), "cache") }
 func UpdateRequestPath() string {
 	return filepath.Join(StateDir(), UpdateRequestFileName)
 }
@@ -63,7 +85,18 @@ func UpdateStatePath() string { return filepath.Join(StateDir(), UpdateStateFile
 func InstallDir() string      { return filepath.Join(programFilesDir(), "Rackonte", "Agent") }
 func ExecutableName() string  { return windowsBinaryName }
 func UninstallRequestPath() string {
-	return filepath.Join(dataRootDir(), UninstallRequestFileName)
+	// The marker lives in the agent-writable state directory so the data root
+	// containing agent.json is not writable or delete-capable by the agent.
+	return filepath.Join(StateDir(), UninstallRequestFileName)
+}
+func TrustedReleaseKeysPath() string {
+	return filepath.Join(InstallDir(), TrustedReleaseKeysFileName)
+}
+func RemoteConfigCachePath(_ string, fileName string) string {
+	// Windows uses the fixed protected, agent-writable cache directory even if
+	// a local config specifies a custom dataDir, so ACL policy/owner handling
+	// stays bounded to the known writable directories.
+	return filepath.Join(CacheDir(), fileName)
 }
 
 func executableCandidateNames(name string) []string {
@@ -144,6 +177,79 @@ func virtualServiceSID(serviceName string) (*windows.SID, error) {
 	return windows.StringToSid("S-1-5-80-" + strings.Join(parts, "-"))
 }
 
+// AgentServiceAccountSID returns the deterministic virtual service account SID
+// for ServiceName. It can be used when building service or filesystem DACLs
+// before the account is resolvable by name.
+func AgentServiceAccountSID() (*windows.SID, error) {
+	return virtualServiceSID(ServiceName)
+}
+
+// AgentServiceAccountSIDString returns the SDDL SID string for the agent's
+// virtual service account.
+func AgentServiceAccountSIDString() (string, error) {
+	sid, err := AgentServiceAccountSID()
+	if err != nil {
+		return "", err
+	}
+	return sid.String(), nil
+}
+
+var procNetLocalGroupAddMembers = windows.NewLazySystemDLL("netapi32.dll").NewProc("NetLocalGroupAddMembers")
+
+// localGroupAddMember is an injectable seam for Windows unit tests.
+var localGroupAddMember = func(groupName string, memberSID *windows.SID) error {
+	groupPtr, err := windows.UTF16PtrFromString(groupName)
+	if err != nil {
+		return err
+	}
+	var members [1]uintptr
+	members[0] = uintptr(unsafe.Pointer(memberSID))
+	r1, _, _ := procNetLocalGroupAddMembers.Call(
+		0,
+		uintptr(unsafe.Pointer(groupPtr)),
+		0, // LOCALGROUP_MEMBERS_INFO_0: array of SID pointers
+		uintptr(unsafe.Pointer(&members[0])),
+		1,
+	)
+	runtime.KeepAlive(memberSID)
+	runtime.KeepAlive(groupPtr)
+	if r1 != 0 {
+		return syscall.Errno(r1)
+	}
+	return nil
+}
+
+// EnsurePerformanceMonitorUsersMembership adds the agent's virtual service
+// account SID to the built-in Performance Monitor Users local group
+// (S-1-5-32-558) so optional physical disk PDH counter fallback can read
+// performance counters. It resolves the localized group name from the fixed
+// well-known group SID and adds the service SID directly (locale-independent).
+// Returns added=false,nil when already a member.
+func EnsurePerformanceMonitorUsersMembership() (bool, error) {
+	groupSID, err := windows.StringToSid(performanceMonitorUsersGroupSID)
+	if err != nil {
+		return false, fmt.Errorf("resolve Performance Monitor Users group SID %s: %w", performanceMonitorUsersGroupSID, err)
+	}
+	groupName, _, _, err := groupSID.LookupAccount("")
+	if err != nil {
+		return false, fmt.Errorf("resolve localized name for local group %s: %w", performanceMonitorUsersGroupSID, err)
+	}
+	if strings.TrimSpace(groupName) == "" {
+		return false, fmt.Errorf("resolve localized name for local group %s: empty group name", performanceMonitorUsersGroupSID)
+	}
+	memberSID, err := AgentServiceAccountSID()
+	if err != nil {
+		return false, fmt.Errorf("derive agent service SID: %w", err)
+	}
+	if err := localGroupAddMember(groupName, memberSID); err != nil {
+		if errors.Is(err, windows.ERROR_MEMBER_IN_ALIAS) {
+			return false, nil
+		}
+		return false, fmt.Errorf("add %s to local group %q (%s): %w", ServiceAccountName, groupName, performanceMonitorUsersGroupSID, err)
+	}
+	return true, nil
+}
+
 func isAgentServiceSID(sid *windows.SID) bool {
 	if sid == nil {
 		return false
@@ -157,16 +263,59 @@ func isAgentServiceSID(sid *windows.SID) bool {
 	return false
 }
 
+// agentWritablePathCheck is a seam for Windows tests to exercise path-aware
+// ownership/write policy on temporary directories.
+var agentWritablePathCheck = defaultAgentWritablePathCheck
+
+func defaultAgentWritablePathCheck(path string) bool {
+	clean := filepath.Clean(path)
+	for _, dir := range []string{LogDir(), StateDir(), UpdateDir(), CacheDir()} {
+		dir = filepath.Clean(dir)
+		if strings.EqualFold(clean, dir) || IsWithin(dir, clean) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAgentWritablePath reports whether path is inside one of the fixed
+// directories the low-privilege agent account may write: logs, state (update
+// request/state/lock/uninstall marker), updates staging and remote-config
+// cache. All other protected paths (config file and its parent, install dir,
+// helper-managed files) are read-only for the agent.
+func IsAgentWritablePath(path string) bool {
+	return agentWritablePathCheck(path)
+}
+
+// ownerTrustedForPath enforces the path-aware ownership policy: read-only
+// protected paths (config/install/helper-private) require a trusted owner
+// (SYSTEM/Administrators/TrustedInstaller); agent-writable paths additionally
+// accept the agent virtual service account as owner because agent-created
+// files/temp files in those directories are owned by that service account.
+func ownerTrustedForPath(path string, owner *windows.SID) bool {
+	if isTrustedOwnerSID(owner) {
+		return true
+	}
+	return IsAgentWritablePath(path) && isAgentServiceSID(owner)
+}
+
 // agentPermissionsForPath keeps the low-privilege service account read/execute
-// only on the install directory and executable that the LocalSystem updater
-// helper launches. Data, config and state paths remain writable by the agent.
-func agentPermissionsForPath(path string) windows.ACCESS_MASK {
+// on the install directory, config file/parent and helper-managed paths, and
+// scoped read/write/delete (without WRITE_DAC/WRITE_OWNER) only in the fixed
+// agent-writable log/state/update/cache directories.
+func agentPermissionsForPath(path string, isDirectory bool) windows.ACCESS_MASK {
+	if IsAgentWritablePath(path) {
+		return agentWriteAccess
+	}
 	installDir := filepath.Clean(InstallDir())
 	clean := filepath.Clean(path)
 	if strings.EqualFold(clean, installDir) || IsWithin(installDir, clean) {
-		return windows.ACCESS_MASK(windows.FILE_GENERIC_READ | windows.FILE_GENERIC_EXECUTE)
+		return agentReadOnlyAccess
 	}
-	return fileAllAccess
+	if isDirectory {
+		return agentReadOnlyAccess
+	}
+	return windows.ACCESS_MASK(windows.FILE_GENERIC_READ)
 }
 
 func buildProtectedACL(path string, inherit bool) (*windows.ACL, error) {
@@ -174,7 +323,7 @@ func buildProtectedACL(path string, inherit bool) (*windows.ACL, error) {
 	if len(sids) == 0 {
 		return nil, fmt.Errorf("no trusted principals available for protected ACL")
 	}
-	agentAccess := agentPermissionsForPath(path)
+	agentAccess := agentPermissionsForPath(path, inherit)
 	inheritance := uint32(windows.NO_INHERITANCE)
 	if inherit {
 		inheritance = windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT
@@ -206,23 +355,258 @@ func buildProtectedACL(path string, inherit bool) (*windows.ACL, error) {
 	return acl, nil
 }
 
+func trustedOwnerSIDs() []*windows.SID {
+	var owners []*windows.SID
+	for _, kind := range []windows.WELL_KNOWN_SID_TYPE{
+		windows.WinLocalSystemSid,
+		windows.WinBuiltinAdministratorsSid,
+	} {
+		if sid, err := windows.CreateWellKnownSid(kind); err == nil {
+			owners = append(owners, sid)
+		}
+	}
+	if trustedInstaller, err := virtualServiceSID("TrustedInstaller"); err == nil {
+		owners = append(owners, trustedInstaller)
+	}
+	return owners
+}
+
+func isTrustedOwnerSID(sid *windows.SID) bool {
+	if sid == nil {
+		return false
+	}
+	for _, owner := range trustedOwnerSIDs() {
+		if sid.Equals(owner) {
+			return true
+		}
+	}
+	return false
+}
+
+func protectedOwnerSID() (*windows.SID, error) {
+	if tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && tokenUser != nil && tokenUser.User.Sid != nil {
+		if isTrustedOwnerSID(tokenUser.User.Sid) {
+			copySID, copyErr := tokenUser.User.Sid.Copy()
+			if copyErr == nil {
+				return copySID, nil
+			}
+		}
+	}
+	return windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+}
+
+// processTokenUserSID is a seam for Windows tests to simulate whether the
+// current process is the low-privilege agent service account. Production
+// always reads the current process token.
+var processTokenUserSID = currentProcessTokenUserSID
+
+func currentProcessTokenUserSID() (*windows.SID, error) {
+	tokenUser, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, err
+	}
+	if tokenUser == nil || tokenUser.User.Sid == nil || !tokenUser.User.Sid.IsValid() {
+		return nil, fmt.Errorf("current process token has no valid user SID")
+	}
+	return tokenUser.User.Sid.Copy()
+}
+
+func currentProcessTokenMatchesSID(owner *windows.SID) bool {
+	if owner == nil || !owner.IsValid() {
+		return false
+	}
+	tokenSID, err := processTokenUserSID()
+	if err != nil || tokenSID == nil || !tokenSID.IsValid() {
+		return false
+	}
+	if tokenSID.Equals(owner) {
+		return true
+	}
+	// Virtual service accounts may be represented by either the deterministic
+	// derived SID or a resolved account SID; both identify the same account.
+	return isAgentServiceSID(tokenSID) && isAgentServiceSID(owner)
+}
+
+func currentProcessIsAgentServiceAccount() bool {
+	tokenSID, err := processTokenUserSID()
+	if err != nil || tokenSID == nil || !tokenSID.IsValid() {
+		return false
+	}
+	return isAgentServiceSID(tokenSID)
+}
+
+// preferredOwnerForAtomicReplace returns a copy of an accepted agent-owned
+// target owner only when this process is actually running as the agent service
+// account. LocalSystem, administrators, the installer and the privileged helper
+// must never attempt to assign the agent virtual service SID as owner (Windows
+// rejects that with ERROR_INVALID_OWNER); they normalize writable files to a
+// trusted SYSTEM/Administrators/TrustedInstaller owner instead.
+func preferredOwnerForAtomicReplace(path string, existingOwner *windows.SID) *windows.SID {
+	if existingOwner == nil || !ownerTrustedForPath(path, existingOwner) || !isAgentServiceSID(existingOwner) {
+		return nil
+	}
+	if !currentProcessIsAgentServiceAccount() || !currentProcessTokenMatchesSID(existingOwner) {
+		return nil
+	}
+	copied, err := existingOwner.Copy()
+	if err != nil {
+		return nil
+	}
+	return copied
+}
+
+func currentOwner(path string) (*windows.SID, error) {
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return nil, err
+	}
+	if sd == nil {
+		return nil, fmt.Errorf("no owner security descriptor")
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return nil, err
+	}
+	if owner == nil || !owner.IsValid() {
+		return nil, fmt.Errorf("invalid owner SID")
+	}
+	return owner, nil
+}
+
 func applyProtectedDACL(path string, inherit bool) error {
+	return applyProtectedDACLWithPreferredOwner(path, inherit, nil)
+}
+
+// applyProtectedDACLWithPreferredOwner applies the path-aware protected ACL and
+// repairs an untrusted owner. When preferredOwner is a still-accepted owner
+// (notably the agent virtual service account on an agent-writable file), it is
+// restored after an atomic replacement only when the current process token is
+// actually the agent service account. Privileged non-agent writers normalize
+// agent-owned writable paths to a trusted SYSTEM/Administrators/TrustedInstaller
+// owner instead of attempting an invalid agent-SID ownership assignment.
+func applyProtectedDACLWithPreferredOwner(path string, inherit bool, preferredOwner *windows.SID) error {
+	callerIsAgent := currentProcessIsAgentServiceAccount()
+	if preferredOwner != nil && (!callerIsAgent || !currentProcessTokenMatchesSID(preferredOwner)) {
+		preferredOwner = nil
+	}
+	existingOwner, ownerErr := currentOwner(path)
+	existingAccepted := ownerErr == nil && ownerTrustedForPath(path, existingOwner)
+	if existingAccepted && !callerIsAgent && isAgentServiceSID(existingOwner) {
+		// Non-agent privileged callers must leave trusted ownership, never
+		// preserve/assign the agent virtual service SID.
+		existingAccepted = false
+	}
+	preservePreferred := preferredOwner != nil && ownerTrustedForPath(path, preferredOwner) &&
+		callerIsAgent && currentProcessTokenMatchesSID(preferredOwner)
+	ownerMatches := !preservePreferred || (existingAccepted && existingOwner.Equals(preferredOwner))
+	// Fast path: an already-valid protected ACL with an accepted owner needs no
+	// rewrite. This is important for the low-privilege agent service account,
+	// which owns agent-writable files but lacks WRITE_DAC on helper-owned files
+	// with an already-correct protected ACL after ReplaceFileW.
+	if existingAccepted && ownerMatches && verifyProtectedACLAccess(path) == nil {
+		return nil
+	}
 	acl, err := buildProtectedACL(path, inherit)
 	if err != nil {
 		return fmt.Errorf("build protected ACL: %w", err)
 	}
+	securityInfo := uint32(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	var owner *windows.SID
+	if !existingAccepted || !ownerMatches {
+		if preservePreferred {
+			owner = preferredOwner
+		} else {
+			owner, err = protectedOwnerSID()
+			if err != nil {
+				return fmt.Errorf("determine trusted owner for %s: %w", path, err)
+			}
+		}
+		securityInfo |= windows.OWNER_SECURITY_INFORMATION
+	}
 	if err := windows.SetNamedSecurityInfo(
 		path,
 		windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
-		nil,
+		windows.SECURITY_INFORMATION(securityInfo),
+		owner,
 		nil,
 		acl,
 		nil,
 	); err != nil {
-		return fmt.Errorf("apply protected ACL to %s: %w", path, err)
+		return fmt.Errorf("apply protected ACL/owner to %s: %w", path, err)
 	}
 	return nil
+}
+
+func buildPrivilegedOnlyACL() (*windows.ACL, error) {
+	var sids []*windows.SID
+	for _, kind := range []windows.WELL_KNOWN_SID_TYPE{
+		windows.WinLocalSystemSid,
+		windows.WinBuiltinAdministratorsSid,
+	} {
+		sid, err := windows.CreateWellKnownSid(kind)
+		if err != nil {
+			return nil, err
+		}
+		sids = append(sids, sid)
+	}
+	entries := make([]windows.EXPLICIT_ACCESS, 0, len(sids))
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	for _, sid := range sids {
+		pinner.Pin(sid)
+		entries = append(entries, windows.EXPLICIT_ACCESS{
+			AccessPermissions: fileAllAccess,
+			AccessMode:        windows.SET_ACCESS,
+			Inheritance:       windows.NO_INHERITANCE,
+			Trustee: windows.TRUSTEE{
+				TrusteeForm:  windows.TRUSTEE_IS_SID,
+				TrusteeType:  windows.TRUSTEE_IS_UNKNOWN,
+				TrusteeValue: windows.TrusteeValueFromSID(sid),
+			},
+		})
+	}
+	return windows.ACLFromEntries(entries, nil)
+}
+
+// ProtectPrivilegedFile applies a protected DACL granting only SYSTEM and
+// Administrators full control. It is used for temporary privileged helper
+// copies that the unprivileged agent account must never be able to modify.
+func ProtectPrivilegedFile(path string) error {
+	if err := validateProtectedTarget(path, true); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(path) {
+		return fmt.Errorf("protected path %q must be absolute", path)
+	}
+	path = filepath.Clean(path)
+	if err := RejectReparsePoints(path); err != nil {
+		return err
+	}
+	acl, err := buildPrivilegedOnlyACL()
+	if err != nil {
+		return fmt.Errorf("build privileged ACL: %w", err)
+	}
+	securityInfo := uint32(windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION)
+	var owner *windows.SID
+	if existingOwner, ownerErr := currentOwner(path); ownerErr != nil || !isTrustedOwnerSID(existingOwner) {
+		owner, err = protectedOwnerSID()
+		if err != nil {
+			return fmt.Errorf("determine trusted owner for %s: %w", path, err)
+		}
+		securityInfo |= windows.OWNER_SECURITY_INFORMATION
+	}
+	if err := windows.SetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.SECURITY_INFORMATION(securityInfo),
+		owner,
+		nil,
+		acl,
+		nil,
+	); err != nil {
+		return fmt.Errorf("apply privileged ACL/owner to %s: %w", path, err)
+	}
+	return VerifyProtectedFile(path)
 }
 
 // forbiddenSIDs are principals that must never have access to protected agent
@@ -275,35 +659,54 @@ type sidHeader struct {
 }
 
 // verifyProtectedACL verifies that path has a protected DACL (inheritance
-// disabled) and no allow ACE grants access to World/Users/anonymous/etc.
+// disabled), a trusted owner for its path class, and no allow ACE granting
+// access to World/Users/anonymous/etc. It returns the accumulated allow mask
+// for the agent service account.
 func verifyProtectedACL(path string) error {
+	_, err := verifyProtectedACLWithAgentMask(path)
+	return err
+}
+
+func verifyProtectedACLWithAgentMask(path string) (windows.ACCESS_MASK, error) {
+	var agentMask windows.ACCESS_MASK
 	attrs, err := windows.GetFileAttributes(windows.StringToUTF16Ptr(path))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("%s is a reparse point", path)
+		return 0, fmt.Errorf("%s is a reparse point", path)
 	}
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	sd, err := windows.GetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.SECURITY_INFORMATION(windows.DACL_SECURITY_INFORMATION|windows.OWNER_SECURITY_INFORMATION),
+	)
 	if err != nil {
-		return fmt.Errorf("read security descriptor for %s: %w", path, err)
+		return 0, fmt.Errorf("read security descriptor for %s: %w", path, err)
 	}
 	if sd == nil {
-		return fmt.Errorf("%s has no security descriptor", path)
+		return 0, fmt.Errorf("%s has no security descriptor", path)
+	}
+	owner, _, ownerErr := sd.Owner()
+	if ownerErr != nil || owner == nil || !owner.IsValid() {
+		return 0, fmt.Errorf("%s has no valid owner", path)
+	}
+	if !ownerTrustedForPath(path, owner) {
+		return 0, fmt.Errorf("%s owner %s is not trusted for this path (read-only paths require SYSTEM, Administrators or TrustedInstaller; agent-writable paths also accept the agent service account)", path, owner.String())
 	}
 	control, _, err := sd.Control()
 	if err != nil {
-		return fmt.Errorf("read security control for %s: %w", path, err)
+		return 0, fmt.Errorf("read security control for %s: %w", path, err)
 	}
 	if control&windows.SE_DACL_PROTECTED == 0 {
-		return fmt.Errorf("%s DACL does not disable inheritance", path)
+		return 0, fmt.Errorf("%s DACL does not disable inheritance", path)
 	}
 	dacl, _, err := sd.DACL()
 	if err != nil {
-		return fmt.Errorf("read DACL for %s: %w", path, err)
+		return 0, fmt.Errorf("read DACL for %s: %w", path, err)
 	}
 	if dacl == nil {
-		return fmt.Errorf("%s has a null DACL", path)
+		return 0, fmt.Errorf("%s has a null DACL", path)
 	}
 	allowed := trustedAccountSIDs()
 	forbidden := forbiddenSIDs()
@@ -312,40 +715,40 @@ func verifyProtectedACL(path string) error {
 	offset := uintptr(unsafe.Sizeof(aclHeader{}))
 	aclSize := uintptr(acl.AclSize)
 	if aclSize < offset {
-		return fmt.Errorf("%s has a malformed ACL size", path)
+		return 0, fmt.Errorf("%s has a malformed ACL size", path)
 	}
 	for index := 0; index < int(acl.AceCount); index++ {
 		if offset+uintptr(unsafe.Sizeof(aceHeader{})) > aclSize {
-			return fmt.Errorf("%s has a malformed ACE boundary", path)
+			return 0, fmt.Errorf("%s has a malformed ACE boundary", path)
 		}
 		header := (*aceHeader)(unsafe.Add(base, offset))
 		aceSize := uintptr(header.AceSize)
 		headerSize := uintptr(unsafe.Sizeof(aceHeader{}))
 		if aceSize < headerSize || offset+aceSize > aclSize {
-			return fmt.Errorf("%s has a malformed ACE size", path)
+			return 0, fmt.Errorf("%s has a malformed ACE size", path)
 		}
 		switch header.AceType {
 		case windows.ACCESS_ALLOWED_ACE_TYPE, windows.ACCESS_DENIED_ACE_TYPE:
 			// ACCESS_ALLOWED_ACE / ACCESS_DENIED_ACE: 4-byte header, 4-byte
 			// mask, then a SID at offset 8.
 			if aceSize < headerSize+4+8 {
-				return fmt.Errorf("%s has a truncated access ACE", path)
+				return 0, fmt.Errorf("%s has a truncated access ACE", path)
 			}
 			mask := *(*uint32)(unsafe.Add(base, offset+headerSize))
 			sidOffset := offset + headerSize + 4
 			sid := (*windows.SID)(unsafe.Add(base, sidOffset))
 			sidInfo := (*sidHeader)(unsafe.Pointer(sid))
 			if sidInfo.Revision != 1 || sidInfo.SubAuthorityCount == 0 || sidInfo.SubAuthorityCount > 15 {
-				return fmt.Errorf("%s has an invalid ACE SID", path)
+				return 0, fmt.Errorf("%s has an invalid ACE SID", path)
 			}
 			sidSize := uintptr(unsafe.Sizeof(sidHeader{})) + uintptr(sidInfo.SubAuthorityCount)*4
 			if sidSize > aceSize-(headerSize+4) {
-				return fmt.Errorf("%s has a truncated ACE SID", path)
+				return 0, fmt.Errorf("%s has a truncated ACE SID", path)
 			}
 			if header.AceType == windows.ACCESS_ALLOWED_ACE_TYPE && mask != 0 {
 				for _, blocked := range forbidden {
 					if sid.Equals(blocked) {
-						return fmt.Errorf("%s grants access to a broad principal (%s)", path, sid.String())
+						return 0, fmt.Errorf("%s grants access to a broad principal (%s)", path, sid.String())
 					}
 				}
 				trusted := false
@@ -356,18 +759,48 @@ func verifyProtectedACL(path string) error {
 					}
 				}
 				if !trusted {
-					return fmt.Errorf("%s grants access to an untrusted principal (%s)", path, sid.String())
+					return 0, fmt.Errorf("%s grants access to an untrusted principal (%s)", path, sid.String())
+				}
+				if isAgentServiceSID(sid) {
+					maskValue := windows.ACCESS_MASK(mask)
+					if maskValue&agentMetadataForbiddenMask != 0 {
+						return 0, fmt.Errorf("%s grants WRITE_DAC/WRITE_OWNER or GENERIC_ALL to the agent service account", path)
+					}
+					if !IsAgentWritablePath(path) && maskValue&agentForbiddenWriteMask != 0 {
+						return 0, fmt.Errorf("%s grants write/delete permissions to the agent service account on a read-only protected path", path)
+					}
+					agentMask |= maskValue
 				}
 			}
 		default:
 			// Protected agent paths are managed exclusively by this package
 			// using basic allow/deny ACEs; reject object/callback/unknown ACEs.
-			return fmt.Errorf("%s contains an unsupported ACE type %d", path, header.AceType)
+			return 0, fmt.Errorf("%s contains an unsupported ACE type %d", path, header.AceType)
 		}
 		offset += aceSize
 	}
 	if offset != aclSize {
-		return fmt.Errorf("%s has trailing bytes in its ACL", path)
+		return 0, fmt.Errorf("%s has trailing bytes in its ACL", path)
+	}
+	return agentMask, nil
+}
+
+// verifyProtectedACLAccess also requires the agent service account to have the
+// exact minimal access mask expected for read-only/read-write paths. Used when
+// deciding whether an existing protected ACL can be reused without rewriting.
+func verifyProtectedACLAccess(path string) error {
+	agentMask, err := verifyProtectedACLWithAgentMask(path)
+	if err != nil {
+		return err
+	}
+	attrs, err := windows.GetFileAttributes(windows.StringToUTF16Ptr(path))
+	if err != nil {
+		return err
+	}
+	isDir := attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+	required := agentPermissionsForPath(path, isDir)
+	if agentMask&required != required {
+		return fmt.Errorf("%s does not grant the required agent access mask (%#x, has %#x)", path, required, agentMask)
 	}
 	return nil
 }
@@ -394,7 +827,7 @@ func SecureMkdirAll(path string, perm os.FileMode) error {
 		if !info.IsDir() {
 			return fmt.Errorf("%s exists and is not a directory", path)
 		}
-		if verifyErr := verifyProtectedACL(path); verifyErr == nil {
+		if verifyErr := verifyProtectedACLAccess(path); verifyErr == nil {
 			return nil
 		}
 		return applyProtectedDACL(path, true)
@@ -439,12 +872,81 @@ func SecureMkdirAll(path string, perm os.FileMode) error {
 	} else if err := applyProtectedDACL(path, true); err != nil {
 		return err
 	}
-	return verifyProtectedACL(path)
+	return verifyProtectedACLAccess(path)
+}
+
+func windowsPathWithin(base, candidate string) bool {
+	baseClean := strings.ToLower(filepath.Clean(base))
+	clean := strings.ToLower(filepath.Clean(candidate))
+	if clean == baseClean {
+		return true
+	}
+	return strings.HasPrefix(clean, baseClean+`\`)
+}
+
+func isDedicatedRackontePath(clean string, root string) bool {
+	dedicated := strings.ToLower(filepath.Clean(filepath.Join(root, "Rackonte")))
+	return clean == dedicated || strings.HasPrefix(clean, dedicated+`\`)
+}
+
+// isSharedSystemDirectory reports whether path is a drive root, inside the
+// Windows system subtree (including System32/SysWOW64), or an existing/other
+// directory under Program Files/ProgramData that is not a dedicated Rackonte
+// subtree. SecureWriteFileAtomic refuses to rewrite the DACL/owner of these
+// shared directories when they are not already protected.
+func isSharedSystemDirectory(path string) bool {
+	clean := strings.ToLower(filepath.Clean(path))
+	if volume := filepath.VolumeName(path); volume != "" {
+		root := strings.ToLower(filepath.Clean(volume + `\`))
+		if clean == root {
+			return true
+		}
+	}
+	systemRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+	if systemRoot == "" {
+		systemRoot = strings.TrimSpace(os.Getenv("windir"))
+	}
+	if systemRoot == "" {
+		systemRoot = `C:\Windows`
+	}
+	if windowsPathWithin(systemRoot, clean) {
+		return true
+	}
+	var programRoots []string
+	for _, name := range []string{
+		"ProgramData", "PROGRAMDATA", "ALLUSERSPROFILE",
+		"ProgramFiles", "PROGRAMFILES", "ProgramW6432", "ProgramFiles(x86)",
+	} {
+		if value := strings.TrimSpace(os.Getenv(name)); value != "" {
+			programRoots = append(programRoots, value)
+		}
+	}
+	programRoots = append(programRoots, programDataDir(), programFilesDir())
+	for _, root := range programRoots {
+		if isDedicatedRackontePath(clean, root) {
+			return false
+		}
+		if windowsPathWithin(root, clean) {
+			return true
+		}
+	}
+	for _, name := range []string{"USERPROFILE", "TEMP", "TMP"} {
+		value := strings.TrimSpace(os.Getenv(name))
+		if value == "" {
+			continue
+		}
+		if clean == strings.ToLower(filepath.Clean(value)) {
+			return true
+		}
+	}
+	return false
 }
 
 // SecureWriteFileAtomic writes data to a temporary file inside the protected
 // target directory, applies a protected file DACL before writing, syncs, then
-// replaces the target with ReplaceFileW/MoveFileEx and bounded retries.
+// replaces the target with ReplaceFileW/MoveFileEx and bounded retries. The
+// parent directory is verified to be protected (or created/protected when
+// missing) before any temporary file is created there.
 func SecureWriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := validateProtectedTarget(path, true); err != nil {
 		return err
@@ -458,9 +960,26 @@ func SecureWriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
 			return fmt.Errorf("protected parent %s is not a directory", dir)
 		}
+		if err := RejectReparsePoints(dir); err != nil {
+			return err
+		}
+		if err := verifyProtectedACLAccess(dir); err != nil {
+			if isSharedSystemDirectory(dir) {
+				return fmt.Errorf("refusing to write inside unprotected shared directory %s: %w", dir, err)
+			}
+			if err := applyProtectedDACL(dir, true); err != nil {
+				return fmt.Errorf("protect parent directory %s: %w", dir, err)
+			}
+		}
+		if err := verifyProtectedACLAccess(dir); err != nil {
+			return fmt.Errorf("protected parent directory verification failed: %w", err)
+		}
 	} else if errors.Is(statErr, os.ErrNotExist) {
 		if err := SecureMkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("create directory: %w", err)
+		}
+		if err := verifyProtectedACLAccess(dir); err != nil {
+			return fmt.Errorf("protected parent directory verification failed: %w", err)
 		}
 	} else {
 		return statErr
@@ -475,6 +994,10 @@ func SecureWriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		if attrs&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
 			return fmt.Errorf("refusing to replace directory %s", path)
 		}
+	}
+	var preferredOwner *windows.SID
+	if existingOwner, ownerErr := currentOwner(path); ownerErr == nil {
+		preferredOwner = preferredOwnerForAtomicReplace(path, existingOwner)
 	}
 	temporary, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -505,10 +1028,13 @@ func SecureWriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		_ = os.Remove(temporaryName)
 		return err
 	}
-	// ReplaceFileW preserves the replaced target's DACL. If the old target
-	// had a weaker ACL, the new contents would inherit it, so always re-apply
-	// the protected, path-aware DACL after the swap and verify the result.
-	if err := applyProtectedDACL(path, false); err != nil {
+	// ReplaceFileW preserves the replaced target's DACL, but may adopt the
+	// temporary file's owner. If the old target had a weaker ACL, the new
+	// contents would inherit it, so always re-apply the protected, path-aware
+	// DACL. Only an actual agent-service caller may retain/restore its own
+	// agent SID owner; privileged helpers normalize agent-owned writable files
+	// to a trusted owner instead.
+	if err := applyProtectedDACLWithPreferredOwner(path, false, preferredOwner); err != nil {
 		return fmt.Errorf("protect replaced file: %w", err)
 	}
 	if err := VerifyProtectedFile(path); err != nil {
@@ -910,14 +1436,16 @@ func queryServiceLimited(name string, status ServiceStatus) (ServiceStatus, erro
 	}
 	registryStatus := queryServiceRegistry(status)
 	if configAllowed {
-		status.Binary = registryStatus.Binary
-		status.DisplayName = registryStatus.DisplayName
-		status.Account = registryStatus.Account
-		status.StartType = registryStatus.StartType
-		if status.Binary == "" {
-			if queried, ok := queryServiceConfigBinary(service); ok {
-				status.Binary = queried
-			}
+		if binary, displayName, account, startType, ok := queryServiceConfigDetails(service); ok {
+			status.Binary = binary
+			status.DisplayName = displayName
+			status.Account = account
+			status.StartType = serviceStartTypeName(startType)
+		} else {
+			status.Binary = registryStatus.Binary
+			status.DisplayName = registryStatus.DisplayName
+			status.Account = registryStatus.Account
+			status.StartType = registryStatus.StartType
 		}
 	} else {
 		status.Binary = registryStatus.Binary
@@ -929,7 +1457,7 @@ func queryServiceLimited(name string, status ServiceStatus) (ServiceStatus, erro
 	return status, nil
 }
 
-func queryServiceConfigBinary(service windows.Handle) (string, bool) {
+func queryServiceConfigDetails(service windows.Handle) (binary, displayName, account string, startType uint32, ok bool) {
 	size := uint32(4096)
 	for attempt := 0; attempt < 3; attempt++ {
 		buffer := make([]byte, size)
@@ -937,17 +1465,24 @@ func queryServiceConfigBinary(service windows.Handle) (string, bool) {
 		var needed uint32
 		err := windows.QueryServiceConfig(service, config, uint32(len(buffer)), &needed)
 		if err == nil {
-			if config.BinaryPathName == nil {
-				return "", false
+			if config.BinaryPathName != nil {
+				binary = windows.UTF16PtrToString(config.BinaryPathName)
 			}
-			return windows.UTF16PtrToString(config.BinaryPathName), true
+			if config.DisplayName != nil {
+				displayName = windows.UTF16PtrToString(config.DisplayName)
+			}
+			if config.ServiceStartName != nil {
+				account = windows.UTF16PtrToString(config.ServiceStartName)
+			}
+			startType = config.StartType
+			return binary, displayName, account, startType, true
 		}
 		if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || needed <= size {
-			return "", false
+			return "", "", "", 0, false
 		}
 		size = needed
 	}
-	return "", false
+	return "", "", "", 0, false
 }
 
 func serviceStateNameUint(state uint32) string {

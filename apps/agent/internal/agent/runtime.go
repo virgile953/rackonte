@@ -68,6 +68,7 @@ type Runtime struct {
 	latency        latencyState
 	speedtestID    string
 	speedtestStop  context.CancelCauseFunc
+	speedtestRun   bool
 	iperf3Path     string
 }
 
@@ -299,7 +300,9 @@ func (runtime *Runtime) collectorEnabled(key string) bool {
 }
 
 // dependencyRetryDelay bounds retries of collectors whose optional external
-// dependency is missing. Manual refresh commands bypass this backoff.
+// dependency is missing or inaccessible. Transient-unavailable failures retry
+// at the collector's normal interval instead. Manual refresh commands bypass
+// this backoff.
 const dependencyRetryDelay = 5 * time.Minute
 
 func (runtime *Runtime) collectorBackoffActive(key string) bool {
@@ -435,7 +438,7 @@ func (runtime *Runtime) markUnavailableWithReason(key, detail, reason string) {
 	state.Available = false
 	state.Detail = &detail
 	state.Reason = &reason
-	if reason == protocol.CollectorReasonMissingDependency || reason == protocol.CollectorReasonPermissionDenied || reason == protocol.CollectorReasonTemporarilyUnavailable {
+	if reason == protocol.CollectorReasonMissingDependency || reason == protocol.CollectorReasonPermissionDenied {
 		runtime.retryAfter[key] = time.Now().Add(dependencyRetryDelay)
 	} else {
 		delete(runtime.retryAfter, key)
@@ -464,9 +467,11 @@ func (runtime *Runtime) markFailure(key string, failure error) {
 		runtime.mu.Unlock()
 		return
 	}
-	changed := state.Available || state.LastError == nil || *state.LastError != message || state.Reason == nil || *state.Reason != protocol.CollectorReasonFailed
+	changed := state.Available || state.LastError == nil || *state.LastError != message ||
+		state.Reason == nil || *state.Reason != protocol.CollectorReasonFailed || state.Detail != nil
 	now := runtime.nowMillis()
 	state.Available = false
+	state.Detail = nil
 	state.LastErrorAt = &now
 	state.LastError = &message
 	reason := protocol.CollectorReasonFailed

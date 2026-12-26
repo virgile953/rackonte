@@ -30,6 +30,26 @@ build() {
   CGO_ENABLED=0 GOOS="$platform" GOARCH="$arch" \
     go build -trimpath -buildvcs=false -mod=readonly -ldflags "$ldflags" \
     -o "$output" ./cmd/monitoring-agent
+  magic="$(head -c 4 "$output" | od -An -tx1 | tr -d ' \n')"
+  if [ "$platform" = "windows" ]; then
+    case "$magic" in
+      4d5a*) ;;
+      *)
+        echo "error: $output is not a Windows PE executable (magic $magic)" >&2
+        exit 1
+        ;;
+    esac
+  elif [ "$magic" != "7f454c46" ]; then
+    echo "error: $output is not a Linux ELF executable (magic $magic)" >&2
+    exit 1
+  fi
+  metadata="$(go version -m "$output")"
+  for expected in "GOOS=$platform" "GOARCH=$arch" "CGO_ENABLED=0"; do
+    if ! printf '%s\n' "$metadata" | grep -qF "$expected"; then
+      echo "error: $output Go build metadata is missing $expected" >&2
+      exit 1
+    fi
+  done
   names+=("$(basename "$output")")
 }
 

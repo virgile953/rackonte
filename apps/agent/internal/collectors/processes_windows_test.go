@@ -148,6 +148,115 @@ func TestWindowsProcessesCPUDeltaAndLazyEMA(t *testing.T) {
 	}
 }
 
+func TestWindowsProcessesCPUPercentUsesFullActiveProcessorCount(t *testing.T) {
+	stubWindowsProcessSeams(t)
+	// Simulate a 128-logical-processor Windows host spanning two 64-processor
+	// groups, possibly with a narrow affinity mask where runtime.NumCPU would
+	// report 8 (or a single group's 64). CPU accounting must use the same full
+	// active processor count as the aggregate CPU collector.
+	const activeProcessors = 128
+	const oneSecondTicks = int64(10_000_000)
+	cpuValues := []uint64{1_000, 1_000 + uint64(oneSecondTicks)*activeProcessors}
+	processTicks := []int64{0, oneSecondTicks}
+	sample := 0
+	windowsQueryProcesses = func() ([]windowsProcessEntry, error) {
+		return []windowsProcessEntry{
+			{PID: 20, Name: "worker.exe", Threads: 4, CreateTime: 1000, UserTime: processTicks[sample], WorkingSetBytes: 100},
+		}, nil
+	}
+	windowsQueryProcessImage = func(pid int, expectedCreateTime int64) (string, error) { return "worker.exe", nil }
+	windowsReadSystemCPUTime = func() (uint64, error) {
+		value := cpuValues[sample]
+		sample++
+		return value, nil
+	}
+	windowsReadTotalPhysicalMemory = func() (int64, error) { return 1000, nil }
+	windowsLogicalProcessorCountFn = func() int { return activeProcessors }
+	now := time.UnixMilli(1_000_000)
+	set := &Set{Now: func() time.Time { return now }}
+	if _, err := set.Processes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now = time.UnixMilli(1_001_000)
+	second, err := set.Processes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := second.Processes[0]
+	// One full core for one second against a 128-core system delta is 100%.
+	// A group/affinity-limited count of 64 or 8 would report 50% or 6.25%.
+	if worker.CPUPct == nil || math.Abs(*worker.CPUPct-100) > 0.001 {
+		t.Fatalf("cpu = %v, want 100 on 128 active processors", worker.CPUPct)
+	}
+	if worker.CPULazyPct == nil || math.Abs(*worker.CPULazyPct-100) > 0.001 {
+		t.Fatalf("lazy cpu = %v, want 100", worker.CPULazyPct)
+	}
+}
+
+func TestWindowsProcessesDefaultLogicalCountUsesFullActiveProcessorCount(t *testing.T) {
+	stubWindowsProcessSeams(t)
+	originalQuery := windowsQueryActiveProcessorCount
+	t.Cleanup(func() { windowsQueryActiveProcessorCount = originalQuery })
+	windowsQueryActiveProcessorCount = func(group uint16) int {
+		if group != windowsAllProcessorGroups {
+			t.Fatalf("GetActiveProcessorCount group = 0x%x, want ALL_PROCESSOR_GROUPS", group)
+		}
+		return 128
+	}
+	if got := windowsLogicalProcessorCountFn(); got != 128 {
+		t.Fatalf("default logical processor count = %d, want 128 active processors across all groups", got)
+	}
+}
+
+func TestWindowsProcessesCachesImageLookupPerIncarnation(t *testing.T) {
+	stubWindowsProcessSeams(t)
+	imageCalls := 0
+	entry := windowsProcessEntry{PID: 42, Name: "app.exe", Threads: 2, CreateTime: 5000, UserTime: 10, WorkingSetBytes: 100}
+	windowsQueryProcesses = func() ([]windowsProcessEntry, error) {
+		return []windowsProcessEntry{entry}, nil
+	}
+	windowsQueryProcessImage = func(pid int, expectedCreateTime int64) (string, error) {
+		imageCalls++
+		return "app.exe", nil
+	}
+	windowsReadSystemCPUTime = func() (uint64, error) { return 100, nil }
+	windowsReadTotalPhysicalMemory = func() (int64, error) { return 1000, nil }
+	windowsLogicalProcessorCountFn = func() int { return 2 }
+	now := time.UnixMilli(1_000_000)
+	set := &Set{Now: func() time.Time { return now }}
+	if _, err := set.Processes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(5 * time.Second)
+	second, err := set.Processes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imageCalls != 1 {
+		t.Fatalf("image lookup called %d times for one process incarnation, want 1", imageCalls)
+	}
+	if len(second.Processes) != 1 || second.Processes[0].Name != "app.exe" || second.Processes[0].Command != "app.exe" {
+		t.Fatalf("cached process name = %+v", second.Processes)
+	}
+	// A reused PID with a new creation time must be looked up again and must
+	// not reuse the old cache entry.
+	entry.CreateTime = 9000
+	now = now.Add(5 * time.Second)
+	third, err := set.Processes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imageCalls != 2 {
+		t.Fatalf("image lookup called %d times after PID reuse, want 2", imageCalls)
+	}
+	if len(third.Processes) != 1 || third.Processes[0].Name != "app.exe" {
+		t.Fatalf("reused PID process = %+v", third.Processes)
+	}
+	if len(set.processes.imageCache) != 1 {
+		t.Fatalf("image cache not pruned: %+v", set.processes.imageCache)
+	}
+}
+
 func TestWindowsProcessesWallClockFallbackWhenSystemTimesFail(t *testing.T) {
 	stubWindowsProcessSeams(t)
 	ticks := int64(0)
@@ -175,5 +284,37 @@ func TestWindowsProcessesWallClockFallbackWhenSystemTimesFail(t *testing.T) {
 	}
 	if second.Processes[0].CPUPct == nil || math.Abs(*second.Processes[0].CPUPct-50) > 0.001 {
 		t.Fatalf("wall fallback cpu = %v, want 50", second.Processes[0].CPUPct)
+	}
+}
+
+func TestWindowsProcessesWallClockFallbackUsesFullActiveProcessorCount(t *testing.T) {
+	stubWindowsProcessSeams(t)
+	const activeProcessors = 128
+	const oneSecondTicks = int64(10_000_000)
+	ticks := int64(0)
+	windowsQueryProcesses = func() ([]windowsProcessEntry, error) {
+		return []windowsProcessEntry{
+			{PID: 1, Name: "a.exe", Threads: 1, CreateTime: 1000, UserTime: ticks, WorkingSetBytes: 10},
+		}, nil
+	}
+	windowsQueryProcessImage = func(pid int, expectedCreateTime int64) (string, error) { return "a.exe", nil }
+	windowsReadSystemCPUTime = func() (uint64, error) { return 0, errors.New("unavailable") }
+	windowsReadTotalPhysicalMemory = func() (int64, error) { return 0, nil }
+	windowsLogicalProcessorCountFn = func() int { return activeProcessors }
+	now := time.UnixMilli(1_000_000)
+	set := &Set{Now: func() time.Time { return now }}
+	if _, err := set.Processes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 1000ms wall * 128 active cores = 1,280,000,000 100ns ticks; 64 cores
+	// used for one second => 64 / 128 * 128 * 100 = 6400%.
+	ticks = 64 * oneSecondTicks
+	now = time.UnixMilli(1_001_000)
+	second, err := set.Processes(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Processes[0].CPUPct == nil || math.Abs(*second.Processes[0].CPUPct-6400) > 0.001 {
+		t.Fatalf("wall fallback cpu = %v, want 6400", second.Processes[0].CPUPct)
 	}
 }

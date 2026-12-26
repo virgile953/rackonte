@@ -4,6 +4,8 @@ package updater
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/logging"
@@ -75,6 +77,15 @@ func RunHelperWindowsServiceWithConfig(logger *logging.Logger, configPath string
 		logger = logging.New("info")
 	}
 	service := NewDefaultServiceWithConfig(logger, configPath)
+	if err := service.Paths.Validate(); err != nil {
+		return fmt.Errorf("helper paths invalid: %w", err)
+	}
+	if err := platform.VerifyProtectedDir(filepath.Dir(service.Paths.ConfigPath)); err != nil {
+		return fmt.Errorf("helper config directory is not protected: %w", err)
+	}
+	if err := platform.RejectReparsePoints(service.Paths.ConfigPath); err != nil {
+		return fmt.Errorf("helper config path rejected: %w", err)
+	}
 	handler := &helperHandler{service: service, logger: logger}
 	return svc.Run(platform.HelperServiceName, handler)
 }

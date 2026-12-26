@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -96,17 +97,30 @@ func ClassifyIperf3Error(stderr string, waitError error) *Iperf3Failure {
 	case strings.Contains(lower, "server is busy") ||
 		strings.Contains(lower, "server is currently busy"):
 		return &Iperf3Failure{Code: CodeServerBusy, Detail: detail}
-	case strings.Contains(lower, "connection refused"):
+	case strings.Contains(lower, "connection refused") ||
+		strings.Contains(lower, "actively refused") ||
+		strings.Contains(lower, "wsaeconnrefused"):
 		return &Iperf3Failure{Code: CodeConnectionRefused, Detail: detail}
 	case strings.Contains(lower, "no route to host"),
 		strings.Contains(lower, "network is unreachable"),
-		strings.Contains(lower, "host is unreachable"):
+		strings.Contains(lower, "host is unreachable"),
+		strings.Contains(lower, "host unreachable"),
+		strings.Contains(lower, "network unreachable"),
+		strings.Contains(lower, "unreachable host"),
+		strings.Contains(lower, "unreachable network"),
+		strings.Contains(lower, "destination host unreachable"),
+		strings.Contains(lower, "destination net unreachable"),
+		strings.Contains(lower, "network is down"),
+		strings.Contains(lower, "host is down"):
 		return &Iperf3Failure{Code: CodeHostUnreachable, Detail: detail}
 	case strings.Contains(lower, "name or service not known"),
 		strings.Contains(lower, "nodename nor servname"),
 		strings.Contains(lower, "temporary failure in name resolution"),
 		strings.Contains(lower, "no such host"),
-		strings.Contains(lower, "server misbehaving"):
+		strings.Contains(lower, "server misbehaving"),
+		strings.Contains(lower, "name resolution"),
+		strings.Contains(lower, "getaddrinfo"),
+		strings.Contains(lower, "unknown host"):
 		return &Iperf3Failure{Code: CodeDNSFailure, Detail: detail}
 	case strings.Contains(lower, "authentication") ||
 		strings.Contains(lower, "password") ||
@@ -114,8 +128,19 @@ func ClassifyIperf3Error(stderr string, waitError error) *Iperf3Failure {
 		return &Iperf3Failure{Code: CodeAuthenticationRequired, Detail: detail}
 	case strings.Contains(lower, "timed out") ||
 		strings.Contains(lower, "timeout") ||
-		strings.Contains(lower, "deadline exceeded"):
+		strings.Contains(lower, "deadline exceeded") ||
+		strings.Contains(lower, "did not properly respond") ||
+		strings.Contains(lower, "failed to respond") ||
+		strings.Contains(lower, "semaphore timeout"):
 		return &Iperf3Failure{Code: CodeConnectionTimeout, Detail: detail}
+	case strings.Contains(lower, "invalid argument") ||
+		strings.Contains(lower, "invalid address") ||
+		strings.Contains(lower, "missing port in address") ||
+		strings.Contains(lower, "unknown port") ||
+		strings.Contains(lower, "invalid port") ||
+		strings.Contains(lower, "requested address is not valid") ||
+		strings.Contains(lower, "no such device or address"):
+		return &Iperf3Failure{Code: CodeInvalidConfiguration, Detail: detail}
 	case strings.Contains(lower, "unknown parameter") ||
 		strings.Contains(lower, "unrecognized option") ||
 		strings.Contains(lower, "illegal option") ||
@@ -136,6 +161,34 @@ func ClassifyIperf3Error(stderr string, waitError error) *Iperf3Failure {
 	default:
 		return &Iperf3Failure{Code: CodeUnknownError, Detail: detail}
 	}
+}
+
+// ClassifyConnectionError classifies a TCP dial/connection error from Go's
+// net package or Windows Winsock. It never defaults to CONNECTION_REFUSED for
+// unrelated failures; unrecognized errors remain UNKNOWN_ERROR with detail.
+func ClassifyConnectionError(err error) *Iperf3Failure {
+	if err == nil {
+		return newFailure(CodeUnknownError, "connection failed")
+	}
+	if errors.Is(err, context.Canceled) {
+		return newFailure(CodeCancelled, "speedtest cancelled")
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return newFailure(CodeConnectionTimeout, err.Error())
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return newFailure(CodeDNSFailure, err.Error())
+	}
+	var addrErr *net.AddrError
+	if errors.As(err, &addrErr) {
+		return newFailure(CodeInvalidConfiguration, err.Error())
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return newFailure(CodeConnectionTimeout, err.Error())
+	}
+	return ClassifyIperf3Error("", err)
 }
 
 func contextFailure(ctx context.Context) *Iperf3Failure {

@@ -28,6 +28,60 @@ func testSnapshot() TelemetrySnapshot {
 	}
 }
 
+func TestDiskSampleJSONShape(t *testing.T) {
+	disk := DiskSample{
+		Device:         "sda",
+		ReadBytes:      1024,
+		WriteBytes:     2048,
+		ReadOps:        10,
+		WriteOps:       20,
+		ReadBps:        nil,
+		WriteBps:       nil,
+		UtilizationPct: nil,
+		LatencyMs:      nil,
+		Model:          nil,
+	}
+	raw, err := json.Marshal(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"readIops", "writeIops", "readLatencyMs", "writeLatencyMs", "queueLength",
+	} {
+		value, present := decoded[key]
+		if !present || value != nil {
+			t.Fatalf("disk.%s should be explicit null, got %#v (present=%v)", key, value, present)
+		}
+	}
+
+	readIops, writeIops := 12.5, 34.5
+	readLatency, writeLatency, queue := 1.25, 2.5, 3.75
+	disk.ReadIops = &readIops
+	disk.WriteIops = &writeIops
+	disk.ReadLatencyMs = &readLatency
+	disk.WriteLatencyMs = &writeLatency
+	disk.QueueLength = &queue
+	raw, err = json.Marshal(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roundTrip DiskSample
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrip.ReadIops == nil || *roundTrip.ReadIops != readIops ||
+		roundTrip.WriteIops == nil || *roundTrip.WriteIops != writeIops ||
+		roundTrip.ReadLatencyMs == nil || *roundTrip.ReadLatencyMs != readLatency ||
+		roundTrip.WriteLatencyMs == nil || *roundTrip.WriteLatencyMs != writeLatency ||
+		roundTrip.QueueLength == nil || *roundTrip.QueueLength != queue {
+		t.Fatalf("disk round-trip mismatch: %+v (%s)", roundTrip, raw)
+	}
+}
+
 func TestTelemetryBatchJSONShape(t *testing.T) {
 	message := TelemetryBatchMessage{
 		Type: "telemetry_batch", BootID: "boot", SessionID: "session-1234",

@@ -32,22 +32,34 @@ var windowsDiskModels = struct {
 	models map[string]*string
 }{models: make(map[string]*string)}
 
-// Disks queries native Windows disk performance counters. It never invents
+// Disks queries native Windows disk performance counters. It prefers
+// IOCTL_DISK_PERFORMANCE when accessible and falls back to user-mode PDH
+// PhysicalDisk counters when the ioctl is denied or unsupported (for example
+// under the low-privilege virtual service account). It never invents
 // SMART/health data; model names come from a cached storage descriptor ioctl
 // and are nil when unavailable.
 func (set *Set) Disks() ([]protocol.DiskSample, error) {
-	readings, err := readWindowsDiskReadings()
-	if err != nil {
-		return nil, err
-	}
-	now := set.nowMillis()
 	collector := &set.disk
 	collector.mu.Lock()
 	defer collector.mu.Unlock()
-	if collector.previous == nil {
-		collector.previous = make(map[string]diskCounters)
+	readings, ioctlErr := readWindowsDiskReadings()
+	if ioctlErr == nil && len(readings) > 0 {
+		// IOCTL path is authoritative when it works; release any PDH query
+		// and keep the original IOCTL counter baseline across samples.
+		closeWindowsDiskPDH(set)
+		if collector.previous == nil {
+			collector.previous = make(map[string]diskCounters)
+		}
+		return deriveDiskSamples(set.nowMillis(), readings, collector.previous), nil
 	}
-	return deriveDiskSamples(now, readings, collector.previous), nil
+	samples, pdhErr := set.collectWindowsPDHDiskSamplesLocked()
+	if pdhErr != nil {
+		return nil, combineWindowsDiskErrors(ioctlErr, pdhErr)
+	}
+	// PDH owns its own cumulative baseline; clear any old IOCTL baseline so a
+	// later return to IOCTL starts fresh instead of producing a stale delta.
+	collector.previous = nil
+	return samples, nil
 }
 
 func readWindowsDiskReadings() ([]diskReading, error) {
@@ -93,18 +105,17 @@ func readWindowsDiskReadings() ([]diskReading, error) {
 			writeBytes:   performance.writeBytes,
 			readOps:      performance.readOps,
 			writeOps:     performance.writeOps,
+			readTimeNs:   performance.readTimeNs,
+			writeTimeNs:  performance.writeTimeNs,
 			ioTimeNs:     performance.ioTimeNs,
 			timeReliable: performance.timeReliable,
+			queueLength:  performance.queueLength,
 			model:        model,
 		})
 	}
-	windowsDiskModels.mu.Lock()
-	for device := range windowsDiskModels.models {
-		if _, ok := seen[device]; !ok {
-			delete(windowsDiskModels.models, device)
-		}
+	if len(readings) > 0 {
+		pruneWindowsDiskModels(seen)
 	}
-	windowsDiskModels.mu.Unlock()
 	if len(readings) == 0 {
 		if accessDenied {
 			return nil, PermissionDenied(
@@ -138,6 +149,16 @@ func physicalDriveNumber(device string) int {
 		return 0
 	}
 	return number
+}
+
+func pruneWindowsDiskModels(seen map[string]struct{}) {
+	windowsDiskModels.mu.Lock()
+	for device := range windowsDiskModels.models {
+		if _, ok := seen[device]; !ok {
+			delete(windowsDiskModels.models, device)
+		}
+	}
+	windowsDiskModels.mu.Unlock()
 }
 
 func cachedDiskModel(device string, handle windows.Handle) *string {

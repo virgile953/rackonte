@@ -23,15 +23,34 @@ func HelperInstalled() bool {
 // HelperOperational returns a human-readable reason for the helper status.
 func HelperOperational() (bool, string) {
 	paths := DefaultPaths()
-	if err := paths.Validate(); err != nil {
+	if err := ValidateProtectedHelperPaths(paths); err != nil {
 		return false, "helper paths invalid: " + err.Error()
 	}
-	markerDir := filepath.Dir(paths.UninstallMarker)
-	if err := platform.VerifyProtectedDir(markerDir); err != nil {
-		return false, "uninstall marker directory is not protected: " + err.Error()
+	for _, label := range []struct {
+		name string
+		path string
+	}{
+		{"uninstall marker directory", filepath.Dir(paths.UninstallMarker)},
+		{"update directory", paths.UpdateDir},
+		{"update state directory", filepath.Dir(paths.UpdateState)},
+		{"install directory", platform.InstallDir()},
+	} {
+		if err := platform.VerifyProtectedDir(label.path); err != nil {
+			return false, label.name + " is not protected: " + err.Error()
+		}
 	}
 	if err := platform.RejectReparsePoints(paths.UninstallMarker); err != nil {
 		return false, "uninstall marker path rejected: " + err.Error()
+	}
+	if info, statErr := os.Lstat(HelperStateDir(paths)); statErr == nil {
+		if !info.IsDir() {
+			return false, "helper state path is not a directory"
+		}
+		if err := platform.VerifyProtectedDir(HelperStateDir(paths)); err != nil {
+			return false, "helper state directory is not protected: " + err.Error()
+		}
+	} else if !os.IsNotExist(statErr) {
+		return false, "helper state directory cannot be inspected: " + statErr.Error()
 	}
 	status, err := platform.QueryService(platform.HelperServiceName)
 	if err != nil {
@@ -46,13 +65,15 @@ func HelperOperational() (bool, string) {
 	if status.State != "running" {
 		return false, "helper service is not running (state: " + status.State + ")"
 	}
+	account := strings.TrimSpace(status.Account)
+	if !strings.EqualFold(account, platform.HelperServiceAccountName) && !strings.EqualFold(account, `NT AUTHORITY\SYSTEM`) {
+		return false, "helper service account is not LocalSystem: " + account
+	}
+	configPath, commandErr := validateHelperServiceCommand(status.Binary, platform.InstallBinaryPath())
+	if commandErr != nil {
+		return false, commandErr.Error()
+	}
 	executable := parseServiceExecutable(status.Binary)
-	if executable == "" {
-		return false, "helper service binary path is empty"
-	}
-	if !strings.EqualFold(filepath.Clean(executable), filepath.Clean(platform.InstallBinaryPath())) {
-		return false, "helper service binary path does not match the installed agent"
-	}
 	info, err := os.Stat(executable)
 	if err != nil {
 		return false, "helper service binary is missing: " + err.Error()
@@ -60,11 +81,20 @@ func HelperOperational() (bool, string) {
 	if !info.Mode().IsRegular() || strings.HasSuffix(executable, `\`) {
 		return false, "helper service binary is not a regular file"
 	}
+	if err := platform.RejectReparsePoints(executable); err != nil {
+		return false, "helper service binary path rejected: " + err.Error()
+	}
 	if err := platform.VerifyProtectedFile(executable); err != nil {
 		return false, "helper service binary permissions are not secure: " + err.Error()
 	}
-	if err := platform.VerifyProtectedDir(platform.InstallDir()); err != nil {
-		return false, "install directory permissions are not secure: " + err.Error()
+	if err := platform.RejectReparsePoints(configPath); err != nil {
+		return false, "helper config path rejected: " + err.Error()
+	}
+	if err := platform.VerifyProtectedDir(filepath.Dir(configPath)); err != nil {
+		return false, "helper config directory is not protected: " + err.Error()
+	}
+	if err := platform.VerifyProtectedFile(configPath); err != nil {
+		return false, "helper config file permissions are not secure: " + err.Error()
 	}
 	return true, "helper service is installed and running"
 }

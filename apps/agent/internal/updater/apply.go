@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/logging"
 	"github.com/virgile953/rackonte/apps/agent/internal/platform"
@@ -130,9 +131,9 @@ func ReconcileUpdateWithOps(ctx context.Context, paths Paths, logger *logging.Lo
 	}
 	releaseLock, err := AcquireUpdateLock(paths)
 	if err != nil {
-		if errors.Is(err, ErrUpdateBusy) {
-			return nil
-		}
+		// Surface busy to the helper loop so it does not advance its reconcile
+		// fingerprint and skip a confirmation that lands right after this
+		// attempt. The next short poll retries immediately.
 		return err
 	}
 	defer releaseLock()
@@ -168,7 +169,7 @@ func processUpdateRequestLocked(
 	now := ops.Now().UnixMilli()
 	state := newStateFrom(*previousState, request, "", now)
 
-	failBeforeInstall := func(detail string) error {
+	rejectBeforeInstall := func(cause error, detail string) error {
 		state.State = StateFailed
 		state.Detail = detail
 		state.UpdatedAt = ops.Now().UnixMilli()
@@ -183,7 +184,13 @@ func processUpdateRequestLocked(
 		_ = SaveUpdateState(paths, state)
 		_ = ops.RemoveFile(paths.UpdateRequest)
 		cleanupStagingFiles(paths, ops, false)
+		if cause != nil {
+			return fmt.Errorf("%w: %s", cause, detail)
+		}
 		return fmt.Errorf("%s", detail)
+	}
+	failBeforeInstall := func(detail string) error {
+		return rejectBeforeInstall(nil, detail)
 	}
 
 	cfg, err := ops.LoadConfig(paths.ConfigPath)
@@ -210,18 +217,15 @@ func processUpdateRequestLocked(
 			return failBeforeInstall("unable to compare agent versions")
 		}
 		if relation <= 0 {
-			_ = ops.RemoveFile(paths.UpdateRequest)
-			return fmt.Errorf("%w: target %s is not newer than installed %s", ErrDowngradeRejected, request.Version, installedVersion)
+			return rejectBeforeInstall(ErrDowngradeRejected, fmt.Sprintf("target %s is not newer than installed %s", request.Version, installedVersion))
 		}
 	case OperationRollback:
 		if request.RollbackVersion != installedVersion {
-			_ = ops.RemoveFile(paths.UpdateRequest)
-			return fmt.Errorf("%w: rollbackVersion does not match installed version", ErrDowngradeRejected)
+			return rejectBeforeInstall(ErrDowngradeRejected, "rollbackVersion does not match installed version")
 		}
 		relation, err := CompareSemver(request.Version, installedVersion)
 		if err != nil || relation >= 0 {
-			_ = ops.RemoveFile(paths.UpdateRequest)
-			return fmt.Errorf("%w: rollback target must be older than the installed version", ErrDowngradeRejected)
+			return rejectBeforeInstall(ErrDowngradeRejected, "rollback target must be older than the installed version")
 		}
 		backupMeta, metaErr := loadBackupMetadata(paths, BackupMetadataPath(paths))
 		if metaErr != nil {
@@ -261,6 +265,13 @@ func processUpdateRequestLocked(
 		if freeCheck < needed {
 			return failBeforeInstall("insufficient disk space for update backup and rollback")
 		}
+	}
+	verifiedReplacement, err := snapshotVerifiedStagedArtifact(ops, paths, release.Checksum, release.SizeBytes)
+	if err != nil {
+		return failBeforeInstall("unable to secure verified staged artifact: " + err.Error())
+	}
+	if err := ensureProtectedDir(HelperStateDir(paths)); err != nil {
+		return failBeforeInstall("unable to prepare helper state directory: " + err.Error())
 	}
 
 	if request.NormalizedOperation() == OperationUpdate {
@@ -307,10 +318,13 @@ func processUpdateRequestLocked(
 	if err := ops.StopService(paths.AgentService, DefaultStopTimeout); err != nil {
 		return failAfterStop(paths, ops, &state, "unable to stop agent service: "+err.Error())
 	}
-	if err := ops.ReplaceBinary(paths.InstallBinary, StagedArtifactPath(paths)); err != nil {
+	if err := ops.ReplaceBinary(paths.InstallBinary, verifiedReplacement); err != nil {
 		// The old binary is still in place; best effort to bring the service back.
 		_ = ops.StartService(paths.AgentService, DefaultStopTimeout)
 		return failAfterStop(paths, ops, &state, "unable to replace agent binary: "+err.Error())
+	}
+	if err := verifyFileIntegrity(paths.InstallBinary, release.Checksum, release.SizeBytes); err != nil {
+		return handleInstallFailure(ctx, paths, logger, ops, &state, request, "replaced binary failed integrity verification: "+err.Error())
 	}
 
 	state.State = StateRestarting
@@ -323,15 +337,27 @@ func processUpdateRequestLocked(
 }
 
 func startAndVerifyInstalled(ctx context.Context, paths Paths, logger *logging.Logger, ops UpdateOps, state *UpdateState, request UpdateRequest) error {
+	// Remove any stale confirmation from a previous request before persisting
+	// awaiting_confirmation, then write that durable state BEFORE starting the
+	// new agent service. The restarted agent's first announcement can therefore
+	// report awaiting_confirmation instead of racing the helper's state write
+	// and reporting restarting forever.
+	_ = ops.RemoveFile(ConfirmationPath(paths))
+	state.State = StateAwaitingConfirmation
+	state.Detail = "waiting for server confirmation"
+	state.UpdatedAt = ops.Now().UnixMilli()
+	if err := SaveUpdateState(paths, *state); err != nil {
+		return err
+	}
 	if err := ops.StartService(paths.AgentService, DefaultStopTimeout); err != nil {
 		return handleInstallFailure(ctx, paths, logger, ops, state, request, "agent service failed to start: "+err.Error())
 	}
 	if err := ops.VerifyLocal(ctx, paths.InstallBinary, request.Version); err != nil {
 		return handleInstallFailure(ctx, paths, logger, ops, state, request, "new agent version failed local verification: "+err.Error())
 	}
-	_ = ops.RemoveFile(ConfirmationPath(paths))
-	state.State = StateAwaitingConfirmation
-	state.Detail = "waiting for server confirmation"
+	// The restarted agent may already have written its server-handshake
+	// confirmation while local verification was running; preserve it and only
+	// refresh the awaiting_confirmation timestamp.
 	state.UpdatedAt = ops.Now().UnixMilli()
 	return SaveUpdateState(paths, *state)
 }
@@ -361,6 +387,16 @@ func failAfterStop(paths Paths, ops UpdateOps, state *UpdateState, detail string
 }
 
 func rollbackUpdate(ctx context.Context, paths Paths, logger *logging.Logger, ops UpdateOps, state *UpdateState, reason string) error {
+	backupMeta, backupErr := loadBackupMetadata(paths, BackupMetadataPath(paths))
+	if backupErr != nil {
+		return finishFailed(paths, ops, state, "rollback aborted: retained backup metadata unavailable: "+backupErr.Error())
+	}
+	if backupMeta.Version != state.PreviousVersion {
+		return finishFailed(paths, ops, state, "rollback aborted: retained backup version does not match installed previous version")
+	}
+	if err := verifyFileIntegrity(BackupArtifactPath(paths), backupMeta.Checksum, backupMeta.SizeBytes); err != nil {
+		return finishFailed(paths, ops, state, "rollback aborted: retained backup failed integrity verification: "+err.Error())
+	}
 	state.State = StateRollingBack
 	state.RollbackAttempted = true
 	state.Detail = truncateDetail("rolling back: " + reason)
@@ -371,6 +407,9 @@ func rollbackUpdate(ctx context.Context, paths Paths, logger *logging.Logger, op
 	_ = ops.StopService(paths.AgentService, DefaultStopTimeout)
 	if err := ops.ReplaceBinary(paths.InstallBinary, BackupArtifactPath(paths)); err != nil {
 		return finishFailed(paths, ops, state, "rollback restore failed: "+err.Error())
+	}
+	if err := verifyFileIntegrity(paths.InstallBinary, backupMeta.Checksum, backupMeta.SizeBytes); err != nil {
+		return finishFailed(paths, ops, state, "rolled back binary failed integrity verification: "+err.Error())
 	}
 	if err := ops.StartService(paths.AgentService, DefaultStopTimeout); err != nil {
 		return finishFailed(paths, ops, state, "previous agent service failed to start during rollback: "+err.Error())
@@ -400,12 +439,21 @@ func rollbackUpdate(ctx context.Context, paths Paths, logger *logging.Logger, op
 
 func failRollbackOperation(ctx context.Context, paths Paths, logger *logging.Logger, ops UpdateOps, state *UpdateState, reason string) error {
 	logger.Warn("explicit agent rollback failed", map[string]any{"requestId": state.RequestID, "reason": reason})
+	state.State = StateRollingBack
+	state.RollbackAttempted = true
+	state.Detail = truncateDetail("rolling back failed rollback: " + reason)
+	state.UpdatedAt = ops.Now().UnixMilli()
+	if err := SaveUpdateState(paths, *state); err != nil {
+		return finishFailed(paths, ops, state, "rollback failed and recovery state could not be persisted: "+err.Error())
+	}
 	_ = ops.StopService(paths.AgentService, DefaultStopTimeout)
 	restored := false
 	if safety, err := loadSafetyMetadata(paths); err == nil {
 		if err := verifyFileIntegrity(SafetyArtifactPath(paths), safety.Checksum, safety.SizeBytes); err == nil {
 			if err := ops.ReplaceBinary(paths.InstallBinary, SafetyArtifactPath(paths)); err == nil {
-				restored = true
+				if err := verifyFileIntegrity(paths.InstallBinary, safety.Checksum, safety.SizeBytes); err == nil {
+					restored = true
+				}
 			}
 		}
 	}
@@ -450,6 +498,28 @@ func reconcileLocked(ctx context.Context, paths Paths, logger *logging.Logger, o
 	case StateRollingBack:
 		return recoverInterruptedRollback(ctx, paths, logger, ops, state)
 	case StateAwaitingConfirmation:
+		if state.UpdatedAt > 0 {
+			timeoutMs := int64(DefaultConfirmationTimeout / time.Millisecond)
+			if now := ops.Now().UnixMilli(); now-state.UpdatedAt >= timeoutMs {
+				detail := fmt.Sprintf("server confirmation timed out after %s; version %s remains installed and the retained backup is available for explicit rollback", DefaultConfirmationTimeout, state.Version)
+				state.State = StateFailed
+				state.Detail = truncateDetail(detail)
+				state.UpdatedAt = ops.Now().UnixMilli()
+				appendHistory(state, StateHistory{
+					RequestID: state.RequestID,
+					Operation: state.Operation,
+					State:     StateFailed,
+					Version:   state.Version,
+					Detail:    truncateDetail(detail),
+					At:        state.UpdatedAt,
+				})
+				if err := SaveUpdateState(paths, *state); err != nil {
+					return err
+				}
+				cleanupStagingFiles(paths, ops, false)
+				return nil
+			}
+		}
 		confirmation, err := readConfirmation(paths)
 		if err != nil {
 			return nil
@@ -509,12 +579,31 @@ func recoverInterruptedRollback(ctx context.Context, paths Paths, logger *loggin
 }
 
 func restoreBackupAfterInterruption(ctx context.Context, paths Paths, ops UpdateOps, state *UpdateState) error {
-	_ = ops.StopService(paths.AgentService, DefaultStopTimeout)
+	backupMeta, backupErr := loadBackupMetadata(paths, BackupMetadataPath(paths))
+	if backupErr != nil {
+		return finishFailed(paths, ops, state, "interrupted update rollback restore failed: backup metadata unavailable: "+backupErr.Error())
+	}
+	if backupMeta.Version != state.PreviousVersion {
+		return finishFailed(paths, ops, state, "interrupted update rollback restore failed: backup version mismatch")
+	}
+	if err := verifyFileIntegrity(BackupArtifactPath(paths), backupMeta.Checksum, backupMeta.SizeBytes); err != nil {
+		return finishFailed(paths, ops, state, "interrupted update rollback restore failed: backup integrity check failed: "+err.Error())
+	}
+	if err := ops.StopService(paths.AgentService, DefaultStopTimeout); err != nil {
+		return finishFailed(paths, ops, state, "interrupted update rollback restore failed while stopping agent service: "+err.Error())
+	}
 	if err := ops.ReplaceBinary(paths.InstallBinary, BackupArtifactPath(paths)); err != nil {
 		return finishFailed(paths, ops, state, "interrupted update rollback restore failed: "+err.Error())
 	}
-	_ = ops.StartService(paths.AgentService, DefaultStopTimeout)
-	_ = ops.VerifyLocal(ctx, paths.InstallBinary, state.PreviousVersion)
+	if err := verifyFileIntegrity(paths.InstallBinary, backupMeta.Checksum, backupMeta.SizeBytes); err != nil {
+		return finishFailed(paths, ops, state, "interrupted update rollback restore failed: restored binary integrity check failed: "+err.Error())
+	}
+	if err := ops.StartService(paths.AgentService, DefaultStopTimeout); err != nil {
+		return finishFailed(paths, ops, state, "previous version "+state.PreviousVersion+" restored but agent service failed to start during interrupted update recovery: "+err.Error())
+	}
+	if err := ops.VerifyLocal(ctx, paths.InstallBinary, state.PreviousVersion); err != nil {
+		return finishFailed(paths, ops, state, "previous version "+state.PreviousVersion+" restored but failed local verification during interrupted update recovery: "+err.Error())
+	}
 	detail := truncateDetail("update interrupted; previous version " + state.PreviousVersion + " restored")
 	state.State = StateRolledBack
 	state.RollbackAttempted = true
@@ -536,23 +625,44 @@ func restoreBackupAfterInterruption(ctx context.Context, paths Paths, ops Update
 }
 
 func restoreSafetyAfterInterruption(ctx context.Context, paths Paths, ops UpdateOps, state *UpdateState) error {
-	_ = ops.StopService(paths.AgentService, DefaultStopTimeout)
 	restored := false
-	if err := ops.ReplaceBinary(paths.InstallBinary, SafetyArtifactPath(paths)); err == nil {
-		restored = true
+	expectedVersion := state.PreviousVersion
+	restoreDetail := ""
+	if safety, err := loadSafetyMetadata(paths); err == nil {
+		expectedVersion = safety.Version
+		if err := verifyFileIntegrity(SafetyArtifactPath(paths), safety.Checksum, safety.SizeBytes); err != nil {
+			restoreDetail = "safety backup integrity verification failed: " + err.Error()
+		} else if err := ops.StopService(paths.AgentService, DefaultStopTimeout); err != nil {
+			restoreDetail = "unable to stop agent service: " + err.Error()
+		} else if err := ops.ReplaceBinary(paths.InstallBinary, SafetyArtifactPath(paths)); err != nil {
+			restoreDetail = "unable to restore safety binary: " + err.Error()
+		} else if err := verifyFileIntegrity(paths.InstallBinary, safety.Checksum, safety.SizeBytes); err != nil {
+			restoreDetail = "restored safety binary integrity check failed: " + err.Error()
+		} else {
+			restored = true
+		}
 	} else if hash, _, hashErr := hashFile(paths.InstallBinary); hashErr == nil && state.PreviousVersion != "" {
 		// The previous binary may already be in place if the interruption
-		// happened after replacement.
+		// happened after replacement and the safety metadata was removed.
 		restored = hash != state.Checksum
+		if !restored {
+			restoreDetail = "previous binary could not be identified"
+		}
+	} else {
+		restoreDetail = "safety backup metadata unavailable and installed binary could not be verified"
 	}
 	if restored {
-		_ = ops.StartService(paths.AgentService, DefaultStopTimeout)
-		_ = ops.VerifyLocal(ctx, paths.InstallBinary, state.PreviousVersion+"")
+		if err := ops.StartService(paths.AgentService, DefaultStopTimeout); err != nil {
+			return finishFailed(paths, ops, state, "rollback interrupted; previous binary "+expectedVersion+" restored but agent service failed to start: "+err.Error())
+		}
+		if err := ops.VerifyLocal(ctx, paths.InstallBinary, expectedVersion); err != nil {
+			return finishFailed(paths, ops, state, "rollback interrupted; previous binary "+expectedVersion+" restored but failed local verification: "+err.Error())
+		}
+		restoreDetail = "previous binary restored"
+	} else if restoreDetail == "" {
+		restoreDetail = "manual intervention required"
 	}
-	detail := "rollback interrupted; previous binary restored"
-	if !restored {
-		detail = "rollback interrupted; manual intervention required"
-	}
+	detail := "rollback interrupted; " + restoreDetail
 	return finishFailed(paths, ops, state, detail)
 }
 
@@ -602,6 +712,7 @@ func cleanupStagingFiles(paths Paths, ops UpdateOps, _ bool) {
 	for _, path := range []string{
 		StagedArtifactPath(paths),
 		StagedMetadataPath(paths),
+		VerifiedStagedPath(paths),
 		SafetyArtifactPath(paths),
 		SafetyMetadataPath(paths),
 		ConfirmationPath(paths),
@@ -614,6 +725,7 @@ func cleanupStaleStaging(paths Paths, ops UpdateOps, keepConfirmation bool) {
 	for _, path := range []string{
 		StagedArtifactPath(paths),
 		StagedMetadataPath(paths),
+		VerifiedStagedPath(paths),
 		SafetyArtifactPath(paths),
 		SafetyMetadataPath(paths),
 	} {
@@ -736,7 +848,7 @@ func StageArtifactFromVerifiedSource(paths Paths, sourcePath, expectedChecksum s
 
 // RemoveStagedFiles cleans staging files after a pre-request failure.
 func RemoveStagedFiles(paths Paths) {
-	for _, path := range []string{StagedArtifactPath(paths), StagedMetadataPath(paths), ConfirmationPath(paths)} {
+	for _, path := range []string{StagedArtifactPath(paths), StagedMetadataPath(paths), VerifiedStagedPath(paths), ConfirmationPath(paths)} {
 		_ = removeFixedFile(path)
 	}
 }

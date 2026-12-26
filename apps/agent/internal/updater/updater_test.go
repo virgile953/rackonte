@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -102,14 +103,19 @@ func TestPathsValidateRequiresFixedBasenames(t *testing.T) {
 }
 
 func tempPathsForValidation() Paths {
+	root := filepath.Join(os.TempDir(), "rackonte-agent-validation")
+	executableName := "monitoring-agent"
+	if runtime.GOOS == "windows" {
+		executableName += ".exe"
+	}
 	return Paths{
-		ConfigPath:      "/tmp/config/agent.json",
-		DataDir:         "/tmp/data",
-		InstallBinary:   "/tmp/install/monitoring-agent",
-		UpdateDir:       "/tmp/data/updates",
-		UpdateRequest:   "/tmp/data/state/update-request.json",
-		UpdateState:     "/tmp/data/state/update-state.json",
-		UninstallMarker: "/tmp/data/uninstall-request",
+		ConfigPath:      filepath.Join(root, "config", "agent.json"),
+		DataDir:         filepath.Join(root, "data"),
+		InstallBinary:   filepath.Join(root, "install", executableName),
+		UpdateDir:       filepath.Join(root, "data", "updates"),
+		UpdateRequest:   filepath.Join(root, "data", "state", "update-request.json"),
+		UpdateState:     filepath.Join(root, "data", "state", "update-state.json"),
+		UninstallMarker: filepath.Join(root, "data", "uninstall-request"),
 		HelperService:   "RackonteAgentUpdater",
 		AgentService:    "RackonteAgent",
 	}
@@ -345,20 +351,21 @@ func TestServiceProcessesUpdateRequestThroughHandler(t *testing.T) {
 	}
 }
 
-func TestPolicyCheckAllowsMissingConfigAndRejectsUnreadable(t *testing.T) {
+func TestPolicyCheckFailsClosedOnMissingOrUnreadableConfig(t *testing.T) {
 	paths, _ := tempPaths(t)
 	if err := os.Remove(paths.ConfigPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckUninstallPolicy(paths, Operations{LoadConfig: func(string) (config.Config, error) {
+	err := CheckUninstallPolicy(paths, Operations{LoadConfig: func(string) (config.Config, error) {
 		return config.Config{}, os.ErrNotExist
-	}}); err != nil {
-		t.Fatalf("missing config should be allowed: %v", err)
+	}})
+	if !errors.Is(err, ErrConfigUnverifiable) {
+		t.Fatalf("missing config must fail closed with ErrConfigUnverifiable, got %v", err)
 	}
 	if err := writePlatformFile(paths.ConfigPath, []byte("not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := CheckUninstallPolicy(paths, Operations{LoadConfig: func(string) (config.Config, error) {
+	err = CheckUninstallPolicy(paths, Operations{LoadConfig: func(string) (config.Config, error) {
 		return config.Config{}, errors.New("corrupt")
 	}})
 	if !errors.Is(err, ErrConfigUnverifiable) {

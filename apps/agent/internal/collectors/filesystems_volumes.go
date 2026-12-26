@@ -29,25 +29,34 @@ const defaultVolumeProbeTimeout = 2 * time.Second
 const volumeProbeCooldown = 10 * time.Minute
 
 // volumeProbeTracker prevents re-spawning a goroutine for a volume whose probe
-// has already timed out. Blocking Windows volume calls cannot be cancelled, so
+// is still blocked. Blocking Windows volume calls cannot be cancelled, so
 // retrying a hung volume every collection interval would leak goroutines and
-// threads. Timed-out volumes are skipped for a cooldown period.
+// threads. Timed-out volumes are skipped for a cooldown period, and an
+// in-flight entry keeps the volume quarantined permanently until the original
+// ProbeVolume call actually returns.
 type volumeProbeTracker struct {
 	mu       sync.Mutex
 	skip     map[string]time.Time
+	inFlight map[string]chan struct{}
 	now      func() time.Time
 	cooldown time.Duration
 }
 
 func newVolumeProbeTracker() *volumeProbeTracker {
-	return &volumeProbeTracker{skip: make(map[string]time.Time), now: time.Now, cooldown: volumeProbeCooldown}
+	return &volumeProbeTracker{
+		skip:     make(map[string]time.Time),
+		inFlight: make(map[string]chan struct{}),
+		now:      time.Now,
+		cooldown: volumeProbeCooldown,
+	}
 }
 
 var defaultVolumeProbeTracker = newVolumeProbeTracker()
 
-func (tracker *volumeProbeTracker) isSkipped(key string) bool {
-	tracker.mu.Lock()
-	defer tracker.mu.Unlock()
+func (tracker *volumeProbeTracker) isSkippedLocked(key string) bool {
+	if _, running := tracker.inFlight[key]; running {
+		return true
+	}
 	until, ok := tracker.skip[key]
 	if !ok {
 		return false
@@ -59,8 +68,42 @@ func (tracker *volumeProbeTracker) isSkipped(key string) bool {
 	return true
 }
 
+func (tracker *volumeProbeTracker) isSkipped(key string) bool {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	return tracker.isSkippedLocked(key)
+}
+
+// beginProbe atomically reserves an in-flight slot for key unless the volume
+// is quarantined or a prior probe for the same key is still blocked. The
+// returned channel is closed when the probe goroutine finishes.
+func (tracker *volumeProbeTracker) beginProbe(key string) (chan struct{}, bool) {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	if tracker.inFlight == nil {
+		tracker.inFlight = make(map[string]chan struct{})
+	}
+	if tracker.isSkippedLocked(key) {
+		return nil, false
+	}
+	completion := make(chan struct{})
+	tracker.inFlight[key] = completion
+	return completion, true
+}
+
+func (tracker *volumeProbeTracker) finishProbe(key string, completion chan struct{}) {
+	tracker.mu.Lock()
+	if running, ok := tracker.inFlight[key]; ok && running == completion {
+		delete(tracker.inFlight, key)
+	}
+	tracker.mu.Unlock()
+}
+
 func (tracker *volumeProbeTracker) markHung(key string) {
 	tracker.mu.Lock()
+	if tracker.skip == nil {
+		tracker.skip = make(map[string]time.Time)
+	}
 	tracker.skip[key] = tracker.now().Add(tracker.cooldown)
 	tracker.mu.Unlock()
 }
@@ -133,6 +176,20 @@ func normalizeVolumeMount(path string) string {
 	return trimmed
 }
 
+// volumeProbeRoot returns the Win32 volume-root path used for probing. The
+// volume APIs require a trailing backslash on root paths (including mounted
+// folders), while display mounts keep folder paths without one.
+func volumeProbeRoot(mount string) string {
+	normalized := normalizeVolumeMount(mount)
+	if normalized == "" {
+		return ""
+	}
+	if strings.HasSuffix(normalized, `\`) || strings.HasSuffix(normalized, `/`) {
+		return normalized
+	}
+	return normalized + `\`
+}
+
 // chooseVolumeMount prefers a drive letter root for a volume, then a mounted
 // folder path, and finally the volume GUID path for volumes without either.
 func chooseVolumeMount(volume volumeDescriptor) string {
@@ -184,7 +241,14 @@ func shouldSkipVolume(volume volumeDescriptor) bool {
 	return false
 }
 
-func probeVolumeWithTimeout(ctx context.Context, provider volumeProvider, volume volumeDescriptor, timeout time.Duration) (volumeInfo, error) {
+func probeVolumeWithTimeout(
+	ctx context.Context,
+	provider volumeProvider,
+	volume volumeDescriptor,
+	timeout time.Duration,
+	completion chan struct{},
+	onComplete func(),
+) (volumeInfo, error) {
 	if timeout <= 0 {
 		timeout = defaultVolumeProbeTimeout
 	}
@@ -194,8 +258,14 @@ func probeVolumeWithTimeout(ctx context.Context, provider volumeProvider, volume
 	}
 	responseChannel := make(chan response, 1)
 	go func() {
-		info, err := provider.ProbeVolume(volume)
-		responseChannel <- response{info: info, err: err}
+		info, probeErr := provider.ProbeVolume(volume)
+		if onComplete != nil {
+			onComplete()
+		}
+		if completion != nil {
+			close(completion)
+		}
+		responseChannel <- response{info: info, err: probeErr}
 	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -213,8 +283,15 @@ func probeVolumeWithTimeout(ctx context.Context, provider volumeProvider, volume
 // probe with a timeout, and skips inaccessible/locked/empty volumes instead of
 // fabricating capacity. It does not assume a 1:1 disk-to-volume mapping.
 func collectFilesystemsFromVolumes(ctx context.Context, provider volumeProvider, perVolumeTimeout time.Duration) ([]protocol.FilesystemSample, error) {
+	return collectFilesystemsFromVolumesWithTracker(ctx, provider, perVolumeTimeout, defaultVolumeProbeTracker)
+}
+
+func collectFilesystemsFromVolumesWithTracker(ctx context.Context, provider volumeProvider, perVolumeTimeout time.Duration, tracker *volumeProbeTracker) ([]protocol.FilesystemSample, error) {
 	if provider == nil {
 		return nil, errors.New("nil volume provider")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	volumes, err := provider.ListVolumes()
 	if err != nil {
@@ -235,21 +312,31 @@ func collectFilesystemsFromVolumes(ctx context.Context, provider volumeProvider,
 		if probeKey == "" {
 			probeKey = strings.ToLower(mount)
 		}
-		if defaultVolumeProbeTracker.isSkipped(probeKey) {
+		completion, started := tracker.beginProbe(probeKey)
+		if !started {
 			continue
 		}
-		info, probeErr := probeVolumeWithTimeout(ctx, provider, volume, perVolumeTimeout)
+		info, probeErr := probeVolumeWithTimeout(ctx, provider, volume, perVolumeTimeout, completion, func() {
+			tracker.finishProbe(probeKey, completion)
+		})
 		if probeErr != nil {
-			if errors.Is(probeErr, context.DeadlineExceeded) && ctx.Err() == nil {
-				defaultVolumeProbeTracker.markHung(probeKey)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				// The collector context ended while the probe was still
+				// running. Keep its in-flight slot until ProbeVolume returns
+				// so later collections cannot spawn a duplicate, but do not
+				// quarantine the volume for an outer cancellation/deadline.
+				return nil, ctxErr
+			}
+			if errors.Is(probeErr, context.DeadlineExceeded) {
+				tracker.markHung(probeKey)
 			} else {
-				defaultVolumeProbeTracker.clear(probeKey)
+				tracker.clear(probeKey)
 			}
 			// Locked BitLocker volumes, empty optical media, disconnected
 			// devices and permission errors are skipped gracefully.
 			continue
 		}
-		defaultVolumeProbeTracker.clear(probeKey)
+		tracker.clear(probeKey)
 		if info.TotalBytes <= 0 {
 			continue
 		}

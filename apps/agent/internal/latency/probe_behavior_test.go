@@ -211,6 +211,11 @@ func TestRunICMPAttemptsRespectsShortDeadlineAndCancellation(t *testing.T) {
 
 func TestTailscaleInjectedCommandFixture(t *testing.T) {
 	fixedNow := time.UnixMilli(1_700_000_000_000)
+	trustedPath := "/trusted/tailscale.exe"
+	expectedPath := trustedPath
+	if absolute, err := filepath.Abs(trustedPath); err == nil {
+		expectedPath = absolute
+	}
 	var gotPath string
 	var gotArgs []string
 	var gotDeadline time.Duration
@@ -220,7 +225,7 @@ func TestTailscaleInjectedCommandFixture(t *testing.T) {
 			if name != "tailscale" {
 				t.Fatalf("unexpected lookup %q", name)
 			}
-			return "/trusted/tailscale.exe", nil
+			return trustedPath, nil
 		},
 		RunCommand: func(ctx context.Context, path string, args ...string) ([]byte, error) {
 			gotPath = path
@@ -236,8 +241,8 @@ func TestTailscaleInjectedCommandFixture(t *testing.T) {
 		TargetMachineID: "machine-123", Transport: "tailscale", Method: "tailscale",
 		Address: "100.64.0.2", IntervalSeconds: 60,
 	})
-	if gotPath != "/trusted/tailscale.exe" {
-		t.Fatalf("path = %q", gotPath)
+	if gotPath != expectedPath {
+		t.Fatalf("path = %q, want %q", gotPath, expectedPath)
 	}
 	if strings.Join(gotArgs, " ") != "ping --c 3 100.64.0.2" {
 		t.Fatalf("args = %v", gotArgs)
@@ -384,6 +389,10 @@ func TestTCPProbePartialLoss(t *testing.T) {
 }
 
 func TestExecutableDiscoveryHelpers(t *testing.T) {
+	previousVerify := verifyDiscoveredExecutable
+	t.Cleanup(func() { verifyDiscoveredExecutable = previousVerify })
+	verifyDiscoveredExecutable = func(string) error { return nil }
+
 	base := t.TempDir()
 	trusted := filepath.Join(base, "dir with space", "ipërf")
 	if err := os.MkdirAll(trusted, 0o755); err != nil {
@@ -407,6 +416,11 @@ func TestExecutableDiscoveryHelpers(t *testing.T) {
 	dirs := executableSearchDirs(pathEnv, string(os.PathListSeparator))
 	if len(dirs) != 1 || dirs[0] != trusted {
 		t.Fatalf("dirs = %#v", dirs)
+	}
+
+	verifyDiscoveredExecutable = func(string) error { return errors.New("untrusted executable ACL") }
+	if found := findExecutableInTrustedDirs([]string{trusted}, []string{"iperf3.exe"}); found != "" {
+		t.Fatalf("untrusted executable must be skipped: %q", found)
 	}
 }
 

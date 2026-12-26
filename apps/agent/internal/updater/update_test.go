@@ -589,6 +589,212 @@ func TestUpdateLifecycleAwaitConfirmationFinalizeAndReplayRejection(t *testing.T
 	}
 }
 
+func TestHelperPersistsAwaitingConfirmationBeforeRestartAndKeepsEarlyConfirmation(t *testing.T) {
+	key := newTestSigningKey(t)
+	withTrustedKeys(t, key.pem)
+	paths, _ := updateTestPaths(t)
+	host := newFakeUpdateHost()
+	host.running = true
+	target := newTestRelease(t, "0.9.0", []byte("0.9.0"))
+	request := UpdateRequest{
+		RequestID: "update-request-confirm-race",
+		Version:   target.version,
+		Platform:  UpdatePlatform,
+		Arch:      UpdateArch,
+		Checksum:  target.checksum,
+	}
+	stageUpdate(t, paths, key, target, request)
+	// A stale confirmation from a previous request must be cleared before the
+	// new awaiting_confirmation state is persisted.
+	if err := writePlatformFile(ConfirmationPath(paths), []byte(`{"requestId":"update-request-old","version":"0.8.0","confirmedAt":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ops := host.ops()
+	originalStart := ops.StartService
+	started := false
+	ops.StartService = func(name string, timeout time.Duration) error {
+		started = true
+		state := loadState(t, paths)
+		if state.State != StateAwaitingConfirmation {
+			return fmt.Errorf("service started before awaiting_confirmation persisted: state=%s", state.State)
+		}
+		if _, err := os.Stat(ConfirmationPath(paths)); !os.IsNotExist(err) {
+			return fmt.Errorf("stale confirmation file was not removed before restart: %v", err)
+		}
+		// Simulate the restarted agent announcing awaiting_confirmation,
+		// receiving hello and writing its confirmation while VerifyLocal runs.
+		payload, err := json.Marshal(Confirmation{
+			RequestID:   request.RequestID,
+			Version:     target.version,
+			ConfirmedAt: time.Now().UnixMilli(),
+		})
+		if err != nil {
+			return err
+		}
+		payload = append(payload, '\n')
+		if err := platformSecureWriteFileAtomic(ConfirmationPath(paths), payload, 0o600); err != nil {
+			return err
+		}
+		return originalStart(name, timeout)
+	}
+	if err := HandleUpdateRequestWithOps(context.Background(), paths, logging.New("error"), ops); err != nil {
+		t.Fatalf("HandleUpdateRequestWithOps: %v", err)
+	}
+	if !started {
+		t.Fatal("service start was not invoked")
+	}
+	if state := loadState(t, paths); state.State != StateAwaitingConfirmation {
+		t.Fatalf("state = %q, want awaiting_confirmation", state.State)
+	}
+	// Local verification must not delete the new agent's early confirmation.
+	if _, err := os.Stat(ConfirmationPath(paths)); err != nil {
+		t.Fatalf("early server confirmation file was removed: %v", err)
+	}
+	if err := ReconcileUpdateWithOps(context.Background(), paths, logging.New("error"), host.ops()); err != nil {
+		t.Fatalf("ReconcileUpdateWithOps: %v", err)
+	}
+	if state := loadState(t, paths); state.State != StateCompleted {
+		t.Fatalf("state after reconcile = %q, want completed", state.State)
+	}
+}
+
+func TestHelperFinalizesAwaitingConfirmationPromptlyAndAcceptsFollowupRollback(t *testing.T) {
+	key := newTestSigningKey(t)
+	withTrustedKeys(t, key.pem)
+	paths, _ := updateTestPaths(t)
+	host := newFakeUpdateHost()
+	host.running = true
+	target := newTestRelease(t, "0.9.0", []byte("0.9.0"))
+	oldRelease := newTestRelease(t, "0.8.0", []byte("0.8.0"))
+	request := UpdateRequest{
+		RequestID: "update-request-followup-update",
+		Version:   target.version,
+		Platform:  UpdatePlatform,
+		Arch:      UpdateArch,
+		Checksum:  target.checksum,
+	}
+	stageUpdate(t, paths, key, target, request)
+	confirmErr := make(chan error, 4)
+	service := &Service{
+		Paths:  paths,
+		Logger: logging.New("error"),
+		Ops:    Operations{ServiceExists: func(string) bool { return false }},
+		UpdateHandler: func(ctx context.Context, p Paths, l *logging.Logger) error {
+			if err := HandleUpdateRequestWithOps(ctx, p, l, host.ops()); err != nil {
+				return err
+			}
+			state, existed, err := LoadUpdateState(p)
+			if err == nil && existed && state.State == StateAwaitingConfirmation {
+				version := state.Version
+				go func() {
+					// The real restarted agent writes the confirmation file
+					// immediately after the server hello (the helper releases
+					// its update lock when the handler returns).
+					time.Sleep(30 * time.Millisecond)
+					confirmErr <- ConfirmAfterServerHandshake(p, version)
+				}()
+			}
+			return nil
+		},
+		ReconcileHandler: func(ctx context.Context, p Paths, l *logging.Logger) error {
+			return ReconcileUpdateWithOps(ctx, p, l, host.ops())
+		},
+	}
+	if _, err := service.processOnce(context.Background()); err != nil {
+		t.Fatalf("service.processOnce update: %v", err)
+	}
+	select {
+	case err := <-confirmErr:
+		if err != nil {
+			t.Fatalf("confirm after handshake: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("simulated agent confirmation was not recorded")
+	}
+	if state := loadState(t, paths); state.State != StateCompleted {
+		t.Fatalf("helper did not promptly finalize awaiting_confirmation -> completed: %q", state.State)
+	}
+	if _, err := os.Stat(ConfirmationPath(paths)); !os.IsNotExist(err) {
+		t.Fatalf("confirmation not cleaned after finalize: %v", err)
+	}
+
+	// Same-request replay remains idempotently rejected after completion.
+	replayPayload, _ := json.Marshal(request)
+	if err := WriteUpdateRequest(paths, replayPayload); err != nil {
+		t.Fatal(err)
+	}
+	if err := HandleUpdateRequestWithOps(context.Background(), paths, logging.New("error"), host.ops()); !errors.Is(err, ErrDuplicateUpdate) {
+		t.Fatalf("same-request replay expected ErrDuplicateUpdate, got %v", err)
+	}
+	if state := loadState(t, paths); state.State != StateCompleted {
+		t.Fatalf("duplicate replay changed completed state to %q", state.State)
+	}
+
+	// A brand new explicit rollback request is accepted immediately once the
+	// previous update state is terminal, without manual reconcile/restart.
+	rollbackRequest := UpdateRequest{
+		RequestID:       "update-request-followup-rollback",
+		Version:         oldRelease.version,
+		Platform:        UpdatePlatform,
+		Arch:            UpdateArch,
+		Checksum:        oldRelease.checksum,
+		Operation:       OperationRollback,
+		RollbackVersion: target.version,
+	}
+	stageUpdate(t, paths, key, oldRelease, rollbackRequest)
+	if _, err := service.processOnce(context.Background()); err != nil {
+		t.Fatalf("service.processOnce rollback: %v", err)
+	}
+	select {
+	case err := <-confirmErr:
+		if err != nil {
+			t.Fatalf("confirm rollback after handshake: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("simulated rollback confirmation was not recorded")
+	}
+	state := loadState(t, paths)
+	if state.Operation != OperationRollback || state.State != StateRolledBack {
+		t.Fatalf("follow-up rollback state = %+v, want rolled_back rollback", state)
+	}
+	if got := readInstalled(t, paths); got != "0.8.0" {
+		t.Fatalf("installed after follow-up rollback = %q, want 0.8.0", got)
+	}
+}
+
+func TestHelperFastPollsWhileAwaitingConfirmation(t *testing.T) {
+	paths, _ := updateTestPaths(t)
+	if err := SaveUpdateState(paths, UpdateState{
+		SchemaVersion:   UpdateStateSchemaVersion,
+		RequestID:       "update-request-fastpoll",
+		Operation:       OperationUpdate,
+		State:           StateAwaitingConfirmation,
+		Version:         "0.9.0",
+		PreviousVersion: "0.8.0",
+		UpdatedAt:       1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := &Service{Paths: paths, PollInterval: time.Second}
+	if got := service.nextPollInterval(time.Second); got != DefaultConfirmationPollInterval {
+		t.Fatalf("awaiting_confirmation poll interval = %s, want %s", got, DefaultConfirmationPollInterval)
+	}
+	if err := SaveUpdateState(paths, UpdateState{
+		SchemaVersion:   UpdateStateSchemaVersion,
+		RequestID:       "update-request-fastpoll",
+		Operation:       OperationUpdate,
+		State:           StateCompleted,
+		Version:         "0.9.0",
+		PreviousVersion: "0.8.0",
+		UpdatedAt:       2,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := service.nextPollInterval(time.Second); got != time.Second {
+		t.Fatalf("terminal poll interval = %s, want normal poll interval", got)
+	}
+}
+
 func TestHelperProcessesAgentStagedVerifyingStateHandoff(t *testing.T) {
 	key := newTestSigningKey(t)
 	withTrustedKeys(t, key.pem)
@@ -961,6 +1167,75 @@ func TestExplicitRollbackOperationRestoresRetainedKnownGood(t *testing.T) {
 	}
 }
 
+func TestExplicitRollbackPersistsAwaitingConfirmationBeforeRestart(t *testing.T) {
+	key := newTestSigningKey(t)
+	withTrustedKeys(t, key.pem)
+	paths, _ := updateTestPaths(t)
+	host := newFakeUpdateHost()
+	host.running = true
+	oldRelease := newTestRelease(t, "0.8.0", []byte("0.8.0"))
+	newRelease := newTestRelease(t, "0.9.0", []byte("0.9.0"))
+	updateRequest := UpdateRequest{
+		RequestID: "update-request-rollback-awake-base",
+		Version:   newRelease.version,
+		Platform:  UpdatePlatform,
+		Arch:      UpdateArch,
+		Checksum:  newRelease.checksum,
+	}
+	stageUpdate(t, paths, key, newRelease, updateRequest)
+	if err := HandleUpdateRequestWithOps(context.Background(), paths, logging.New("error"), host.ops()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ConfirmAfterServerHandshake(paths, "0.9.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReconcileUpdateWithOps(context.Background(), paths, logging.New("error"), host.ops()); err != nil {
+		t.Fatal(err)
+	}
+	rollbackRequest := UpdateRequest{
+		RequestID:       "update-request-rollback-awake",
+		Version:         oldRelease.version,
+		Platform:        UpdatePlatform,
+		Arch:            UpdateArch,
+		Checksum:        oldRelease.checksum,
+		Operation:       OperationRollback,
+		RollbackVersion: "0.9.0",
+	}
+	stageUpdate(t, paths, key, oldRelease, rollbackRequest)
+	ops := host.ops()
+	originalStart := ops.StartService
+	rollbackStartSeen := false
+	ops.StartService = func(name string, timeout time.Duration) error {
+		state := loadState(t, paths)
+		if state.Operation == OperationRollback {
+			rollbackStartSeen = true
+			if state.State != StateAwaitingConfirmation {
+				return fmt.Errorf("rollback service started before awaiting_confirmation persisted: state=%s", state.State)
+			}
+		}
+		return originalStart(name, timeout)
+	}
+	if err := HandleUpdateRequestWithOps(context.Background(), paths, logging.New("error"), ops); err != nil {
+		t.Fatalf("explicit rollback apply failed: %v", err)
+	}
+	if !rollbackStartSeen {
+		t.Fatal("rollback service start was not observed")
+	}
+	state := loadState(t, paths)
+	if state.State != StateAwaitingConfirmation || state.Operation != OperationRollback {
+		t.Fatalf("state = %+v, want awaiting_confirmation for rollback", state)
+	}
+	if err := ConfirmAfterServerHandshake(paths, "0.8.0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReconcileUpdateWithOps(context.Background(), paths, logging.New("error"), host.ops()); err != nil {
+		t.Fatal(err)
+	}
+	if state = loadState(t, paths); state.State != StateRolledBack {
+		t.Fatalf("state = %q, want rolled_back", state.State)
+	}
+}
+
 func TestRollbackOperationFailureRestoresCurrentBinaryAndNeverLoops(t *testing.T) {
 	key := newTestSigningKey(t)
 	withTrustedKeys(t, key.pem)
@@ -1077,6 +1352,11 @@ func TestCrashRecoveryAndCorruptState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := writePlatformFile(BackupArtifactPath(paths2), []byte("0.8.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveBackupMetadata(paths2, BackupMetadata{
+		SchemaVersion: 1, Version: "0.8.0", Checksum: oldRelease.checksum, SizeBytes: 5, SavedAt: 1, RequestID: "update-request-crash2",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := SaveUpdateState(paths2, UpdateState{

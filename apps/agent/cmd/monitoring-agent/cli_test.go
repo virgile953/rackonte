@@ -34,6 +34,29 @@ func TestParseCLI(t *testing.T) {
 	if options.command != "enroll" || options.serverURL != "https://agents.example.test" {
 		t.Fatalf("parsed = %+v", options)
 	}
+	options, err = parseCLI([]string{"enroll", "--replace-identity"})
+	if err != nil || options.command != "enroll" || !options.replaceIdentity {
+		t.Fatalf("recovery parsed = %+v, %v", options, err)
+	}
+	if code := run([]string{"status", "--replace-identity", "--config", "/tmp/agent.json"}); code != 2 {
+		t.Fatalf("non-enroll replace exit = %d, want 2", code)
+	}
+}
+
+func TestEnrollReplaceCLIRequiresExistingIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.json")
+	if code := runEnrollWithOptions(path, "http://127.0.0.1:1", true, strings.NewReader("enr_recovery_token_12345\n"), &strings.Builder{}); code != 1 {
+		t.Fatalf("missing config recovery exit = %d, want 1", code)
+	}
+	cfg := config.Defaults()
+	cfg.ServerURL = "http://127.0.0.1:1"
+	cfg.EnrollmentToken = "enr_placeholder_token_12345"
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if code := runEnrollWithOptions(path, "http://127.0.0.1:1", true, strings.NewReader("enr_recovery_token_12345\n"), &strings.Builder{}); code != 1 {
+		t.Fatalf("un-enrolled config recovery exit = %d, want 1", code)
+	}
 }
 
 func TestParseCLIRejectsTokenArguments(t *testing.T) {

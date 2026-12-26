@@ -131,7 +131,11 @@ func (nativeVolumeProvider) ProbeVolume(volume volumeDescriptor) (volumeInfo, er
 	if mount == "" {
 		return volumeInfo{}, errors.New("volume has no mount path")
 	}
-	rootPtr := windows.StringToUTF16Ptr(mount)
+	probeRoot := volumeProbeRoot(mount)
+	if probeRoot == "" {
+		return volumeInfo{}, errors.New("volume has no probe root")
+	}
+	rootPtr := windows.StringToUTF16Ptr(probeRoot)
 	var freeAvailable, totalBytes, totalFreeBytes uint64
 	if err := windows.GetDiskFreeSpaceEx(rootPtr, &freeAvailable, &totalBytes, &totalFreeBytes); err != nil {
 		return volumeInfo{}, err

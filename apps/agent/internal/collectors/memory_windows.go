@@ -97,7 +97,7 @@ func readWindowsGlobalMemoryStatus() (windowsMemoryStatusEx, error) {
 	status := windowsMemoryStatusEx{Length: uint32(unsafe.Sizeof(windowsMemoryStatusEx{}))}
 	result, _, callErr := memoryProcGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status)))
 	if result == 0 {
-		if callErr != nil {
+		if callErr != nil && callErr != windows.ERROR_SUCCESS {
 			return windowsMemoryStatusEx{}, fmt.Errorf("GlobalMemoryStatusEx failed: %w", callErr)
 		}
 		return windowsMemoryStatusEx{}, collectorError("GlobalMemoryStatusEx failed")
@@ -109,7 +109,7 @@ func (windowsNativeMemoryProvider) PerformanceInfo() (windowsPerformanceInfo, er
 	info := windowsPerformanceInformation{CB: uint32(unsafe.Sizeof(windowsPerformanceInformation{}))}
 	result, _, callErr := memoryProcGetPerformanceInfo.Call(uintptr(unsafe.Pointer(&info)), uintptr(info.CB))
 	if result == 0 {
-		if callErr != nil {
+		if callErr != nil && callErr != windows.ERROR_SUCCESS {
 			return windowsPerformanceInfo{}, fmt.Errorf("GetPerformanceInfo failed: %w", callErr)
 		}
 		return windowsPerformanceInfo{}, collectorError("GetPerformanceInfo failed")

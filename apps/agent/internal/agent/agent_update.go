@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,16 +31,22 @@ const (
 
 // Injectable seams for tests and capability verification.
 var (
-	agentUpdatePlatformOS      = platform.Name
-	agentUpdateHostArch        = platform.NormalizedArch
-	agentUpdateHelperStatus    = updater.HelperOperational
-	agentUpdateTrustedKeys     = updater.HasTrustedReleaseKeys
-	fixedAgentUpdatePaths      = updater.DefaultPaths
-	agentUpdateCurrentVersion  = func() string { return buildinfo.Version }
-	agentUpdateFreeDisk        = updater.FreeDiskBytes
-	agentUpdateNowMillis       = func() int64 { return time.Now().UnixMilli() }
-	newAgentUpdateHTTPClientFn = defaultAgentUpdateHTTPClient
+	agentUpdatePlatformOS              = platform.Name
+	agentUpdateHostArch                = platform.NormalizedArch
+	agentUpdateHelperStatus            = updater.HelperOperational
+	agentUpdateTrustedKeys             = updater.HasTrustedReleaseKeys
+	fixedAgentUpdatePaths              = updater.DefaultPaths
+	agentUpdateCurrentVersion          = func() string { return buildinfo.Version }
+	agentUpdateFreeDisk                = updater.FreeDiskBytes
+	agentUpdateNowMillis               = func() int64 { return time.Now().UnixMilli() }
+	newAgentUpdateHTTPClientFn         = defaultAgentUpdateHTTPClient
+	agentUpdateStateWaitTimeout        = 15 * time.Second
+	agentUpdateStatePollDelay          = 50 * time.Millisecond
+	agentUpdateFinalizationWaitTimeout = 5 * time.Second
+	agentUpdateFinalizationPollDelay   = 25 * time.Millisecond
 )
+
+var errAgentUpdateAwaitingFinalization = errors.New("previous agent update awaits helper finalization")
 
 // agentUpdateOperational reports whether this host can truthfully advertise
 // agent_update.v1: Windows amd64, privileged helper installed/operational,
@@ -115,10 +122,36 @@ func (runtime *Runtime) handleAgentUpdateCommand(
 	if err != nil {
 		return nil, err
 	}
-	defer releaseLock()
-
-	if err := runtime.ensureNoActiveAgentUpdate(paths, request); err != nil {
-		return nil, err
+	releaseHeld := true
+	defer func() {
+		if releaseHeld && releaseLock != nil {
+			releaseLock()
+		}
+	}()
+	for attempt := 0; ; attempt++ {
+		ensureErr := runtime.ensureNoActiveAgentUpdate(paths, request)
+		if ensureErr == nil {
+			break
+		}
+		if !errors.Is(ensureErr, errAgentUpdateAwaitingFinalization) || attempt > 0 {
+			return nil, ensureErr
+		}
+		// The preceding update's server handshake is already durably recorded
+		// (confirmation file matches helper state), but the privileged helper
+		// has not yet flipped awaiting_confirmation -> completed. Release the
+		// update lock and give the helper a bounded chance to finalize so a
+		// rapid follow-up update/rollback is accepted without allowing unsafe
+		// concurrent installs.
+		releaseHeld = false
+		releaseLock()
+		if waitErr := runtime.waitForAwaitingConfirmationFinalization(ctx, paths); waitErr != nil {
+			return nil, waitErr
+		}
+		releaseLock, err = updater.AcquireUpdateLock(paths)
+		if err != nil {
+			return nil, err
+		}
+		releaseHeld = true
 	}
 
 	state := updater.UpdateState{
@@ -166,6 +199,7 @@ func (runtime *Runtime) handleAgentUpdateCommand(
 		return failRequest(fmt.Errorf("invalid server URL"))
 	}
 	client := newAgentUpdateHTTPClientFn(*cfg)
+	defer client.CloseIdleConnections()
 	metadataRaw, err := downloadAgentUpdateMetadata(ctx, client, base, cfg.Credential, request.RequestID)
 	if err != nil {
 		return failRequest(err)
@@ -235,6 +269,9 @@ func (runtime *Runtime) ensureNoActiveAgentUpdate(paths updater.Paths, request u
 			}
 		}
 		if updater.IsActiveState(state.State) {
+			if state.State == updater.StateAwaitingConfirmation && updater.ConfirmationRecordedFor(paths, state) {
+				return errAgentUpdateAwaitingFinalization
+			}
 			return fmt.Errorf("another agent update is already in progress")
 		}
 	}
@@ -245,6 +282,41 @@ func (runtime *Runtime) ensureNoActiveAgentUpdate(paths updater.Paths, request u
 	}
 	_ = runtime
 	return nil
+}
+
+func (runtime *Runtime) waitForAwaitingConfirmationFinalization(ctx context.Context, paths updater.Paths) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	deadline := time.Now().Add(agentUpdateFinalizationWaitTimeout)
+	var lastReadErr error
+	for {
+		state, existed, err := updater.LoadUpdateState(paths)
+		if err != nil {
+			// The Windows helper replaces update-state.json atomically. A read
+			// racing with that replace can observe a transient absence or partial
+			// file; keep polling until the helper finishes or the wait expires.
+			lastReadErr = err
+		} else {
+			lastReadErr = nil
+			if !existed || state.State != updater.StateAwaitingConfirmation {
+				return nil
+			}
+		}
+		if !time.Now().Before(deadline) {
+			if lastReadErr != nil {
+				return fmt.Errorf("durable update state is unreadable or corrupt: %w", lastReadErr)
+			}
+			return fmt.Errorf("previous agent update confirmation is still being finalized by the helper; retry the update command")
+		}
+		timer := time.NewTimer(agentUpdateFinalizationPollDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 func validateAgentUpdateVersionPolicy(request updater.UpdateRequest, currentVersion string) error {
@@ -398,18 +470,126 @@ func (runtime *Runtime) buildAgentUpdateAnnouncement() *protocol.AgentUpdateAnno
 	}
 }
 
+func isHelperTransientUpdateState(state string) bool {
+	switch state {
+	case updater.StateInstalling, updater.StateRestarting, updater.StateRollingBack:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitForStableAgentUpdateState prevents a restarted agent from announcing a
+// transient helper state (installing/restarting/rolling_back) to the server
+// before the helper persists awaiting_confirmation or a terminal rollback
+// state. The server sees the stable durable state on the first announcement
+// and can reconcile and confirm the job immediately.
+func (runtime *Runtime) waitForStableAgentUpdateState() {
+	if agentUpdatePlatformOS() != protocol.PlatformWindows {
+		return
+	}
+	paths := fixedAgentUpdatePaths()
+	deadline := time.Now().Add(agentUpdateStateWaitTimeout)
+	waitLogged := false
+	for {
+		state, existed, err := updater.LoadUpdateState(paths)
+		if err != nil || !existed || !isHelperTransientUpdateState(state.State) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			runtime.log.Warn("agent update state remained transient before announcement", map[string]any{
+				"requestId": state.RequestID,
+				"state":     state.State,
+			})
+			return
+		}
+		if !waitLogged {
+			waitLogged = true
+			runtime.log.Info("waiting for privileged helper update transition before announcement", map[string]any{
+				"requestId": state.RequestID,
+				"state":     state.State,
+			})
+		}
+		timer := time.NewTimer(agentUpdateStatePollDelay)
+		if runtime.rootCtx != nil {
+			select {
+			case <-runtime.rootCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		} else {
+			<-timer.C
+		}
+		if runtime.stopping.Load() {
+			return
+		}
+	}
+}
+
 func (runtime *Runtime) confirmAgentUpdateAfterHandshake() {
 	if agentUpdatePlatformOS() != protocol.PlatformWindows {
 		return
 	}
 	paths := fixedAgentUpdatePaths()
 	report := updater.ReadUpdateReport(paths)
-	if report == nil || report.State != updater.StateAwaitingConfirmation {
+	if report == nil {
 		// Never take the helper update lock (or create its protected state
 		// directory) during ordinary foreground runs without a pending update.
 		return
 	}
+	if report.State != updater.StateAwaitingConfirmation {
+		if isHelperTransientUpdateState(report.State) {
+			go runtime.confirmAgentUpdateWhenStable(paths, report.RequestID, report.Version)
+		}
+		return
+	}
 	if err := updater.ConfirmAfterServerHandshake(paths, agentUpdateCurrentVersion()); err != nil {
 		runtime.log.Warn("agent update confirmation unavailable", map[string]any{"error": shared.TruncateBytes(err.Error(), 200)})
+		go runtime.confirmAgentUpdateWhenStable(paths, report.RequestID, report.Version)
+	}
+}
+
+func (runtime *Runtime) confirmAgentUpdateWhenStable(paths updater.Paths, requestID, version string) {
+	deadline := time.Now().Add(2 * time.Minute)
+	warned := false
+	for {
+		if runtime.stopping.Load() {
+			return
+		}
+		state, existed, err := updater.LoadUpdateState(paths)
+		if err != nil || !existed || state.RequestID != requestID || state.Version != version {
+			return
+		}
+		if state.State == updater.StateAwaitingConfirmation {
+			currentVersion := agentUpdateCurrentVersion()
+			if currentVersion != version {
+				return
+			}
+			if err := updater.ConfirmAfterServerHandshake(paths, currentVersion); err == nil {
+				if _, statErr := os.Stat(updater.ConfirmationPath(paths)); statErr == nil {
+					return
+				}
+			} else if !errors.Is(err, updater.ErrUpdateBusy) && !warned {
+				warned = true
+				runtime.log.Warn("agent update confirmation unavailable; retrying", map[string]any{"error": shared.TruncateBytes(err.Error(), 200)})
+			}
+		} else if !isHelperTransientUpdateState(state.State) {
+			return
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		if runtime.rootCtx != nil {
+			select {
+			case <-runtime.rootCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		} else {
+			<-timer.C
+		}
 	}
 }

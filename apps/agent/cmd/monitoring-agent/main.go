@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -65,14 +66,17 @@ func helpText() string {
 Usage: rackonte-agent [--config PATH] [--version] [--check-config]
        rackonte-agent run [--config PATH]
        rackonte-agent service install|start|stop|restart|status|uninstall [--purge] [--config PATH]
+       rackonte-agent service install --allow-localsystem-fallback [--config PATH]
        rackonte-agent doctor [--json] [--config PATH]
-       rackonte-agent enroll [--server-url URL] [--config PATH]
+       rackonte-agent enroll [--replace-identity] [--server-url URL] [--config PATH]
 
 Commands:
   run                     Run the agent in the foreground (default).
   service <action>        Manage the native Windows service (RackonteAgent) and helper.
   doctor                  Print non-sensitive diagnostics (config, service, connectivity, dependencies).
   enroll                  Enroll using an enrollment token read from stdin (never from arguments).
+                          --replace-identity explicitly permits credential recovery for an
+                          already-enrolled config using a machine-bound recovery token.
 
 Options:
   --config PATH           Agent configuration file.
@@ -80,18 +84,27 @@ Options:
   --version               Print the agent version.
   --json                  Machine-readable output (doctor).
   --purge                 With service uninstall, also remove config and local data.
+  --allow-localsystem-fallback
+                          With service install, explicitly allow falling back to
+                          LocalSystem if NT SERVICE\RackonteAgent cannot be registered
+                          (default: fail with a diagnostic instead of escalating).
   --help                  Show this help.`
 }
 
 type cliOptions struct {
-	command     string
-	positional  []string
-	checkConfig bool
-	jsonOutput  bool
-	purge       bool
-	serverURL   string
-	version     bool
-	help        bool
+	command         string
+	positional      []string
+	checkConfig     bool
+	jsonOutput      bool
+	purge           bool
+	serverURL       string
+	replaceIdentity bool
+	version         bool
+	help            bool
+	// allowLocalSystemFallback is an explicit administrator opt-in required
+	// before service install may use LocalSystem instead of the low-privilege
+	// virtual service account.
+	allowLocalSystemFallback bool
 }
 
 // parseCLI scans flags and subcommands. --config is parsed by
@@ -111,6 +124,10 @@ func parseCLI(args []string) (cliOptions, error) {
 			options.jsonOutput = true
 		case arg == "--purge" || arg == "-purge":
 			options.purge = true
+		case arg == allowLocalSystemFallbackFlag || arg == "-allow-localsystem-fallback":
+			options.allowLocalSystemFallback = true
+		case arg == "--replace-identity" || arg == "-replace-identity":
+			options.replaceIdentity = true
 		case arg == "--config" || arg == "-config":
 			if index+1 >= len(args) {
 				return options, fmt.Errorf("%s requires a path", arg)
@@ -162,6 +179,10 @@ func run(args []string) int {
 		fmt.Println(helpText())
 		return 0
 	}
+	if options.replaceIdentity && options.command != "enroll" {
+		fmt.Fprintln(os.Stderr, "Rackonte Agent: --replace-identity is only valid with enroll")
+		return 2
+	}
 	path, err := config.PathFromArgs(args)
 	if err != nil {
 		logger := logging.New("info")
@@ -192,11 +213,23 @@ func run(args []string) int {
 			fmt.Fprintln(os.Stderr, "Usage: rackonte-agent service install|start|stop|restart|status|uninstall [--purge]")
 			return 2
 		}
-		return runServiceCommand(options.positional[0], options.positional[1:], options.purge, path)
+		if options.allowLocalSystemFallback && options.positional[0] != "install" {
+			fmt.Fprintln(os.Stderr, "Rackonte Agent: --allow-localsystem-fallback is only valid with service install")
+			return 2
+		}
+		if options.allowLocalSystemFallback && runtime.GOOS != "windows" {
+			fmt.Fprintln(os.Stderr, "Rackonte Agent: LocalSystem service fallback is only supported on Windows")
+			return 2
+		}
+		previousFallback := serviceInstallAllowLocalSystemFallback
+		serviceInstallAllowLocalSystemFallback = options.allowLocalSystemFallback
+		code := runServiceCommand(options.positional[0], options.positional[1:], options.purge, path)
+		serviceInstallAllowLocalSystemFallback = previousFallback
+		return code
 	case "doctor":
 		return runDoctor(path, options.jsonOutput, os.Stdout)
 	case "enroll":
-		return runEnroll(path, options.serverURL, os.Stdin, os.Stdout)
+		return runEnrollWithOptions(path, options.serverURL, options.replaceIdentity, os.Stdin, os.Stdout)
 	default:
 		fmt.Fprintf(os.Stderr, "Rackonte Agent: unknown command %q\n", options.command)
 		fmt.Fprintln(os.Stderr, helpText())
@@ -280,6 +313,10 @@ func runAgentWithContext(
 }
 
 func runEnroll(path, serverURL string, stdin io.Reader, stdout io.Writer) int {
+	return runEnrollWithOptions(path, serverURL, false, stdin, stdout)
+}
+
+func runEnrollWithOptions(path, serverURL string, replaceIdentity bool, stdin io.Reader, stdout io.Writer) int {
 	trimmedURL := strings.TrimSpace(serverURL)
 	info, statErr := os.Stat(path)
 	configExists := statErr == nil && !info.IsDir()
@@ -291,14 +328,22 @@ func runEnroll(path, serverURL string, stdin io.Reader, stdout io.Writer) int {
 			return 1
 		}
 		cfg = loaded
-		if cfg.MachineID != "" && cfg.Credential != "" {
-			fmt.Fprintln(os.Stderr, "Enrollment failed: agent is already enrolled; refusing to overwrite local identity")
+		if cfg.MachineID != "" && cfg.Credential != "" && !replaceIdentity {
+			fmt.Fprintln(os.Stderr, "Enrollment failed: agent is already enrolled; use --replace-identity with a machine-bound recovery token to replace credentials")
 			return 1
 		}
-		if trimmedURL != "" {
+		if replaceIdentity && (cfg.MachineID == "" || cfg.Credential == "") {
+			fmt.Fprintln(os.Stderr, "Enrollment failed: --replace-identity requires an existing enrolled configuration")
+			return 1
+		}
+		if trimmedURL != "" && !replaceIdentity {
 			cfg.ServerURL = trimmedURL
 		}
 	} else {
+		if replaceIdentity {
+			fmt.Fprintln(os.Stderr, "Enrollment failed: --replace-identity requires an existing enrolled configuration")
+			return 1
+		}
 		if trimmedURL == "" {
 			fmt.Fprintln(os.Stderr, "Enrollment failed: configuration not found; provide --server-url or run the installer")
 			return 1
@@ -331,7 +376,12 @@ func runEnroll(path, serverURL string, stdin io.Reader, stdout io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	enrolled, err := enrollment.Enroll(ctx, cfg, path)
+	var enrolled config.Config
+	if replaceIdentity {
+		enrolled, err = enrollment.EnrollReplace(ctx, cfg, path)
+	} else {
+		enrolled, err = enrollment.Enroll(ctx, cfg, path)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Enrollment failed: %v\n", err)
 		return 1

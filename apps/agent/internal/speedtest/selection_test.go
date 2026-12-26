@@ -274,3 +274,19 @@ func TestNormalizePortListCompacts(t *testing.T) {
 		t.Fatalf("normalized = %q", got)
 	}
 }
+
+func TestRunExternalMeasuredTransferOutlivesSelectionDeadline(t *testing.T) {
+	port := tcpTestPort(t)
+	script := `sleep 0.4
+` + successIperf3Output
+	options := selectionOptions(fakeIperf3(t, script), candidate("one", port))
+	options.Direction = DirectionDownload
+	options.SelectionDeadline = 150 * time.Millisecond
+	result := RunExternal(context.Background(), options, nil)
+	if result.Status != StatusComplete {
+		t.Fatalf("status = %s (%s / %s)", result.Status, result.ErrorCode, result.Error)
+	}
+	if result.DownloadMbps == nil || *result.DownloadMbps != 105 {
+		t.Fatalf("download = %v", result.DownloadMbps)
+	}
+}

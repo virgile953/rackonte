@@ -1,6 +1,7 @@
 package speedtest
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,10 @@ import (
 )
 
 func TestFindRegularExecutableHandlesSpacesUnicodeAndRelativeDirs(t *testing.T) {
+	previousVerify := verifyDiscoveredExecutable
+	t.Cleanup(func() { verifyDiscoveredExecutable = previousVerify })
+	verifyDiscoveredExecutable = func(string) error { return nil }
+
 	base := t.TempDir()
 	trusted := filepath.Join(base, "dir with space", "ipërf")
 	if err := os.MkdirAll(trusted, 0o755); err != nil {
@@ -30,6 +35,11 @@ func TestFindRegularExecutableHandlesSpacesUnicodeAndRelativeDirs(t *testing.T) 
 	}
 	if found := findRegularExecutable([]string{filepath.Join(base, "missing")}, []string{"iperf3.exe"}); found != "" {
 		t.Fatalf("unexpected match: %q", found)
+	}
+
+	verifyDiscoveredExecutable = func(string) error { return errors.New("untrusted executable ACL") }
+	if found := findRegularExecutable([]string{trusted}, []string{"iperf3.exe"}); found != "" {
+		t.Fatalf("untrusted executable must be skipped: %q", found)
 	}
 }
 

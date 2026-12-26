@@ -18,6 +18,10 @@ import (
 )
 
 func TestWindowsTailscaleTrustedDirectoryDiscovery(t *testing.T) {
+	previousVerify := verifyDiscoveredExecutable
+	t.Cleanup(func() { verifyDiscoveredExecutable = previousVerify })
+	verifyDiscoveredExecutable = func(string) error { return nil }
+
 	base := t.TempDir()
 	programFiles := filepath.Join(base, "Program Files")
 	tailscaleDir := filepath.Join(programFiles, "Tailscale")
@@ -63,6 +67,10 @@ func TestWindowsTailscaleTrustedDirectoryDiscovery(t *testing.T) {
 }
 
 func TestWindowsPathDiscoveryIgnoresCurrentDirectory(t *testing.T) {
+	previousVerify := verifyDiscoveredExecutable
+	t.Cleanup(func() { verifyDiscoveredExecutable = previousVerify })
+	verifyDiscoveredExecutable = func(string) error { return nil }
+
 	currentDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(currentDir, "tailscale.exe"), []byte("fake"), 0o755); err != nil {
 		t.Fatal(err)

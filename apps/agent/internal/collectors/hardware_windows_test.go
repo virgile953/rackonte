@@ -4,6 +4,7 @@ package collectors
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -62,5 +63,20 @@ func TestWindowsNativeHardwareCollectorSmoke(t *testing.T) {
 	summary := HardwareSummary(inventory)
 	if summary.CPUModel == nil || *summary.CPUModel == "" {
 		t.Fatalf("summary cpu model = %+v", summary.CPUModel)
+	}
+}
+
+func TestWindowsHardwareStorageBusTypeNVMeConstant(t *testing.T) {
+	if hardwareStorageBusTypeNVMe != 17 {
+		t.Fatalf("hardwareStorageBusTypeNVMe = %d, want 17 (BusTypeNvme; 16 is BusTypeSpaces)", hardwareStorageBusTypeNVMe)
+	}
+}
+
+func TestWindowsHardwareRespectsCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	set := &Set{}
+	if _, err := set.Hardware(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Hardware error = %v, want context.Canceled", err)
 	}
 }

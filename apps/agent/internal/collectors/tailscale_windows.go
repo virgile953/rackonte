@@ -43,13 +43,15 @@ func runHiddenCommandContext(ctx context.Context, timeout time.Duration, name st
 func defaultFindTailscaleExecutable() (string, error) {
 	for _, directory := range tailscaleWindowsProgramDirs(os.Getenv) {
 		candidate := strings.TrimRight(directory, `\/`) + `\tailscale.exe`
-		if info, err := tailscaleStatFile(candidate); err == nil && info.Mode().IsRegular() {
+		if info, err := tailscaleStatFile(candidate); err == nil && info.Mode().IsRegular() &&
+			verifyDiscoveredExecutable(candidate) == nil {
 			return candidate, nil
 		}
 	}
 	found, err := tailscaleLookPath("tailscale.exe")
 	if err == nil && found != "" {
-		if info, statErr := tailscaleStatFile(found); statErr == nil && info.Mode().IsRegular() {
+		if info, statErr := tailscaleStatFile(found); statErr == nil && info.Mode().IsRegular() &&
+			verifyDiscoveredExecutable(found) == nil {
 			if abs, absErr := filepath.Abs(found); absErr == nil {
 				return abs, nil
 			}

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -426,6 +427,236 @@ func TestAgentUpdateConfirmAfterHandshakeWritesFixedConfirmation(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"requestId":"update-request-0005"`) {
 		t.Fatalf("unexpected confirmation: %s", raw)
+	}
+}
+
+func TestAgentWaitsForStableHelperUpdateStateBeforeAnnouncement(t *testing.T) {
+	paths := agentUpdateTestPaths(t)
+	withAgentUpdateSeams(t, paths, "0.9.0", true)
+	oldTimeout, oldPoll := agentUpdateStateWaitTimeout, agentUpdateStatePollDelay
+	agentUpdateStateWaitTimeout = 2 * time.Second
+	agentUpdateStatePollDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		agentUpdateStateWaitTimeout = oldTimeout
+		agentUpdateStatePollDelay = oldPoll
+	})
+	initial := updater.UpdateState{
+		SchemaVersion:   updater.UpdateStateSchemaVersion,
+		RequestID:       "update-request-wait",
+		Operation:       updater.OperationUpdate,
+		State:           updater.StateRollingBack,
+		Version:         "0.9.0",
+		PreviousVersion: "0.8.0",
+		Detail:          "rolling back",
+		UpdatedAt:       1,
+	}
+	if err := updater.SaveUpdateState(paths, initial); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Defaults()
+	runtime := New(cfg, logging.New("error"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runtime.rootCtx = ctx
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		next := initial
+		next.State = updater.StateRolledBack
+		next.Detail = "rollback complete"
+		next.UpdatedAt = 2
+		_ = updater.SaveUpdateState(paths, next)
+	}()
+	start := time.Now()
+	runtime.waitForStableAgentUpdateState()
+	if elapsed := time.Since(start); elapsed < 40*time.Millisecond {
+		t.Fatalf("announcement wait returned before transient helper state settled (%s)", elapsed)
+	}
+	report := runtime.buildAgentUpdateAnnouncement()
+	if report == nil || report.RequestID != "update-request-wait" || report.State != updater.StateRolledBack {
+		t.Fatalf("announcement report = %+v, want settled rolled_back state", report)
+	}
+	// awaiting_confirmation is already stable and must not be delayed.
+	if err := updater.SaveUpdateState(paths, updater.UpdateState{
+		SchemaVersion:   updater.UpdateStateSchemaVersion,
+		RequestID:       "update-request-wait",
+		Operation:       updater.OperationUpdate,
+		State:           updater.StateAwaitingConfirmation,
+		Version:         "0.9.0",
+		PreviousVersion: "0.8.0",
+		Detail:          "waiting for server confirmation",
+		UpdatedAt:       3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	start = time.Now()
+	runtime.waitForStableAgentUpdateState()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("awaiting_confirmation announcement was unnecessarily delayed (%s)", elapsed)
+	}
+	report = runtime.buildAgentUpdateAnnouncement()
+	if report == nil || report.State != updater.StateAwaitingConfirmation {
+		t.Fatalf("announcement report = %+v, want awaiting_confirmation", report)
+	}
+}
+
+func TestAgentAcceptsFollowUpRollbackAfterAwaitingConfirmationFinalizes(t *testing.T) {
+	signing := newAgentUpdateSigning(t)
+	oldTrusted := updater.TrustedReleasePublicKeys
+	updater.TrustedReleasePublicKeys = []string{signing.pem}
+	t.Cleanup(func() { updater.TrustedReleasePublicKeys = oldTrusted })
+	paths := agentUpdateTestPaths(t)
+	withAgentUpdateSeams(t, paths, "0.9.0", true)
+	oldWait, oldPoll := agentUpdateFinalizationWaitTimeout, agentUpdateFinalizationPollDelay
+	agentUpdateFinalizationWaitTimeout = 3 * time.Second
+	agentUpdateFinalizationPollDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		agentUpdateFinalizationWaitTimeout = oldWait
+		agentUpdateFinalizationPollDelay = oldPoll
+	})
+
+	artifact := []byte("windows-agent-0.7.99-followup-payload")
+	checksum := agentArtifactDigest(artifact)
+	metadata := agentSignedManifest(t, signing, "0.7.99", artifact)
+	rollbackRequestID := "rollback-request-0001"
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch {
+		case strings.HasSuffix(request.URL.Path, "/"+rollbackRequestID+"/metadata"):
+			writer.Header().Set("content-type", "application/json")
+			_, _ = writer.Write(metadata)
+		case strings.HasSuffix(request.URL.Path, "/"+rollbackRequestID+"/artifact"):
+			writer.Header().Set("content-length", strconv.Itoa(len(artifact)))
+			_, _ = writer.Write(artifact)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	cfg := config.Defaults()
+	cfg.ServerURL = server.URL
+	cfg.MachineID = "machine-test"
+	cfg.Credential = strings.Repeat("f", 40)
+	cfg.DataDir = paths.DataDir
+	runtime := New(cfg, logging.New("error"))
+
+	// Reproduce the FINAL6 race: server marked the update completed on
+	// hello_ok and the agent recorded a matching confirmation file, while the
+	// helper still has awaiting_confirmation durable state at command time.
+	previousRequestID := "update-request-followup-old"
+	if err := updater.SaveUpdateState(paths, updater.UpdateState{
+		SchemaVersion:   updater.UpdateStateSchemaVersion,
+		RequestID:       previousRequestID,
+		Operation:       updater.OperationUpdate,
+		State:           updater.StateAwaitingConfirmation,
+		Version:         "0.9.0",
+		Checksum:        strings.Repeat("a", 64),
+		PreviousVersion: "0.7.99",
+		Detail:          "waiting for server confirmation",
+		UpdatedAt:       time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := updater.ConfirmAfterServerHandshake(paths, "0.9.0"); err != nil {
+		t.Fatal(err)
+	}
+	// Replaying the same request identity remains idempotently rejected even
+	// while awaiting_confirmation/finalization.
+	if err := runtime.ensureNoActiveAgentUpdate(paths, updater.UpdateRequest{RequestID: previousRequestID}); err == nil ||
+		!strings.Contains(err.Error(), "duplicate update request rejected") {
+		t.Fatalf("same-request retry during awaiting_confirmation expected duplicate rejection, got %v", err)
+	}
+
+	// Simulate the privileged helper finalizing after seeing the confirmation.
+	// Delay until after the agent has observed the awaiting state, released
+	// the update lock, and entered its bounded finalization wait.
+	finalizeDone := make(chan error, 1)
+	go func() {
+		time.Sleep(80 * time.Millisecond)
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			err := updater.ReconcileUpdateWithOps(context.Background(), paths, logging.New("error"), updater.UpdateOps{
+				RemoveFile: func(path string) error {
+					if removeErr := os.Remove(path); removeErr != nil && !os.IsNotExist(removeErr) {
+						return removeErr
+					}
+					return nil
+				},
+			})
+			if err == nil {
+				if state, existed, loadErr := updater.LoadUpdateState(paths); loadErr == nil && existed && state.State == updater.StateCompleted {
+					finalizeDone <- nil
+					return
+				}
+			} else if !errors.Is(err, updater.ErrUpdateBusy) {
+				finalizeDone <- err
+				return
+			}
+			if time.Now().After(deadline) {
+				finalizeDone <- errors.New("helper did not finalize awaiting_confirmation in time")
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	result, err := runtime.handleAgentUpdateCommand(context.Background(), protocol.AgentCommand{
+		RequestID: rollbackRequestID,
+		Command:   "agent_update",
+		Payload: map[string]any{
+			"requestId":       rollbackRequestID,
+			"version":         "0.7.99",
+			"platform":        "windows",
+			"arch":            "amd64",
+			"checksum":        checksum,
+			"operation":       "rollback",
+			"rollbackVersion": "0.9.0",
+		},
+	})
+	if err != nil {
+		t.Fatalf("follow-up rollback rejected while helper finalized: %v", err)
+	}
+	if result["requested"] != true || result["operation"] != "rollback" {
+		t.Fatalf("unexpected follow-up rollback result: %+v", result)
+	}
+	select {
+	case err := <-finalizeDone:
+		if err != nil {
+			t.Fatalf("helper finalize: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("helper finalize goroutine did not finish")
+	}
+	state, existed, err := updater.LoadUpdateState(paths)
+	if err != nil || !existed {
+		t.Fatalf("load update state: existed=%v err=%v", existed, err)
+	}
+	if state.RequestID != rollbackRequestID || state.Operation != updater.OperationRollback || state.State != updater.StateVerifying {
+		t.Fatalf("follow-up state = %+v, want verifying rollback %s", state, rollbackRequestID)
+	}
+	foundPreviousCompleted := false
+	for _, entry := range state.Recent {
+		if entry.RequestID == previousRequestID && entry.State == updater.StateCompleted {
+			foundPreviousCompleted = true
+			break
+		}
+	}
+	if !foundPreviousCompleted {
+		t.Fatalf("previous completed update missing from history: %+v", state.Recent)
+	}
+
+	// Retrying the same active rollback request preserves idempotent rejection.
+	if _, err := runtime.handleAgentUpdateCommand(context.Background(), protocol.AgentCommand{
+		RequestID: rollbackRequestID,
+		Command:   "agent_update",
+		Payload: map[string]any{
+			"requestId":       rollbackRequestID,
+			"version":         "0.7.99",
+			"platform":        "windows",
+			"arch":            "amd64",
+			"checksum":        checksum,
+			"operation":       "rollback",
+			"rollbackVersion": "0.9.0",
+		},
+	}); err == nil || !strings.Contains(err.Error(), "duplicate update request rejected") {
+		t.Fatalf("same-request retry expected duplicate rejection, got %v", err)
 	}
 }
 

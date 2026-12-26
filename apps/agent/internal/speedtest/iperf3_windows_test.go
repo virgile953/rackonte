@@ -80,6 +80,10 @@ func copyTestExecutable(t *testing.T, destination string) string {
 }
 
 func TestResolveIperf3BinaryWindowsDiscovery(t *testing.T) {
+	previousVerify := verifyDiscoveredExecutable
+	t.Cleanup(func() { verifyDiscoveredExecutable = previousVerify })
+	verifyDiscoveredExecutable = func(string) error { return nil }
+
 	previousPath := windowsIperf3PathEnv
 	previousTrusted := windowsIperf3TrustedDirs
 	defer func() {
@@ -114,6 +118,9 @@ func TestResolveIperf3BinaryWindowsDiscovery(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(failure.Detail), "administrator") || strings.Contains(strings.ToLower(failure.Detail), "apt") {
 		t.Fatalf("missing explicit detail = %q", failure.Detail)
+	}
+	if _, failure = resolveIperf3Binary(`\\server\share\iperf3.exe`); failure == nil || failure.Code != CodeIperf3NotInstalled {
+		t.Fatalf("UNC explicit path failure = %+v", failure)
 	}
 
 	pathDir := filepath.Join(base, "bin with space")
@@ -164,6 +171,15 @@ func TestResolveIperf3BinaryWindowsDiscovery(t *testing.T) {
 	windowsIperf3TrustedDirs = emptyTrusted
 	if _, failure = resolveIperf3Binary(""); failure == nil || failure.Code != CodeIperf3NotInstalled {
 		t.Fatalf("current directory must not be searched: %+v", failure)
+	}
+}
+
+func TestDefaultWindowsIperf3TrustedDirsExcludeUserWritableProgramData(t *testing.T) {
+	for _, dir := range defaultWindowsIperf3TrustedDirs() {
+		lower := strings.ToLower(dir)
+		if strings.Contains(lower, `\programdata\`) || strings.Contains(lower, "chocolatey") {
+			t.Fatalf("untrusted ProgramData iperf3 directory advertised: %q", dir)
+		}
 	}
 }
 

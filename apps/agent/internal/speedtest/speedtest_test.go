@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -160,6 +161,29 @@ func TestRunRejectsInvalidOptions(t *testing.T) {
 	result := Run(context.Background(), Options{}, nil)
 	if result.Status != StatusFailed || result.Error == "" {
 		t.Fatalf("expected failed validation, got %+v", result)
+	}
+}
+
+func TestDownloadHonorsExactByteCap(t *testing.T) {
+	payload := strings.Repeat("x", 256*1024)
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte(payload))
+	}))
+	defer server.Close()
+	const capBytes = int64(12345)
+	total, _, err := download(
+		context.Background(),
+		server.Client(),
+		server.URL,
+		5*time.Second,
+		capBytes,
+		func(float64, int64, float64) {},
+	)
+	if err != nil {
+		t.Fatalf("download: %v", err)
+	}
+	if total != capBytes {
+		t.Fatalf("downloaded %d bytes, want exact cap %d", total, capBytes)
 	}
 }
 

@@ -11,7 +11,13 @@ import (
 )
 
 func (set *Set) tailscaleStatusOutput(ctx context.Context) ([]byte, error) {
-	output, err := commandContext(ctx, 8*time.Second, "tailscale", "status", "--json")
+	commandCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	command := exec.CommandContext(commandCtx, "tailscale", "status", "--json")
+	output, err := command.Output()
+	if err != nil && commandCtx.Err() != nil {
+		err = commandCtx.Err()
+	}
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, DependencyMissing(
@@ -19,7 +25,19 @@ func (set *Set) tailscaleStatusOutput(ctx context.Context) ([]byte, error) {
 				errors.Join(ErrTailscaleUnavailable, err),
 			)
 		}
-		return nil, fmt.Errorf("tailscale status failed: %w", err)
+		if errors.Is(err, context.Canceled) {
+			return nil, err
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, TemporarilyUnavailable(
+				"tailscale status timed out",
+				errors.Join(ErrTailscaleUnavailable, err),
+			)
+		}
+		return nil, DependencyMissing(
+			fmt.Sprintf("Tailscale status failed (is the Tailscale service running?): %v", err),
+			errors.Join(ErrTailscaleUnavailable, err),
+		)
 	}
 	return output, nil
 }

@@ -50,22 +50,27 @@ type windowsICMPEchoReply struct {
 	Options       windowsIPOptionInformation
 }
 
-type windowsIPv6AddressEx struct {
-	Port     uint16
-	FlowInfo uint32
-	Family   uint16
-	Addr     [8]uint16
-	ScopeID  uint32
-}
+// windowsIPv6AddressEx mirrors the packed Windows SDK IPV6_ADDRESS_EX layout:
+// sin6_port (2), sin6_flowinfo (4), sin6_addr (16), sin6_scope_id (4). The
+// header wraps the structure in pack(1), so it is 26 bytes without a family
+// field. Go cannot express the unaligned fields directly, so keep the packed
+// bytes and expose the layout through constants/tests instead.
+type windowsIPv6AddressEx [26]byte
 
+const (
+	windowsIPv6AddressExSize          = 26
+	windowsICMPv6ReplyStatusOffset    = 28
+	windowsICMPv6ReplyRTTMillisecs    = 32
+	windowsICMPv6EchoReplyStructBytes = 36
+)
+
+// windowsICMPv6EchoReply mirrors ICMPV6_ECHO_REPLY / ICMPV6_ECHO_REPLY_LH:
+// Address (26 bytes) + alignment padding (2 bytes) + Status (4) + RTT (4).
+// Reply payload bytes follow the fixed 36-byte structure in the buffer.
 type windowsICMPv6EchoReply struct {
 	Address       windowsIPv6AddressEx
 	Status        uint32
 	RoundTripTime uint32
-	DataSize      uint16
-	Reserved      uint16
-	Data          uintptr
-	Options       windowsIPOptionInformation
 }
 
 type windowsICMPEchoReplyBuffer struct {
@@ -76,6 +81,15 @@ type windowsICMPEchoReplyBuffer struct {
 type windowsICMPv6EchoReplyBuffer struct {
 	Reply   windowsICMPv6EchoReply
 	Payload [64]byte
+}
+
+func init() {
+	if unsafe.Sizeof(windowsIPv6AddressEx{}) != windowsIPv6AddressExSize ||
+		unsafe.Offsetof(windowsICMPv6EchoReply{}.Status) != windowsICMPv6ReplyStatusOffset ||
+		unsafe.Offsetof(windowsICMPv6EchoReply{}.RoundTripTime) != windowsICMPv6ReplyRTTMillisecs ||
+		unsafe.Sizeof(windowsICMPv6EchoReply{}) != windowsICMPv6EchoReplyStructBytes {
+		panic("latency: ICMPv6 echo reply layout does not match Windows SDK")
+	}
 }
 
 type windowsSockaddrIn6 struct {

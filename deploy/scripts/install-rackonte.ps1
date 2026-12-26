@@ -8,13 +8,15 @@ Requires an elevated Windows PowerShell 5.1 or PowerShell 7+ session on Windows
 amd64 (Windows 10/11 or Windows Server 2016+).
 
 The installer:
-  * validates -ServerUrl and TLS using the platform trust store (no bypass);
+  * validates -ServerUrl (and optional -AgentUrl) and TLS using the platform
+    trust store (no bypass);
   * downloads the signed release metadata and the Windows agent artifact;
   * verifies the Ed25519 signature against the embedded Rackonte official
     release public key(s) and verifies the SHA-256 checksum and size;
   * installs monitoring-agent.exe under %ProgramFiles%\Rackonte\Agent;
   * creates protected directories under %ProgramData%\Rackonte\Agent;
-  * enrolls with the enrollment token passed over stdin only (secure prompt or
+  * enrolls against -AgentUrl (or -ServerUrl when AgentUrl is omitted) with the
+    enrollment token passed over stdin only (secure prompt or
     -EnrollmentTokenFile; tokens are never accepted as arguments or URLs);
   * registers and starts RackonteAgent and RackonteAgentUpdater;
   * verifies connectivity and service state, preserving identity/config on
@@ -24,8 +26,19 @@ Rackonte uses Ed25519 signed release metadata and SHA-256 integrity, not
 Microsoft Authenticode, Defender, UAC or execution-policy changes.
 
 .PARAMETER ServerUrl
-Required for online installs. HTTPS origin of the Rackonte server (http is only
-accepted for loopback development).
+Required for online installs. HTTPS origin of the Rackonte app/dashboard
+listener used for signed release metadata/artifact download and TLS health
+validation (http/ws are only accepted for loopback development hosts). Also
+used as the agent server URL when -AgentUrl is not supplied.
+
+.PARAMETER AgentUrl
+Optional agent ingress origin (https/wss; http/ws accepted only for loopback
+development hosts) used for the agent's enrollment --server-url and the
+persisted serverUrl on fresh installs. Defaults to -ServerUrl. Use this for
+split-listener deployments where the app listener (metadata/download/health)
+differs from the agent ingress listener. The enrollment token is only sent to
+this origin via the agent's stdin enrollment; existing enrolled configuration
+is preserved on re-run and its local serverUrl is never overwritten.
 
 .PARAMETER EnrollmentTokenFile
 Optional protected file containing the enrollment token (for unattended use).
@@ -65,10 +78,23 @@ Uninstall the agent via the installed CLI. Add -Purge to remove config/data.
 
 .PARAMETER Purge
 With -Uninstall, remove local configuration and data.
+
+.PARAMETER AllowLocalSystemFallback
+Explicitly allow the agent service to fall back to LocalSystem when the
+least-privilege virtual service account NT SERVICE\RackonteAgent cannot be
+registered on the host. The default is to fail installation with a diagnostic
+instead of silently escalating the agent service account.
+
+.PARAMETER RecoverIdentity
+Explicit credential recovery for an existing enrolled agent. Requires a fresh
+server-issued recovery token bound to the same machine identity; preserves the
+existing configuration fields and serverUrl while replacing machineId and
+credential.
 #>
 [CmdletBinding()]
 param(
     [string]$ServerUrl = '',
+    [string]$AgentUrl = '',
     [string]$EnrollmentTokenFile = '',
     [string]$ArtifactPath = '',
     [string]$ArtifactSha256 = '',
@@ -79,7 +105,9 @@ param(
     [string]$ConfigPath = '',
     [switch]$Uninstall,
     [switch]$Purge,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$AllowLocalSystemFallback,
+    [switch]$RecoverIdentity
 )
 
 Set-StrictMode -Version Latest
@@ -94,9 +122,12 @@ $script:DataDir = Join-Path $env:ProgramData 'Rackonte\Agent'
 $script:LogDir = Join-Path $script:DataDir 'logs'
 $script:StateDir = Join-Path $script:DataDir 'state'
 $script:UpdateDir = Join-Path $script:DataDir 'updates'
+$script:CacheDir = Join-Path $script:DataDir 'cache'
+$script:TrustedReleaseKeysPath = Join-Path $script:InstallDir 'trusted-release-keys.pem'
 $script:ServiceName = 'RackonteAgent'
 $script:HelperServiceName = 'RackonteAgentUpdater'
 $script:LogFile = $null
+$script:LogWriter = $null
 $script:Token = $null
 
 # Embedded official Rackonte release public keys from
@@ -693,13 +724,37 @@ function Write-InstallerLog {
     param([string]$Message, [string]$Level = 'INFO')
     $line = '{0} [{1}] {2}' -f ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')), $Level, $Message
     Write-Host $line
-    if ($script:LogFile) {
+    if ($null -ne $script:LogWriter) {
         try {
-            Add-Content -LiteralPath $script:LogFile -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
+            $script:LogWriter.WriteLine($line)
         } catch {
             # Logging must never include secrets and must not fail installation.
         }
     }
+}
+
+function Initialize-InstallerLog {
+    $logDirectory = $script:LogDir
+    if (-not (Test-Path -LiteralPath $logDirectory -PathType Container)) { return }
+    Set-ProtectedDirectoryAcl $logDirectory 'Modify'
+    $logPath = Join-Path $logDirectory 'install.log'
+    Assert-NoReparsePoint -Path $logPath -Label 'installer log'
+    if (Test-Path -LiteralPath $logPath) {
+        $item = Get-Item -LiteralPath $logPath -Force -ErrorAction Stop
+        if ($item.PSIsContainer) { throw "Installer log path is a directory: $logPath" }
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Installer log path is a reparse point: $logPath"
+        }
+        # Recreate a fresh file instead of following a pre-created hard link or
+        # reparse point planted by a lower-privileged process in the log dir.
+        Remove-Item -LiteralPath $logPath -Force
+    }
+    $stream = [System.IO.File]::Open($logPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)
+    $writer = New-Object System.IO.StreamWriter($stream, (New-Object System.Text.UTF8Encoding($false)))
+    $writer.AutoFlush = $true
+    try { Set-ProtectedBinaryAcl -Path $logPath } catch { }
+    $script:LogFile = $logPath
+    $script:LogWriter = $writer
 }
 
 function Get-OptionalProperty {
@@ -727,15 +782,47 @@ function Assert-ServerUrl {
     if (-not [System.Uri]::TryCreate($Candidate.Trim(), [System.UriKind]::Absolute, [ref]$uri)) {
         throw 'The -ServerUrl value is not a valid absolute URL.'
     }
-    if ($uri.Scheme -ne 'https' -and $uri.Scheme -ne 'http') {
-        throw 'The -ServerUrl value must use https (http is permitted only for loopback development hosts).'
+    $scheme = $uri.Scheme.ToLowerInvariant()
+    if ($scheme -notin @('https', 'http', 'wss', 'ws')) {
+        throw 'The -ServerUrl value must use https or wss (http/ws are permitted only for loopback development hosts).'
     }
     if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
         throw 'The -ServerUrl value must not embed credentials.'
     }
-    $isLoopback = $uri.IsLoopback -or $uri.Host -eq 'localhost'
-    if ($uri.Scheme -eq 'http' -and -not $isLoopback) {
-        throw 'The -ServerUrl value must use https. TLS validation is never disabled.'
+    $isLoopback = $uri.IsLoopback -or ($uri.Host -ieq 'localhost')
+    $secure = ($scheme -eq 'https' -or $scheme -eq 'wss')
+    if (-not $secure -and -not $isLoopback) {
+        throw 'The -ServerUrl value must use https or wss for non-loopback hosts. TLS validation is never disabled.'
+    }
+    $builder = New-Object System.UriBuilder($uri)
+    if ($scheme -eq 'ws') { $builder.Scheme = 'http' }
+    elseif ($scheme -eq 'wss') { $builder.Scheme = 'https' }
+    $builder.Path = $uri.AbsolutePath.TrimEnd('/')
+    $builder.Query = ''
+    $builder.Fragment = ''
+    return $builder.Uri.AbsoluteUri.TrimEnd('/')
+}
+
+function Assert-AgentUrl {
+    param([string]$Candidate)
+    if ([string]::IsNullOrWhiteSpace($Candidate)) {
+        throw 'The -AgentUrl value is empty.'
+    }
+    $uri = $null
+    if (-not [System.Uri]::TryCreate($Candidate.Trim(), [System.UriKind]::Absolute, [ref]$uri)) {
+        throw 'The -AgentUrl value is not a valid absolute URL.'
+    }
+    $scheme = $uri.Scheme.ToLowerInvariant()
+    if ($scheme -notin @('https', 'wss', 'http', 'ws')) {
+        throw 'The -AgentUrl value must use https or wss (http/ws are permitted only for loopback development hosts).'
+    }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) {
+        throw 'The -AgentUrl value must not embed credentials.'
+    }
+    $isLoopback = $uri.IsLoopback -or ($uri.Host -ieq 'localhost')
+    $secure = ($scheme -eq 'https' -or $scheme -eq 'wss')
+    if (-not $secure -and -not $isLoopback) {
+        throw 'The -AgentUrl value must use https or wss for non-loopback hosts. TLS validation is never disabled.'
     }
     $builder = New-Object System.UriBuilder($uri)
     $builder.Path = $uri.AbsolutePath.TrimEnd('/')
@@ -764,20 +851,237 @@ function Assert-WindowsVersion {
     }
 }
 
-function Test-ProtectedTokenFileAcl {
-    param([string]$Path)
+function Assert-NoReparsePoint {
+    param([string]$Path, [string]$Label = 'path')
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $full = [System.IO.Path]::GetFullPath($Path)
+    $root = [System.IO.Path]::GetPathRoot($full)
+    if ([string]::IsNullOrEmpty($root)) { return }
+    $relative = $full.Substring($root.Length)
+    $current = $root.TrimEnd('\')
+    if ([string]::IsNullOrEmpty($current)) { $current = $root }
+    foreach ($part in ($relative -split '[\\/]+')) {
+        if ([string]::IsNullOrWhiteSpace($part)) { continue }
+        if ($current.EndsWith('\')) { $current = $current + $part } else { $current = $current + '\' + $part }
+        if (-not (Test-Path -LiteralPath $current)) { continue }
+        $item = Get-Item -LiteralPath $current -Force -ErrorAction Stop
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw ("The {0} path component {1} is a reparse point and cannot be used." -f $Label, $current)
+        }
+    }
+}
+
+function Get-TrustedOwnerSidList {
+    return @(
+        'S-1-5-18',
+        'S-1-5-32-544',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )
+}
+
+function Get-AgentServiceVirtualSidString {
+    $sha1 = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::Unicode.GetBytes('RACKONTEAGENT')
+        $hash = $sha1.ComputeHash($bytes)
+    } finally {
+        $sha1.Dispose()
+    }
+    $parts = New-Object System.Collections.Generic.List[string]
+    for ($index = 0; $index -lt 5; $index++) {
+        $parts.Add([string][BitConverter]::ToUInt32($hash, $index * 4))
+    }
+    return 'S-1-5-80-' + ($parts -join '-')
+}
+
+function Resolve-AclOwnerSid {
+    param($Acl, [string]$Path)
+    $owner = $Acl.Owner
+    if ($null -eq $owner) { throw "Unable to resolve the owner of $Path." }
+    if ($owner -is [System.Security.Principal.SecurityIdentifier]) { return $owner.Value }
+    if ($owner -is [System.Security.Principal.IdentityReference]) {
+        return $owner.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    }
+    try {
+        return ([System.Security.Principal.SecurityIdentifier]([string]$owner)).Value
+    } catch { }
+    try {
+        return (New-Object System.Security.Principal.NTAccount([string]$owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        throw "Unable to resolve the owner of $Path ($owner): $($_.Exception.Message). Run elevated and repair ownership to SYSTEM/Administrators."
+    }
+}
+
+function Assert-TrustedOwner {
+    param([string]$Path, [string]$Label = 'path')
     $acl = Get-Acl -LiteralPath $Path
-    $blockedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11', 'S-1-5-7')
+    $ownerSid = Resolve-AclOwnerSid -Acl $acl -Path $Path
+    if ((Get-TrustedOwnerSidList) -notcontains $ownerSid) {
+        throw "The $Label ($Path) is owned by an untrusted principal ($($acl.Owner) / $ownerSid). Run the elevated installer as SYSTEM/Administrator, or remove/recreate the path so the installer can set a trusted owner."
+    }
+}
+
+function Test-PathWithinDirectory {
+    param([string]$Base, [string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Base) -or [string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $baseClean = [System.IO.Path]::GetFullPath($Base).TrimEnd('\')
+    $pathClean = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    if ($pathClean -ieq $baseClean) { return $true }
+    return $pathClean.StartsWith($baseClean + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Test-DedicatedRackontePath {
+    param([string]$Path)
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @('ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData', 'ALLUSERSPROFILE')) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if (-not [string]::IsNullOrWhiteSpace($value)) { $roots.Add($value) }
+    }
+    $roots.Add((Join-Path $env:SystemDrive 'Program Files'))
+    $roots.Add((Join-Path $env:SystemDrive 'ProgramData'))
+    foreach ($root in $roots) {
+        $dedicated = Join-Path $root 'Rackonte'
+        if (Test-PathWithinDirectory -Base $dedicated -Path $Path) { return $true }
+    }
+    return $false
+}
+
+function Test-SharedSystemDirectory {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $clean = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+    $root = [System.IO.Path]::GetPathRoot($clean)
+    if (-not [string]::IsNullOrEmpty($root) -and $clean -ieq $root.TrimEnd('\')) { return $true }
+    $systemRoot = [Environment]::GetEnvironmentVariable('SystemRoot')
+    if ([string]::IsNullOrWhiteSpace($systemRoot)) { $systemRoot = [Environment]::GetEnvironmentVariable('windir') }
+    if ([string]::IsNullOrWhiteSpace($systemRoot)) { $systemRoot = 'C:\Windows' }
+    if (Test-PathWithinDirectory -Base $systemRoot -Path $clean) { return $true }
+    $programRoots = New-Object System.Collections.Generic.List[string]
+    foreach ($name in @('ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432', 'ProgramData', 'ALLUSERSPROFILE')) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if (-not [string]::IsNullOrWhiteSpace($value)) { $programRoots.Add($value) }
+    }
+    $programRoots.Add((Join-Path $env:SystemDrive 'Program Files'))
+    $programRoots.Add((Join-Path $env:SystemDrive 'ProgramData'))
+    if (Test-DedicatedRackontePath -Path $clean) { return $false }
+    foreach ($sharedRoot in $programRoots) {
+        if (-not (Test-PathWithinDirectory -Base $sharedRoot -Path $clean)) { continue }
+        if ($clean -ieq $sharedRoot.TrimEnd('\')) { return $true }
+        # Existing descendants of Program Files/ProgramData outside a dedicated
+        # Rackonte path must not be rewritten; new dedicated directories are
+        # allowed when they do not exist yet.
+        if (Test-Path -LiteralPath $clean) { return $true }
+        return $false
+    }
+    foreach ($name in @('USERPROFILE', 'TEMP', 'TMP')) {
+        $value = [Environment]::GetEnvironmentVariable($name)
+        if ([string]::IsNullOrWhiteSpace($value)) { continue }
+        if ($clean -ieq $value.TrimEnd('\')) { return $true }
+    }
+    return $false
+}
+
+function Assert-ExistingProtectedDirectoryAclAndOwner {
+    param([string]$Path, [string]$Label = 'protected directory')
+    Assert-NoReparsePoint -Path $Path -Label $Label
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (-not $item.PSIsContainer) { throw "The $Label ($Path) is not a directory." }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "The $Label ($Path) is a reparse point."
+    }
+    Assert-TrustedOwner -Path $Path -Label $Label
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected) {
+        throw "The $Label ($Path) DACL does not disable inheritance; create a new dedicated directory or restrict it to SYSTEM/Administrators/agent read-only with a trusted owner."
+    }
+    $agentSid = Get-AgentServiceVirtualSidString
+    $allowedSids = @('S-1-5-18', 'S-1-5-32-544', $agentSid)
+    $forbiddenAgentMask = 2 -bor 4 -bor 16 -bor 64 -bor 256 -bor 65536 -bor 262144 -bor 524288 -bor 1073741824 -bor 268435456
     foreach ($rule in $acl.Access) {
         if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
         $sid = ''
         try {
             $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
         } catch {
-            $sid = ''
+            throw "The $Label ($Path) grants access to an unresolvable principal ($($rule.IdentityReference.Value))."
         }
-        if ($blockedSids -contains $sid) {
-            throw "The enrollment token file permissions are too broad (granted to $($rule.IdentityReference.Value)); restrict it to SYSTEM/Administrators/current user."
+        if ($allowedSids -notcontains $sid) {
+            throw "The $Label ($Path) grants access to an unexpected principal ($($rule.IdentityReference.Value) / $sid); restrict it to SYSTEM/Administrators and the RackonteAgent service SID."
+        }
+        if ($sid -eq $agentSid -and (([int]$rule.FileSystemRights -band $forbiddenAgentMask) -ne 0)) {
+            throw "The $Label ($Path) grants write/delete/WRITE_DAC/WRITE_OWNER to the RackonteAgent service account; agent access must be read-only."
+        }
+    }
+}
+
+function Assert-ProtectedFileAclAndOwner {
+    param([string]$Path, [string]$Label = 'protected file')
+    Assert-NoReparsePoint -Path $Path -Label $Label
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.PSIsContainer) { throw "The $Label ($Path) is a directory, not a regular file." }
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "The $Label ($Path) is a reparse point."
+    }
+    Assert-TrustedOwner -Path $Path -Label $Label
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected) {
+        throw "The $Label ($Path) DACL does not disable inheritance; restrict it to SYSTEM/Administrators/agent read-only and a trusted owner."
+    }
+    $agentSid = Get-AgentServiceVirtualSidString
+    $allowedSids = @('S-1-5-18', 'S-1-5-32-544', $agentSid)
+    # WriteData/CreateFiles(2) | AppendData/CreateDirectories(4) | WriteEA(16) |
+    # DeleteChild(64) | WriteAttributes(256) | Delete(65536) |
+    # ChangePermissions/WRITE_DAC(262144) | TakeOwnership/WRITE_OWNER(524288) |
+    # GenericWrite(0x40000000) | GenericAll(0x10000000)
+    $forbiddenAgentMask = 2 -bor 4 -bor 16 -bor 64 -bor 256 -bor 65536 -bor 262144 -bor 524288 -bor 1073741824 -bor 268435456
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+        $sid = ''
+        try {
+            $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        } catch {
+            throw "The $Label ($Path) grants access to an unresolvable principal ($($rule.IdentityReference.Value))."
+        }
+        if ($allowedSids -notcontains $sid) {
+            throw "The $Label ($Path) grants access to an unexpected principal ($($rule.IdentityReference.Value) / $sid); restrict it to SYSTEM/Administrators and the RackonteAgent service SID."
+        }
+        if ($sid -eq $agentSid) {
+            $rights = [int]$rule.FileSystemRights
+            if (($rights -band $forbiddenAgentMask) -ne 0) {
+                throw "The $Label ($Path) grants write/delete/WRITE_DAC/WRITE_OWNER permissions ($($rule.FileSystemRights)) to the RackonteAgent service account; protected config/custom release key files must be read-only for the agent. Recreate the file or restrict the agent ACE to Read."
+            }
+        }
+    }
+}
+
+function Test-ProtectedTokenFileAcl {
+    param([string]$Path)
+    Assert-NoReparsePoint -Path $Path -Label 'enrollment token file'
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'The enrollment token file is a reparse point and cannot be used.'
+    }
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected) {
+        throw 'The enrollment token file must disable ACL inheritance and grant only SYSTEM, Administrators or the current user.'
+    }
+    $allowedSids = @('S-1-5-18', 'S-1-5-32-544')
+    try {
+        $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if (-not [string]::IsNullOrWhiteSpace($currentSid)) { $allowedSids += $currentSid }
+    } catch {
+        $currentSid = ''
+    }
+    foreach ($rule in $acl.Access) {
+        if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+        $sid = ''
+        try {
+            $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        } catch {
+            throw "The enrollment token file grants access to an unresolvable principal ($($rule.IdentityReference.Value)); restrict it to SYSTEM/Administrators/current user."
+        }
+        if ($allowedSids -notcontains $sid) {
+            throw "The enrollment token file permissions are too broad (granted to $($rule.IdentityReference.Value)); restrict it to SYSTEM/Administrators/current user with inheritance disabled."
         }
     }
 }
@@ -914,20 +1218,83 @@ function Invoke-RackonteHttpGet {
     }
 }
 
+function Get-CustomReleasePublicKeyBlocks {
+    param([string]$Value, [string]$Label = 'custom release public key')
+    if ([string]::IsNullOrWhiteSpace($Value)) { return @() }
+    $candidate = $Value.Trim()
+    if ($candidate.IndexOf('-----BEGIN PUBLIC KEY-----') -lt 0) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            throw "The $Label value is neither a PEM public key nor an existing file."
+        }
+        Assert-NoReparsePoint -Path $candidate -Label $Label
+        $item = Get-Item -LiteralPath $candidate -Force -ErrorAction Stop
+        if ($item.PSIsContainer) { throw "The $Label file is a directory." }
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "The $Label file is a reparse point."
+        }
+        if ([int64]$item.Length -le 0 -or [int64]$item.Length -gt 65536) {
+            throw "The $Label file size is invalid (maximum 64 KiB)."
+        }
+        $candidate = [System.IO.File]::ReadAllText($candidate)
+    } else {
+        $candidate = $candidate.Replace('\n', "`n").Replace("`r`n", "`n").Replace("`r", "`n")
+    }
+    $lines = $candidate.Replace("`r`n", "`n").Replace("`r", "`n") -split "`n"
+    $blocks = New-Object System.Collections.Generic.List[string]
+    $current = New-Object System.Collections.Generic.List[string]
+    $inside = $false
+    foreach ($line in $lines) {
+        if (-not $inside) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            if ($line.Trim() -ne '-----BEGIN PUBLIC KEY-----') {
+                throw "The $Label data contains unsupported content; only Ed25519 PUBLIC KEY PEM blocks are allowed."
+            }
+            $inside = $true
+            $current.Clear()
+            $current.Add('-----BEGIN PUBLIC KEY-----')
+            continue
+        }
+        $current.Add($line.Trim())
+        if ($line.Trim() -eq '-----END PUBLIC KEY-----') {
+            $blockText = ($current.ToArray() -join "`n")
+            try {
+                [void][RackonteReleaseVerifier]::PublicKeyFromPem($blockText)
+            } catch {
+                throw "The $Label contains an invalid Ed25519 PUBLIC KEY block: $($_.Exception.Message)"
+            }
+            $blocks.Add($blockText)
+            if ($blocks.Count -gt 16) { throw "The $Label contains too many public keys (maximum 16)." }
+            $inside = $false
+        }
+    }
+    if ($inside) { throw "The $Label contains an unterminated PUBLIC KEY PEM block." }
+    if ($blocks.Count -eq 0) { throw "The $Label contains no PUBLIC KEY PEM block." }
+    return $blocks.ToArray()
+}
+
+function Get-PersistedCustomReleaseKeyBlocks {
+    if (-not (Test-Path -LiteralPath $script:TrustedReleaseKeysPath)) { return @() }
+    if (-not (Test-Path -LiteralPath $script:TrustedReleaseKeysPath -PathType Leaf)) {
+        throw "The persisted custom release key path $($script:TrustedReleaseKeysPath) exists and is not a regular file."
+    }
+    Assert-ProtectedFileAclAndOwner -Path $script:TrustedReleaseKeysPath -Label 'persisted custom release key file'
+    return @(Get-CustomReleasePublicKeyBlocks -Value ([System.IO.File]::ReadAllText($script:TrustedReleaseKeysPath)) -Label 'persisted custom release key file')
+}
+
 function Get-TrustedPublicKeys {
     $keys = New-Object System.Collections.Generic.List[string]
     foreach ($key in $script:EmbeddedReleasePublicKeys) {
         $keys.Add($key.Trim())
     }
-    if (-not [string]::IsNullOrWhiteSpace($ReleasePublicKey)) {
-        $candidate = $ReleasePublicKey.Trim()
-        if ($candidate.IndexOf('BEGIN PUBLIC KEY') -lt 0 -and $candidate.IndexOf('BEGIN ED25519 PUBLIC KEY') -lt 0) {
-            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-                throw 'The -ReleasePublicKey value is neither a PEM public key nor an existing file.'
-            }
-            $candidate = ([System.IO.File]::ReadAllText($candidate)).Trim()
+    if (Test-Path -LiteralPath $script:TrustedReleaseKeysPath) {
+        foreach ($block in (Get-PersistedCustomReleaseKeyBlocks)) {
+            $keys.Add($block.Trim())
         }
-        $keys.Add($candidate)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ReleasePublicKey)) {
+        foreach ($block in (Get-CustomReleasePublicKeyBlocks -Value $ReleasePublicKey -Label '-ReleasePublicKey')) {
+            $keys.Add($block.Trim())
+        }
     }
     return $keys.ToArray()
 }
@@ -978,9 +1345,15 @@ function Read-SignedReleaseMetadata {
         $signedJson = [RackonteReleaseVerifier]::CompactJsonProperty($SourceText, 'payload')
         Assert-Ed25519Signature $signedJson $signature $keys
         $payload = $payloadProperty.Value
+        $schemaVersion = Get-OptionalProperty $payload 'schemaVersion' $null
+        if ($null -eq $schemaVersion -or ([int]$schemaVersion) -ne 1) {
+            throw "Release metadata from $SourceDescription uses an unsupported signed release catalog schema version."
+        }
         $releasesValue = Get-OptionalProperty $payload 'releases' $null
-        $releases = @()
-        if ($null -ne $releasesValue) { $releases = @($releasesValue) }
+        if ($null -eq $releasesValue) {
+            throw "Release metadata from $SourceDescription is missing its signed releases list."
+        }
+        $releases = @($releasesValue)
         Write-InstallerLog "Verified signed release catalog metadata from $SourceDescription"
         return @{ Kind = 'catalog'; Entries = $releases }
     }
@@ -1004,15 +1377,17 @@ function Select-ReleaseArtifact {
             if ($null -ne (Get-OptionalProperty $entry 'revokedAt' $null)) { continue }
             $entryVersion = [string](Get-OptionalProperty $entry 'version' '')
             if ([string]::IsNullOrWhiteSpace($entryVersion)) { continue }
+            if ($entryVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { continue }
             if ($RequestedVersion -and $entryVersion -ne $RequestedVersion) { continue }
             $channel = [string](Get-OptionalProperty $entry 'channel' 'stable')
             if ([string]::IsNullOrWhiteSpace($RequestedVersion) -and $channel -ne 'stable') { continue }
             $range = Get-OptionalProperty $entry 'protocolRange' $null
-            if ($null -ne $range) {
-                $minimum = [int](Get-OptionalProperty $range 'minimum' 1)
-                $maximum = [int](Get-OptionalProperty $range 'maximum' 1)
-                if (1 -lt $minimum -or 1 -gt $maximum) { continue }
+            if ($null -eq $range) {
+                throw "Signed release catalog entry $entryVersion is missing protocol compatibility metadata."
             }
+            $minimum = [int](Get-OptionalProperty $range 'minimum' 0)
+            $maximum = [int](Get-OptionalProperty $range 'maximum' 0)
+            if (1 -lt $minimum -or 1 -gt $maximum) { continue }
             $artifactsValue = Get-OptionalProperty $entry 'artifacts' $null
             $artifacts = @()
             if ($null -ne $artifactsValue) { $artifacts = @($artifactsValue) }
@@ -1022,7 +1397,7 @@ function Select-ReleaseArtifact {
                 if ($artifactPlatform -ne $Platform -or $artifactArch -ne $Arch) { continue }
                 $checksum = ([string](Get-OptionalProperty $artifact 'checksum' '')).ToLowerInvariant()
                 $sizeValue = Get-OptionalProperty $artifact 'sizeBytes' $null
-                if ($checksum -notmatch '^[a-f0-9]{64}$' -or $null -eq $sizeValue -or [int64]$sizeValue -le 0) { continue }
+                if ($checksum -notmatch '^[a-f0-9]{64}$' -or $null -eq $sizeValue -or [int64]$sizeValue -le 0 -or [int64]$sizeValue -gt 536870912) { continue }
                 if ($null -eq $best -or (Compare-SemVer $entryVersion $bestVersion) -gt 0) {
                     $best = @{ Version = $entryVersion; Checksum = $checksum; SizeBytes = [int64]$sizeValue }
                     $bestVersion = $entryVersion
@@ -1039,12 +1414,13 @@ function Select-ReleaseArtifact {
             if ($protocol -ne 1) { continue }
             $entryVersion = [string](Get-OptionalProperty $entry 'version' '')
             if ([string]::IsNullOrWhiteSpace($entryVersion)) { continue }
+            if ($entryVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$') { continue }
             if ($RequestedVersion -and $entryVersion -ne $RequestedVersion) { continue }
             $channel = [string](Get-OptionalProperty $entry 'channel' 'stable')
             if ([string]::IsNullOrWhiteSpace($RequestedVersion) -and $channel -ne 'stable') { continue }
             $checksum = ([string](Get-OptionalProperty $entry 'checksum' '')).ToLowerInvariant()
             $sizeValue = Get-OptionalProperty $entry 'sizeBytes' $null
-            if ($checksum -notmatch '^[a-f0-9]{64}$' -or $null -eq $sizeValue -or [int64]$sizeValue -le 0) { continue }
+            if ($checksum -notmatch '^[a-f0-9]{64}$' -or $null -eq $sizeValue -or [int64]$sizeValue -le 0 -or [int64]$sizeValue -gt 536870912) { continue }
             if ($null -eq $best -or (Compare-SemVer $entryVersion $bestVersion) -gt 0) {
                 $best = @{ Version = $entryVersion; Checksum = $checksum; SizeBytes = [int64]$sizeValue }
                 $bestVersion = $entryVersion
@@ -1121,7 +1497,22 @@ function Get-ServerSignedMetadata {
 function Set-ProtectedDirectoryAcl {
     param([string]$Path, [string]$ServiceRights = 'Modify')
     if ([string]::IsNullOrWhiteSpace($Path)) { return }
-    if (-not (Test-Path -LiteralPath $Path)) {
+    if (-not [System.IO.Path]::IsPathRooted($Path)) {
+        throw "Protected directory path must be absolute: $Path"
+    }
+    Assert-NoReparsePoint -Path $Path -Label 'protected directory'
+    if (Test-SharedSystemDirectory -Path $Path) {
+        throw "Refusing to rewrite the ACL/owner of shared system directory path $Path; use a dedicated Rackonte path or a new dedicated directory."
+    }
+    if (Test-Path -LiteralPath $Path) {
+        $existing = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (-not $existing.PSIsContainer) {
+            throw "Protected directory path exists and is not a directory: $Path"
+        }
+        if (($existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected directory path is a reparse point: $Path"
+        }
+    } else {
         New-Item -ItemType Directory -Force -Path $Path | Out-Null
         Write-InstallerLog "Created directory $Path"
     }
@@ -1132,6 +1523,7 @@ function Set-ProtectedDirectoryAcl {
     $allow = [System.Security.AccessControl.AccessControlType]::Allow
     $system = New-Object System.Security.Principal.NTAccount('SYSTEM')
     $admins = New-Object System.Security.Principal.NTAccount('BUILTIN\Administrators')
+    $acl.SetOwner($admins)
     $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $inherit, $propagate, $allow)))
     $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, $propagate, $allow)))
     try {
@@ -1141,7 +1533,48 @@ function Set-ProtectedDirectoryAcl {
         # The virtual service account resolves after service registration; the
         # agent CLI grants its ACL during service install.
     }
-    Set-Acl -LiteralPath $Path -AclObject $acl
+    try {
+        Set-Acl -LiteralPath $Path -AclObject $acl
+    } catch {
+        throw "Unable to set trusted owner (Administrators) and protected ACL on directory $Path; run elevated as Administrator/SYSTEM and remove any untrusted owner: $($_.Exception.Message)"
+    }
+    $verified = Get-Acl -LiteralPath $Path
+    if (-not $verified.AreAccessRulesProtected) {
+        throw "Failed to apply a protected ACL to directory $Path."
+    }
+    Assert-TrustedOwner -Path $Path -Label 'protected directory'
+}
+
+function Set-ProtectedBinaryAcl {
+    param([string]$Path, [string]$ServiceRights = 'ReadAndExecute')
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    Assert-NoReparsePoint -Path $Path -Label 'protected binary'
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $allow = [System.Security.AccessControl.AccessControlType]::Allow
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::None
+    $propagate = [System.Security.AccessControl.PropagationFlags]::None
+    $system = New-Object System.Security.Principal.NTAccount('SYSTEM')
+    $admins = New-Object System.Security.Principal.NTAccount('BUILTIN\Administrators')
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $inherit, $propagate, $allow)))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, $propagate, $allow)))
+    try {
+        $service = New-Object System.Security.Principal.NTAccount('NT SERVICE\RackonteAgent')
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($service, $ServiceRights, $inherit, $propagate, $allow)))
+    } catch {
+        # Resolved/added by the agent CLI after service registration.
+    }
+    try {
+        Set-Acl -LiteralPath $Path -AclObject $acl
+    } catch {
+        throw "Unable to set trusted owner (Administrators) and protected ACL on file $Path; run elevated as Administrator/SYSTEM and remove any untrusted owner: $($_.Exception.Message)"
+    }
+    $verified = Get-Acl -LiteralPath $Path
+    if (-not $verified.AreAccessRulesProtected) {
+        throw "Failed to apply a protected ACL to file $Path."
+    }
+    Assert-TrustedOwner -Path $Path -Label 'protected file'
 }
 
 function ConvertTo-ProcessArgument {
@@ -1190,6 +1623,11 @@ function Invoke-AgentProcess {
     $psi.Arguments = $argumentLine
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
+    if (Test-Path -LiteralPath $script:InstallDir -PathType Container) {
+        $psi.WorkingDirectory = $script:InstallDir
+    } else {
+        $psi.WorkingDirectory = Join-Path $env:SystemRoot 'System32'
+    }
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -1231,11 +1669,44 @@ function Stop-RackonteServiceIfRunning {
     return $true
 }
 
+function Wait-RackonteUninstallCompletion {
+    param([bool]$PurgeData, [string]$ConfigPathToCheck = '')
+    $deadline = (Get-Date).AddSeconds(45)
+    while ($true) {
+        $agentSvc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+        $helperSvc = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+        $binaryGone = -not (Test-Path -LiteralPath $script:BinaryPath)
+        $configGone = $true
+        $dataGone = $true
+        if ($PurgeData) {
+            if (-not [string]::IsNullOrWhiteSpace($ConfigPathToCheck)) {
+                $configGone = -not (Test-Path -LiteralPath $ConfigPathToCheck)
+            }
+            $dataGone = -not (Test-Path -LiteralPath $script:DataDir)
+        }
+        if ($null -eq $agentSvc -and $null -eq $helperSvc -and $binaryGone -and $configGone -and $dataGone) {
+            return
+        }
+        if ((Get-Date) -ge $deadline) {
+            throw 'Agent uninstall did not finish within 45 seconds (services or files are still present).'
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
 function Find-ExistingReleaseMetadata {
     param([string]$Token, [string]$BaseUrl, [string]$Arch)
     if (-not [string]::IsNullOrWhiteSpace($ReleaseMetadataPath)) {
         if (-not (Test-Path -LiteralPath $ReleaseMetadataPath -PathType Leaf)) {
             throw 'The -ReleaseMetadataPath file was not found.'
+        }
+        Assert-NoReparsePoint -Path $ReleaseMetadataPath -Label 'release metadata file'
+        $metadataInfo = Get-Item -LiteralPath $ReleaseMetadataPath -Force -ErrorAction Stop
+        if (($metadataInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'The -ReleaseMetadataPath file is a reparse point.'
+        }
+        if ([int64]$metadataInfo.Length -le 0 -or [int64]$metadataInfo.Length -gt 2097152) {
+            throw 'The -ReleaseMetadataPath file size is invalid (maximum 2 MiB).'
         }
         $text = [System.IO.File]::ReadAllText($ReleaseMetadataPath)
         return Read-SignedReleaseMetadata -SourceText $text -SourceDescription $ReleaseMetadataPath
@@ -1256,6 +1727,7 @@ function Install-RackonteAgent {
         if (-not (Test-Path -LiteralPath $script:BinaryPath -PathType Leaf)) {
             throw "Installed agent binary not found at $($script:BinaryPath); cannot run uninstall."
         }
+        Assert-NoReparsePoint -Path $script:BinaryPath -Label 'installed agent binary'
         $arguments = @('--config', $ConfigPath, 'service', 'uninstall')
         if ($Purge) { $arguments += '--purge' }
         $result = Invoke-AgentProcess -FilePath $script:BinaryPath -Arguments $arguments
@@ -1267,23 +1739,7 @@ function Install-RackonteAgent {
         # The installed binary detaches a temporary helper (it cannot delete its
         # own running image). Wait for services and files to actually be removed
         # before reporting success so automation never observes a partial state.
-        $deadline = (Get-Date).AddSeconds(45)
-        while ($true) {
-            $agentSvc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
-            $helperSvc = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
-            $binaryGone = -not (Test-Path -LiteralPath $script:BinaryPath)
-            $configGone = $true
-            if ($Purge) {
-                $configGone = -not (Test-Path -LiteralPath $ConfigPath)
-            }
-            if ($null -eq $agentSvc -and $null -eq $helperSvc -and $binaryGone -and $configGone) {
-                break
-            }
-            if ((Get-Date) -ge $deadline) {
-                throw 'Agent uninstall did not finish within 45 seconds (services or files are still present).'
-            }
-            Start-Sleep -Milliseconds 250
-        }
+        Wait-RackonteUninstallCompletion -PurgeData ([bool]$Purge) -ConfigPathToCheck $ConfigPath
         Write-InstallerLog 'Rackonte Agent uninstalled.'
         return
     }
@@ -1306,6 +1762,14 @@ function Install-RackonteAgent {
         if (-not (Test-Path -LiteralPath $ArtifactPath -PathType Leaf)) {
             throw 'The -ArtifactPath file was not found.'
         }
+        Assert-NoReparsePoint -Path $ArtifactPath -Label 'offline artifact'
+        $offlineInfo = Get-Item -LiteralPath $ArtifactPath -Force -ErrorAction Stop
+        if (($offlineInfo.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'The -ArtifactPath file is a reparse point.'
+        }
+        if ([int64]$offlineInfo.Length -le 0 -or [int64]$offlineInfo.Length -gt 536870912) {
+            throw 'The -ArtifactPath file size is invalid (maximum 512 MiB).'
+        }
         if ([string]::IsNullOrWhiteSpace($ArtifactSha256) -and [string]::IsNullOrWhiteSpace($ReleaseMetadataPath)) {
             throw 'Offline installation requires either -ReleaseMetadataPath (signed metadata) or an explicit -ArtifactSha256 checksum.'
         }
@@ -1320,12 +1784,24 @@ function Install-RackonteAgent {
         throw 'The -ArtifactSha256 value must be a 64-character hexadecimal SHA-256 checksum.'
     }
 
+    $agentBaseUrl = ''
+    if (-not [string]::IsNullOrWhiteSpace($AgentUrl)) {
+        $agentBaseUrl = Assert-AgentUrl $AgentUrl
+    } elseif (-not [string]::IsNullOrWhiteSpace($ServerUrl)) {
+        $agentBaseUrl = Assert-AgentUrl $ServerUrl
+    } elseif (-not [string]::IsNullOrWhiteSpace($baseUrl)) {
+        $agentBaseUrl = Assert-AgentUrl $baseUrl
+    }
+
     $existingConfig = $false
+    $existingServerUrl = ''
     if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+        Assert-ProtectedFileAclAndOwner -Path $ConfigPath -Label 'existing agent configuration'
         try {
             $existing = [System.IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json
             $machineId = [string](Get-OptionalProperty $existing 'machineId' '')
             $credential = [string](Get-OptionalProperty $existing 'credential' '')
+            $existingServerUrl = [string](Get-OptionalProperty $existing 'serverUrl' '')
             if (-not [string]::IsNullOrWhiteSpace($machineId) -and -not [string]::IsNullOrWhiteSpace($credential)) {
                 $existingConfig = $true
             }
@@ -1333,14 +1809,31 @@ function Install-RackonteAgent {
             $existingConfig = $false
         }
     }
-    if ($existingConfig) {
-        Write-InstallerLog "Existing enrolled configuration detected at $ConfigPath; identity and local settings will be preserved."
+    if (-not $existingConfig -and $RecoverIdentity) {
+        throw '-RecoverIdentity requires an existing enrolled agent configuration at the configured -ConfigPath.'
     }
-    if (-not $existingConfig -and [string]::IsNullOrWhiteSpace($baseUrl)) {
-        throw 'A server URL is required to enroll a new agent (provide -ServerUrl).'
+    if ($existingConfig -and $RecoverIdentity) {
+        if ([string]::IsNullOrWhiteSpace($existingServerUrl) -and [string]::IsNullOrWhiteSpace($agentBaseUrl)) {
+            throw '-RecoverIdentity requires the existing configuration to contain serverUrl or an explicit -ServerUrl/-AgentUrl.'
+        }
+        Write-InstallerLog "Credential recovery requested for $ConfigPath; existing local settings and serverUrl will be preserved while machineId/credential are replaced using a machine-bound recovery token."
+    } elseif ($existingConfig) {
+        Write-InstallerLog "Existing enrolled configuration detected at $ConfigPath; identity and local settings will be preserved."
+        if (-not [string]::IsNullOrWhiteSpace($agentBaseUrl)) {
+            $normalizedExistingUrl = $existingServerUrl.Trim().TrimEnd('/')
+            if (-not ($normalizedExistingUrl -ieq $agentBaseUrl)) {
+                Write-InstallerLog 'Existing enrolled configuration preserves its locally owned serverUrl; -AgentUrl is only applied during fresh enrollment.' 'WARN'
+            }
+        }
+    }
+    if (-not $existingConfig -and [string]::IsNullOrWhiteSpace($agentBaseUrl)) {
+        throw 'An agent server URL is required to enroll a new agent (provide -ServerUrl or -AgentUrl).'
+    }
+    if (-not $existingConfig -and -not [string]::IsNullOrWhiteSpace($baseUrl) -and -not ($baseUrl -ieq $agentBaseUrl)) {
+        Write-InstallerLog "Using split origins: installer metadata/download/TLS origin $baseUrl; agent ingress/enrollment origin $agentBaseUrl"
     }
 
-    $tokenNeeded = (-not $existingConfig) -or (-not $offline)
+    $tokenNeeded = (-not $existingConfig) -or $RecoverIdentity -or (-not $offline)
     $token = ''
     if ($tokenNeeded) {
         $token = Read-EnrollmentToken
@@ -1349,6 +1842,8 @@ function Install-RackonteAgent {
 
     $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ('rackonte-install-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+    $artifactFile = Join-Path $workDir 'monitoring-agent.exe'
+    $stagedBinary = Join-Path $script:InstallDir 'monitoring-agent.exe.new'
     $rollback = @{
         BinaryReplaced = $false
         HadBinary = $false
@@ -1359,9 +1854,11 @@ function Install-RackonteAgent {
         HelperWasRunning = $false
         NewService = $false
         FreshConfig = $false
+        ServicesStopped = $false
+        CustomKeyWritten = $false
     }
     try {
-        $artifactFile = Join-Path $workDir 'monitoring-agent.exe'
+        Set-ProtectedDirectoryAcl $workDir 'ReadAndExecute'
         $metadata = $null
         $selected = $null
         $expectedChecksum = ''
@@ -1398,6 +1895,7 @@ function Install-RackonteAgent {
                 throw 'The supplied -ArtifactSha256 does not match the signed release metadata checksum.'
             }
         }
+        Set-ProtectedBinaryAcl -Path $artifactFile
         $artifactInfo = Get-Item -LiteralPath $artifactFile
         if ($null -ne $selected -and $artifactInfo.Length -ne [int64]$selected.SizeBytes) {
             throw "Agent artifact size mismatch: expected $($selected.SizeBytes) bytes, got $($artifactInfo.Length)."
@@ -1409,25 +1907,38 @@ function Install-RackonteAgent {
         Write-InstallerLog "Verified agent artifact SHA-256 $actualChecksum"
 
         $configDir = Split-Path -Parent $ConfigPath
-        # The agent service only needs read/execute on its install directory;
-        # the LocalSystem updater helper is the sole writer of the executable.
+        # The agent service has read/execute only on its install directory and
+        # read-only access to its config file/parent (the data root itself is not
+        # agent-writable); only logs/state/updates/cache are agent-writable.
         Set-ProtectedDirectoryAcl $script:InstallDir 'ReadAndExecute'
-        $protectedDirs = @($script:DataDir, $script:LogDir, $script:StateDir, $script:UpdateDir)
-        foreach ($directory in $protectedDirs) {
+        Set-ProtectedDirectoryAcl $script:DataDir 'ReadAndExecute'
+        $writableDirs = @($script:LogDir, $script:StateDir, $script:UpdateDir, $script:CacheDir)
+        foreach ($directory in $writableDirs) {
             Set-ProtectedDirectoryAcl $directory 'Modify'
         }
         if (-not [string]::IsNullOrWhiteSpace($configDir)) {
-            if ((Test-Path -LiteralPath $configDir) -and (
-                    -not ($configDir.TrimEnd('\') -ieq $script:DataDir.TrimEnd('\')) -and
-                    -not ($configDir.StartsWith($script:DataDir.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase)))) {
-                # Never rewrite the ACL of an unrelated pre-existing directory
-                # chosen via -ConfigPath; the agent hardens its config file.
-                Write-InstallerLog "Using existing custom configuration directory $configDir"
-            } else {
-                Set-ProtectedDirectoryAcl $configDir 'Modify'
+            if (-not ($configDir.TrimEnd('\') -ieq $script:DataDir.TrimEnd('\'))) {
+                if ((Test-Path -LiteralPath $configDir -PathType Container) -and (Test-SharedSystemDirectory -Path $configDir)) {
+                    # Existing non-dedicated directory under shared Program
+                    # Files/ProgramData must already be safely protected; never
+                    # rewrite an unrelated/system directory in place.
+                    Assert-ExistingProtectedDirectoryAclAndOwner -Path $configDir -Label 'existing custom configuration directory'
+                    Write-InstallerLog "Using existing protected custom configuration directory $configDir"
+                } else {
+                    Set-ProtectedDirectoryAcl $configDir 'ReadAndExecute'
+                }
             }
         }
-        $script:LogFile = Join-Path $script:LogDir 'install.log'
+        if (Test-Path -LiteralPath $script:TrustedReleaseKeysPath) {
+            if (-not (Test-Path -LiteralPath $script:TrustedReleaseKeysPath -PathType Leaf)) {
+                throw "The custom release key path $($script:TrustedReleaseKeysPath) exists and is not a regular file."
+            }
+            if ([string]::IsNullOrWhiteSpace($ReleasePublicKey)) {
+                [void](Get-PersistedCustomReleaseKeyBlocks)
+                Write-InstallerLog 'Existing admin-managed custom release key file will be preserved and is included in metadata verification.'
+            }
+        }
+        Initialize-InstallerLog
 
         $existingAgent = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
         $existingHelper = Get-Service -Name $script:HelperServiceName -ErrorAction SilentlyContinue
@@ -1439,17 +1950,20 @@ function Install-RackonteAgent {
             $rollback.HelperExisted = $true
             if ($existingHelper.Status -ne 'Stopped') { $rollback.HelperWasRunning = $true }
         }
+        $rollback.ServicesStopped = $true
         [void](Stop-RackonteServiceIfRunning -Name $script:ServiceName)
         [void](Stop-RackonteServiceIfRunning -Name $script:HelperServiceName)
 
         if (Test-Path -LiteralPath $script:BinaryPath -PathType Leaf) {
+            Assert-NoReparsePoint -Path $script:BinaryPath -Label 'installed agent binary'
             $rollback.HadBinary = $true
             $rollback.BackupPath = Join-Path $script:InstallDir 'monitoring-agent.exe.previous'
             Copy-Item -LiteralPath $script:BinaryPath -Destination $rollback.BackupPath -Force
+            Set-ProtectedBinaryAcl -Path $rollback.BackupPath
         }
-        $stagedBinary = Join-Path $script:InstallDir 'monitoring-agent.exe.new'
         if (Test-Path -LiteralPath $stagedBinary) { Remove-Item -LiteralPath $stagedBinary -Force }
         Copy-Item -LiteralPath $artifactFile -Destination $stagedBinary -Force
+        Set-ProtectedBinaryAcl -Path $stagedBinary
         $stagedHash = Get-Sha256Hex $stagedBinary
         if ($stagedHash -ne $expectedChecksum) {
             Remove-Item -LiteralPath $stagedBinary -Force -ErrorAction SilentlyContinue
@@ -1459,26 +1973,40 @@ function Install-RackonteAgent {
             Remove-Item -LiteralPath $script:BinaryPath -Force
         }
         Move-Item -LiteralPath $stagedBinary -Destination $script:BinaryPath -Force
+        Assert-NoReparsePoint -Path $script:BinaryPath -Label 'installed agent binary'
+        Set-ProtectedBinaryAcl -Path $script:BinaryPath
         $rollback.BinaryReplaced = $true
         Write-InstallerLog "Installed agent binary to $($script:BinaryPath)"
 
-        if (-not $existingConfig) {
-            Write-InstallerLog 'Enrolling agent using token from stdin'
-            $enrollArgs = @('enroll', '--config', $ConfigPath, '--server-url', $baseUrl)
+        if ((-not $existingConfig) -or $RecoverIdentity) {
+            if ($RecoverIdentity) {
+                Write-InstallerLog 'Recovering existing agent identity using a machine-bound recovery token from stdin'
+                $enrollArgs = @('enroll', '--replace-identity', '--config', $ConfigPath)
+            } else {
+                Write-InstallerLog "Enrolling agent against $agentBaseUrl using token from stdin"
+                $enrollArgs = @('enroll', '--config', $ConfigPath, '--server-url', $agentBaseUrl)
+            }
             $enrollResult = Invoke-AgentProcess -FilePath $script:BinaryPath -Arguments $enrollArgs -StandardInput $token
             if ($enrollResult.ExitCode -ne 0) {
                 $detail = ($enrollResult.Stderr + ' ' + $enrollResult.Stdout).Trim()
                 if ($detail.Length -gt 800) { $detail = $detail.Substring($detail.Length - 800) }
                 throw "Agent enrollment failed (exit code $($enrollResult.ExitCode)): $detail"
             }
-            $rollback.FreshConfig = $true
+            if (-not $RecoverIdentity) { $rollback.FreshConfig = $true }
             if (-not (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
                 throw "Agent enrollment completed but configuration was not written to $ConfigPath."
             }
-            Write-InstallerLog 'Agent enrollment completed and identity persisted.'
+            Assert-ProtectedFileAclAndOwner -Path $ConfigPath -Label 'enrolled agent configuration'
+            if ($RecoverIdentity) {
+                Write-InstallerLog 'Agent credential recovery completed; existing local configuration was preserved.'
+            } else {
+                Write-InstallerLog 'Agent enrollment completed and identity persisted.'
+            }
         }
 
-        $installResult = Invoke-AgentProcess -FilePath $script:BinaryPath -Arguments @('--config', $ConfigPath, 'service', 'install')
+        $serviceInstallArgs = @('--config', $ConfigPath, 'service', 'install')
+        if ($AllowLocalSystemFallback) { $serviceInstallArgs += '--allow-localsystem-fallback' }
+        $installResult = Invoke-AgentProcess -FilePath $script:BinaryPath -Arguments $serviceInstallArgs
         if ($installResult.Stdout) { Write-InstallerLog ($installResult.Stdout.Trim()) }
         if ($installResult.ExitCode -ne 0) {
             $detail = ($installResult.Stderr + ' ' + $installResult.Stdout).Trim()
@@ -1510,50 +2038,170 @@ function Install-RackonteAgent {
         if ($doctorResult.ExitCode -ne 0) {
             throw "Agent doctor check failed after installation (exit code $($doctorResult.ExitCode)). Review the diagnostics above and the agent log in $($script:LogDir)."
         }
+        if (-not [string]::IsNullOrWhiteSpace($ReleasePublicKey)) {
+            $customKeyBlocks = Get-CustomReleasePublicKeyBlocks -Value $ReleasePublicKey -Label '-ReleasePublicKey'
+            $customKeyContent = (($customKeyBlocks -join "`n") + "`n")
+            Assert-NoReparsePoint -Path $script:TrustedReleaseKeysPath -Label 'custom release key file'
+            $previousKeyBackup = Join-Path $workDir 'trusted-release-keys.previous'
+            if (Test-Path -LiteralPath $script:TrustedReleaseKeysPath -PathType Leaf) {
+                Copy-Item -LiteralPath $script:TrustedReleaseKeysPath -Destination $previousKeyBackup -Force
+            }
+            $tempKeyPath = Join-Path $script:InstallDir ('.trusted-release-keys.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            $keyReplaceBackupPath = Join-Path $script:InstallDir ('.trusted-release-keys.' + [Guid]::NewGuid().ToString('N') + '.previous')
+            try {
+                $encoding = New-Object System.Text.UTF8Encoding($false)
+                [System.IO.File]::WriteAllText($tempKeyPath, $customKeyContent, $encoding)
+                Set-ProtectedBinaryAcl -Path $tempKeyPath -ServiceRights 'Read'
+                if (Test-Path -LiteralPath $script:TrustedReleaseKeysPath -PathType Leaf) {
+                    $existingKeyItem = Get-Item -LiteralPath $script:TrustedReleaseKeysPath -Force -ErrorAction Stop
+                    if (($existingKeyItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                        throw 'Existing custom release key path is a reparse point.'
+                    }
+                    # File.Replace requires a concrete backup path for
+                    # PowerShell 5.1 (.NET Framework) and PowerShell 7. Keep
+                    # the backup beside the key for same-volume atomic replace.
+                    [System.IO.File]::Replace($tempKeyPath, $script:TrustedReleaseKeysPath, $keyReplaceBackupPath)
+                    $rollback.CustomKeyWritten = $true
+                    if (Test-Path -LiteralPath $keyReplaceBackupPath) {
+                        Remove-Item -LiteralPath $keyReplaceBackupPath -Force -ErrorAction SilentlyContinue
+                    }
+                } else {
+                    if (Test-Path -LiteralPath $script:TrustedReleaseKeysPath) {
+                        throw "Custom release key path $($script:TrustedReleaseKeysPath) exists and is not a regular file."
+                    }
+                    [System.IO.File]::Move($tempKeyPath, $script:TrustedReleaseKeysPath)
+                    # Mark rollback immediately after replacement so a failure in
+                    # the subsequent ACL/assert steps restores or removes the key.
+                    $rollback.CustomKeyWritten = $true
+                }
+                Set-ProtectedBinaryAcl -Path $script:TrustedReleaseKeysPath -ServiceRights 'Read'
+                Assert-ProtectedFileAclAndOwner -Path $script:TrustedReleaseKeysPath -Label 'custom release key file'
+                Write-InstallerLog 'Installed admin-managed custom trusted release public key(s) in the protected install directory.'
+            } catch {
+                if (Test-Path -LiteralPath $tempKeyPath) { Remove-Item -LiteralPath $tempKeyPath -Force -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $keyReplaceBackupPath) { Remove-Item -LiteralPath $keyReplaceBackupPath -Force -ErrorAction SilentlyContinue }
+                throw "Failed to install custom trusted release key file: $($_.Exception.Message)"
+            }
+        }
         if (-not [string]::IsNullOrWhiteSpace($rollback.BackupPath) -and (Test-Path -LiteralPath $rollback.BackupPath -PathType Leaf)) {
             Remove-Item -LiteralPath $rollback.BackupPath -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath $stagedBinary) {
+            Remove-Item -LiteralPath $stagedBinary -Force -ErrorAction SilentlyContinue
         }
         Write-InstallerLog 'Rackonte Agent installed and connected. Verify the machine appears in the dashboard.'
     } catch {
         $failure = $_
         Write-InstallerLog ("Installation failed: " + $failure.Exception.Message) 'ERROR'
-        if ($rollback.BinaryReplaced -or $rollback.NewService -or $rollback.FreshConfig) {
+        if ($rollback.BinaryReplaced -or $rollback.NewService -or $rollback.FreshConfig -or $rollback.ServicesStopped) {
             Write-InstallerLog 'Rolling back binary and service state.' 'WARN'
-            if (-not $rollback.AgentExisted) {
+            # Stop both services before restoring the previous binary/key. A
+            # successfully restarted new agent still locks monitoring-agent.exe
+            # and previously caused a secondary "file in use" rollback error.
+            try {
+                [void](Stop-RackonteServiceIfRunning -Name $script:HelperServiceName)
+                [void](Stop-RackonteServiceIfRunning -Name $script:ServiceName)
+            } catch {
+                Write-InstallerLog ("Rollback service stop failed: " + $_.Exception.Message) 'ERROR'
+            }
+            if (-not $rollback.AgentExisted -and ($rollback.NewService -or $rollback.FreshConfig -or $rollback.BinaryReplaced)) {
                 # Fresh install failure: remove any partially registered
-                # service and fresh state through the installed CLI while the
-                # binary is still present.
+                # service, binary and fresh state through a non-running copy of
+                # the agent (the work-dir artifact copy is not locked) and wait
+                # for cleanup completion before restoring/returning.
                 try {
                     $agentService = Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue
-                    if (($null -ne $agentService -or $rollback.NewService) -and (Test-Path -LiteralPath $script:BinaryPath -PathType Leaf)) {
-                        [void](Invoke-AgentProcess -FilePath $script:BinaryPath -Arguments @('--config', $ConfigPath, 'service', 'uninstall', '--purge'))
+                    if (($null -ne $agentService -or $rollback.NewService -or $rollback.FreshConfig) -and (Test-Path -LiteralPath $script:BinaryPath -PathType Leaf)) {
+                        $uninstaller = $script:BinaryPath
+                        if (-not [string]::IsNullOrWhiteSpace($artifactFile) -and (Test-Path -LiteralPath $artifactFile -PathType Leaf)) {
+                            $uninstaller = $artifactFile
+                        }
+                        $cleanupArgs = @('--config', $ConfigPath, 'service', 'uninstall')
+                        $cleanupPurge = (-not $existingConfig)
+                        if ($cleanupPurge) { $cleanupArgs += '--purge' }
+                        $cleanup = Invoke-AgentProcess -FilePath $uninstaller -Arguments $cleanupArgs
+                        if ($cleanup.ExitCode -ne 0) {
+                            Write-InstallerLog ("Rollback service cleanup failed (exit code " + [string]$cleanup.ExitCode + "): " + (($cleanup.Stderr + ' ' + $cleanup.Stdout).Trim())) 'ERROR'
+                        } else {
+                            Wait-RackonteUninstallCompletion -PurgeData $cleanupPurge -ConfigPathToCheck $ConfigPath
+                        }
                     }
                 } catch {
                     Write-InstallerLog ("Rollback service cleanup failed: " + $_.Exception.Message) 'ERROR'
                 }
             }
-            try {
-                if ($rollback.HadBinary -and (Test-Path -LiteralPath $rollback.BackupPath -PathType Leaf)) {
-                    if (Test-Path -LiteralPath $script:BinaryPath) { Remove-Item -LiteralPath $script:BinaryPath -Force -ErrorAction SilentlyContinue }
-                    Copy-Item -LiteralPath $rollback.BackupPath -Destination $script:BinaryPath -Force
-                } else {
-                    if (Test-Path -LiteralPath $script:BinaryPath) { Remove-Item -LiteralPath $script:BinaryPath -Force -ErrorAction SilentlyContinue }
+            if ($rollback.BinaryReplaced -or (Test-Path -LiteralPath $stagedBinary)) {
+                try {
+                    if (Test-Path -LiteralPath $stagedBinary) { Remove-Item -LiteralPath $stagedBinary -Force -ErrorAction SilentlyContinue }
+                    if ($rollback.BinaryReplaced) {
+                        if ($rollback.HadBinary -and (Test-Path -LiteralPath $rollback.BackupPath -PathType Leaf)) {
+                            $restoreError = $null
+                            for ($restoreAttempt = 0; $restoreAttempt -lt 20; $restoreAttempt++) {
+                                try {
+                                    if (Test-Path -LiteralPath $script:BinaryPath) {
+                                        Remove-Item -LiteralPath $script:BinaryPath -Force -ErrorAction Stop
+                                    }
+                                    Copy-Item -LiteralPath $rollback.BackupPath -Destination $script:BinaryPath -Force -ErrorAction Stop
+                                    $restoreError = $null
+                                    break
+                                } catch {
+                                    $restoreError = $_
+                                    Start-Sleep -Milliseconds 250
+                                }
+                            }
+                            if ($null -ne $restoreError) { throw $restoreError }
+                            Assert-NoReparsePoint -Path $script:BinaryPath -Label 'restored agent binary'
+                            Set-ProtectedBinaryAcl -Path $script:BinaryPath
+                            Remove-Item -LiteralPath $rollback.BackupPath -Force -ErrorAction SilentlyContinue
+                        } elseif (-not $rollback.HadBinary) {
+                            if (Test-Path -LiteralPath $script:BinaryPath) { Remove-Item -LiteralPath $script:BinaryPath -Force -ErrorAction SilentlyContinue }
+                        }
+                    }
+                } catch {
+                    Write-InstallerLog ("Rollback binary restore failed: " + $_.Exception.Message) 'ERROR'
                 }
-            } catch {
-                Write-InstallerLog ("Rollback binary restore failed: " + $_.Exception.Message) 'ERROR'
             }
             if (-not $rollback.AgentExisted -and $rollback.FreshConfig -and (Test-Path -LiteralPath $ConfigPath -PathType Leaf)) {
                 try { Remove-Item -LiteralPath $ConfigPath -Force -ErrorAction SilentlyContinue } catch { }
             }
+            if ($rollback.CustomKeyWritten) {
+                try {
+                    $previousKeyBackup = Join-Path $workDir 'trusted-release-keys.previous'
+                    if (Test-Path -LiteralPath $previousKeyBackup -PathType Leaf) {
+                        $restoreKeyTemp = Join-Path $script:InstallDir ('.trusted-release-keys.' + [Guid]::NewGuid().ToString('N') + '.restore.tmp')
+                        $restoreKeyBackup = Join-Path $script:InstallDir ('.trusted-release-keys.' + [Guid]::NewGuid().ToString('N') + '.restore.previous')
+                        try {
+                            Copy-Item -LiteralPath $previousKeyBackup -Destination $restoreKeyTemp -Force
+                            Set-ProtectedBinaryAcl -Path $restoreKeyTemp -ServiceRights 'Read'
+                            if (Test-Path -LiteralPath $script:TrustedReleaseKeysPath -PathType Leaf) {
+                                [System.IO.File]::Replace($restoreKeyTemp, $script:TrustedReleaseKeysPath, $restoreKeyBackup)
+                            } else {
+                                [System.IO.File]::Move($restoreKeyTemp, $script:TrustedReleaseKeysPath)
+                            }
+                        } finally {
+                            if (Test-Path -LiteralPath $restoreKeyTemp) { Remove-Item -LiteralPath $restoreKeyTemp -Force -ErrorAction SilentlyContinue }
+                            if (Test-Path -LiteralPath $restoreKeyBackup) { Remove-Item -LiteralPath $restoreKeyBackup -Force -ErrorAction SilentlyContinue }
+                        }
+                        Set-ProtectedBinaryAcl -Path $script:TrustedReleaseKeysPath -ServiceRights 'Read'
+                    } elseif (Test-Path -LiteralPath $script:TrustedReleaseKeysPath -PathType Leaf) {
+                        Remove-Item -LiteralPath $script:TrustedReleaseKeysPath -Force -ErrorAction SilentlyContinue
+                    }
+                } catch {
+                    Write-InstallerLog ("Rollback custom release key restore failed: " + $_.Exception.Message) 'ERROR'
+                }
+            }
             if ($rollback.AgentExisted) {
-                foreach ($name in @($script:HelperServiceName, $script:ServiceName)) {
+                foreach ($item in @(
+                        @{ Name = $script:HelperServiceName; WasRunning = [bool]$rollback.HelperWasRunning },
+                        @{ Name = $script:ServiceName; WasRunning = [bool]$rollback.AgentWasRunning })) {
+                    if (-not $item.WasRunning) { continue }
                     try {
-                        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+                        $service = Get-Service -Name $item.Name -ErrorAction SilentlyContinue
                         if ($null -ne $service -and $service.Status -eq 'Stopped') {
-                            Start-Service -Name $name -ErrorAction Stop
+                            Start-Service -Name $item.Name -ErrorAction Stop
                         }
                     } catch {
-                        Write-InstallerLog ("Rollback service restart failed for ${name}: " + $_.Exception.Message) 'ERROR'
+                        Write-InstallerLog ("Rollback service restart failed for " + $item.Name + ": " + $_.Exception.Message) 'ERROR'
                     }
                 }
             }
@@ -1584,14 +2232,15 @@ try {
             Add-Type -TypeDefinition $script:VerifierSource -ReferencedAssemblies 'System.Numerics' -ErrorAction Stop
         }
     }
-    $defaultLogPath = Join-Path $script:LogDir 'install.log'
-    if (Test-Path -LiteralPath $script:LogDir) {
-        $script:LogFile = $defaultLogPath
-    }
     Install-RackonteAgent
 } catch {
     $message = $_.Exception.Message
     Write-Host ("Rackonte Agent installer failed: " + $message) -ForegroundColor Red
     exit 1
+} finally {
+    if ($null -ne $script:LogWriter) {
+        try { $script:LogWriter.Dispose() } catch { }
+        $script:LogWriter = $null
+    }
 }
 exit 0

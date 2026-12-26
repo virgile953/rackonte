@@ -32,6 +32,7 @@ const (
 	UpdateStateFileName        = "update-state.json"
 	UninstallRequestFileName   = "uninstall-request"
 	ConfigFileName             = "agent.json"
+	TrustedReleaseKeysFileName = "trusted-release-keys.pem"
 	RemoteManagementCapability = "monitoring_config.v1"
 )
 

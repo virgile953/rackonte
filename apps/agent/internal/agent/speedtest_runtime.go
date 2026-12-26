@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -29,6 +28,12 @@ const (
 	speedtestMaxCandidates      = 20
 	speedtestMaxCandidatePorts  = 128
 )
+
+// speedtestProbeDial is injectable for deterministic probe error tests.
+var speedtestProbeDial = func(ctx context.Context, address string, timeout time.Duration) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: timeout}
+	return dialer.DialContext(ctx, "tcp", address)
+}
 
 type speedtestCandidatePayload struct {
 	ServerID           string   `json:"serverId"`
@@ -375,13 +380,14 @@ func (runtime *Runtime) runSpeedtestCommand(ctx context.Context, command protoco
 	}
 
 	runtime.speedtestMu.Lock()
-	if runtime.speedtestID != "" {
+	if runtime.speedtestID != "" || runtime.speedtestRun {
 		runtime.speedtestMu.Unlock()
 		return nil, fmt.Errorf("a speedtest is already running")
 	}
 	testCtx, cancel := context.WithCancelCause(ctx)
 	runtime.speedtestID = payload.TestID
 	runtime.speedtestStop = cancel
+	runtime.speedtestRun = true
 	runtime.speedtestMu.Unlock()
 
 	timeoutCtx, timeoutCancel := context.WithTimeoutCause(testCtx, timeout, speedtest.ErrTimeout)
@@ -389,6 +395,7 @@ func (runtime *Runtime) runSpeedtestCommand(ctx context.Context, command protoco
 	defer func() {
 		cancel(nil)
 		runtime.speedtestMu.Lock()
+		runtime.speedtestRun = false
 		if runtime.speedtestID == payload.TestID {
 			runtime.speedtestID = ""
 			runtime.speedtestStop = nil
@@ -626,8 +633,7 @@ func (runtime *Runtime) runSpeedtestProbeCommand(ctx context.Context, command pr
 			return nil, ctx.Err()
 		}
 		begin := time.Now()
-		dialer := net.Dialer{Timeout: timeout}
-		connection, dialErr := dialer.DialContext(ctx, "tcp", net.JoinHostPort(payload.Host, strconv.Itoa(port)))
+		connection, dialErr := speedtestProbeDial(ctx, net.JoinHostPort(payload.Host, strconv.Itoa(port)), timeout)
 		latencyMs := float64(time.Since(begin)) / float64(time.Millisecond)
 		if dialErr == nil {
 			_ = connection.Close()
@@ -638,9 +644,9 @@ func (runtime *Runtime) runSpeedtestProbeCommand(ctx context.Context, command pr
 			})
 			continue
 		}
-		code := speedtest.CodeConnectionRefused
-		if errors.Is(dialErr, context.DeadlineExceeded) {
-			code = speedtest.CodeConnectionTimeout
+		code := speedtest.CodeUnknownError
+		if failure := speedtest.ClassifyConnectionError(dialErr); failure != nil {
+			code = failure.Code
 		}
 		results = append(results, map[string]any{
 			"port":      port,

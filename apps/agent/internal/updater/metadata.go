@@ -7,9 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
+
+	"github.com/virgile953/rackonte/apps/agent/internal/platform"
 )
 
 // OfficialReleasePublicKeyPEM is the embedded Rackonte official Ed25519
@@ -20,24 +24,130 @@ MCowBQYDK2VwAyEAIDeHcvCXp/7k2Xa26VZUP7jbzCb8+92RtZO8/Iqm/hg=
 -----END PUBLIC KEY-----`
 
 // TrustedReleasePublicKeys is the trusted key list used by agent staging and
-// the privileged helper. Tests may append a synthetic key, but production code
-// always starts from the embedded official key and never trusts catalog-supplied
-// keys.
+// the privileged helper. Tests may override it with synthetic keys; production
+// code always retains the embedded official key and additionally loads
+// admin-managed custom public keys from the fixed protected key file. Keys are
+// never taken from downloaded catalog/manifest metadata.
 var TrustedReleasePublicKeys = []string{OfficialReleasePublicKeyPEM}
 
-// TrustedReleaseKeys returns a copy of the currently trusted public keys.
-func TrustedReleaseKeys() []string {
-	return append([]string{}, TrustedReleasePublicKeys...)
-}
+// TrustedReleaseKeysPath is a seam for tests to point the custom public-key
+// file loader at a temporary path. Production uses the fixed protected path
+// under the install directory on Windows.
+var TrustedReleaseKeysPath = platform.TrustedReleaseKeysPath
 
-// HasTrustedReleaseKeys reports whether at least one trusted key is configured.
-func HasTrustedReleaseKeys() bool {
-	for _, key := range TrustedReleasePublicKeys {
-		if strings.TrimSpace(key) != "" {
-			return true
+// MaxCustomReleaseKeysBytes bounds the admin-managed custom release key file.
+const MaxCustomReleaseKeysBytes = 64 * 1024
+
+// parseCustomReleaseKeys strictly validates one or more PEM-encoded Ed25519
+// PUBLIC KEY blocks with no extra data, headers or other block types.
+func parseCustomReleaseKeys(raw []byte) ([]string, error) {
+	remaining := bytes.TrimSpace(raw)
+	if len(remaining) == 0 {
+		return nil, fmt.Errorf("release key file is empty")
+	}
+	const blockHeader = "-----BEGIN PUBLIC KEY-----"
+	var keys []string
+	for len(remaining) > 0 {
+		if !bytes.HasPrefix(remaining, []byte(blockHeader)) {
+			return nil, fmt.Errorf("unexpected non-PEM or unsupported PEM data")
+		}
+		block, rest := pem.Decode(remaining)
+		if block == nil {
+			return nil, fmt.Errorf("malformed PEM block")
+		}
+		if len(block.Headers) != 0 {
+			return nil, fmt.Errorf("PEM headers are not allowed")
+		}
+		if block.Type != "PUBLIC KEY" {
+			return nil, fmt.Errorf("unsupported PEM block type %q", block.Type)
+		}
+		parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("invalid public key: %w", err)
+		}
+		key, ok := parsed.(ed25519.PublicKey)
+		if !ok || len(key) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("public key is not Ed25519")
+		}
+		keys = append(keys, strings.TrimSpace(string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: block.Bytes}))))
+		if len(keys) > 16 {
+			return nil, fmt.Errorf("too many custom release public keys (maximum 16)")
+		}
+		remaining = bytes.TrimSpace(rest)
+		if len(remaining) > 0 && !bytes.HasPrefix(remaining, []byte(blockHeader)) {
+			return nil, fmt.Errorf("unexpected trailing data after PEM block")
 		}
 	}
-	return false
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("no public keys found")
+	}
+	return keys, nil
+}
+
+// LoadTrustedReleaseKeys returns the embedded/default trusted keys plus any
+// keys from the fixed admin-managed protected key file. A missing custom file
+// is allowed; an existing malformed, unsafe, unreadable or insecure file fails
+// closed instead of silently falling back to the embedded key.
+func LoadTrustedReleaseKeys() ([]string, error) {
+	keys := make([]string, 0, len(TrustedReleasePublicKeys)+2)
+	addKey := func(value string) {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
+			return
+		}
+		for _, existing := range keys {
+			if strings.TrimSpace(existing) == trimmed {
+				return
+			}
+		}
+		keys = append(keys, trimmed)
+	}
+	for _, key := range TrustedReleasePublicKeys {
+		addKey(key)
+	}
+	addKey(OfficialReleasePublicKeyPEM)
+	if TrustedReleaseKeysPath != nil {
+		path := strings.TrimSpace(TrustedReleaseKeysPath())
+		if path != "" {
+			if err := platform.RejectReparsePoints(path); err != nil {
+				return nil, fmt.Errorf("custom release key file %s rejected: %w", path, err)
+			}
+			raw, err := platform.ReadProtectedFile(path, MaxCustomReleaseKeysBytes)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					return keys, nil
+				}
+				return nil, fmt.Errorf("custom release key file %s is unavailable or insecure: %w", path, err)
+			}
+			customKeys, parseErr := parseCustomReleaseKeys(raw)
+			if parseErr != nil {
+				return nil, fmt.Errorf("custom release key file %s is invalid: %w", path, parseErr)
+			}
+			for _, key := range customKeys {
+				addKey(key)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("no trusted release public key is configured")
+	}
+	return keys, nil
+}
+
+// TrustedReleaseKeys returns a copy of the currently trusted public keys or
+// nil if the custom key file exists but is unsafe/malformed (fail closed).
+func TrustedReleaseKeys() []string {
+	keys, err := LoadTrustedReleaseKeys()
+	if err != nil {
+		return nil
+	}
+	return keys
+}
+
+// HasTrustedReleaseKeys reports whether trusted release keys load cleanly.
+func HasTrustedReleaseKeys() bool {
+	keys, err := LoadTrustedReleaseKeys()
+	return err == nil && len(keys) > 0
 }
 
 // VerifiedRelease is the approved immutable release identity extracted from
@@ -106,7 +216,11 @@ func VerifySignedReleaseMetadata(raw []byte, trustedKeys []string, expectedVersi
 		return VerifiedReleaseMetadata{}, fmt.Errorf("release metadata exceeds %d bytes", MaxMetadataBytes)
 	}
 	if len(trustedKeys) == 0 {
-		trustedKeys = TrustedReleaseKeys()
+		loadedKeys, loadErr := LoadTrustedReleaseKeys()
+		if loadErr != nil {
+			return VerifiedReleaseMetadata{}, loadErr
+		}
+		trustedKeys = loadedKeys
 	}
 	if len(trustedKeys) == 0 {
 		return VerifiedReleaseMetadata{}, fmt.Errorf("no trusted release public key is configured")

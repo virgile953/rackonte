@@ -104,6 +104,10 @@ func (runtime *Runtime) connectionLoop() {
 		if runtime.stopping.Load() {
 			return
 		}
+		runtime.waitForStableAgentUpdateState()
+		if runtime.stopping.Load() {
+			return
+		}
 		runtime.log.Info("connecting to server", map[string]any{
 			"url":     runtime.cfg.Load().ServerURL,
 			"attempt": attempt,

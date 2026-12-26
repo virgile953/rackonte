@@ -24,12 +24,15 @@ var (
 )
 
 type diskStatEntry struct {
-	device     string
-	readBytes  int64
-	writeBytes int64
-	readOps    int64
-	writeOps   int64
-	ioTimeMs   int64
+	device      string
+	readBytes   int64
+	writeBytes  int64
+	readOps     int64
+	writeOps    int64
+	readTimeMs  int64
+	writeTimeMs int64
+	inProgress  int64
+	ioTimeMs    int64
 }
 
 func parseDiskstats(raw string) []diskStatEntry {
@@ -60,23 +63,30 @@ func parseDiskstats(raw string) []diskStatEntry {
 			value, err := strconv.ParseInt(parts[index], 10, 64)
 			return value, err == nil
 		}
-		// Linux /proc/diskstats: reads completed, sectors read, writes
-		// completed, sectors written, milliseconds spent doing I/O.
+		// Linux /proc/diskstats (fields 1-based): 4 reads completed, 6 sectors
+		// read, 7 ms reading, 8 writes completed, 10 sectors written, 11 ms
+		// writing, 12 I/Os currently in progress, 13 ms doing I/O.
 		readOps, ok1 := number(3)
 		sectorsRead, ok2 := number(5)
-		writeOps, ok3 := number(7)
-		sectorsWritten, ok4 := number(9)
-		ioTime, ok5 := number(12)
-		if !(ok1 && ok2 && ok3 && ok4 && ok5) {
+		readTime, ok3 := number(6)
+		writeOps, ok4 := number(7)
+		sectorsWritten, ok5 := number(9)
+		writeTime, ok6 := number(10)
+		inProgress, ok7 := number(11)
+		ioTime, ok8 := number(12)
+		if !(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8) {
 			continue
 		}
 		entries = append(entries, diskStatEntry{
-			device:     device,
-			readBytes:  sectorsRead * 512,
-			writeBytes: sectorsWritten * 512,
-			readOps:    readOps,
-			writeOps:   writeOps,
-			ioTimeMs:   ioTime,
+			device:      device,
+			readBytes:   sectorsRead * 512,
+			writeBytes:  sectorsWritten * 512,
+			readOps:     readOps,
+			writeOps:    writeOps,
+			readTimeMs:  readTime,
+			writeTimeMs: writeTime,
+			inProgress:  inProgress,
+			ioTimeMs:    ioTime,
 		})
 	}
 	sort.Slice(entries, func(left, right int) bool { return entries[left].device < entries[right].device })
@@ -94,14 +104,21 @@ func (set *Set) Disks() ([]protocol.DiskSample, error) {
 	readings := make([]diskReading, 0, len(entries))
 	for _, entry := range entries {
 		model := readOptionalTrimmed(set.path("/sys/block/" + entry.device + "/device/model"))
+		var queueLength *float64
+		if entry.inProgress >= 0 {
+			queueLength = floatPtr(float64(entry.inProgress))
+		}
 		readings = append(readings, diskReading{
 			device:       entry.device,
 			readBytes:    entry.readBytes,
 			writeBytes:   entry.writeBytes,
 			readOps:      entry.readOps,
 			writeOps:     entry.writeOps,
+			readTimeNs:   entry.readTimeMs * int64(time.Millisecond),
+			writeTimeNs:  entry.writeTimeMs * int64(time.Millisecond),
 			ioTimeNs:     entry.ioTimeMs * int64(time.Millisecond),
 			timeReliable: true,
+			queueLength:  queueLength,
 			model:        model,
 		})
 	}

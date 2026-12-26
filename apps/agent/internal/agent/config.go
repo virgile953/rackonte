@@ -3,6 +3,7 @@ package agent
 import (
 	"sort"
 
+	"github.com/virgile953/rackonte/apps/agent/internal/collectors"
 	"github.com/virgile953/rackonte/apps/agent/internal/config"
 	"github.com/virgile953/rackonte/apps/agent/internal/protocol"
 )
@@ -88,12 +89,26 @@ func copyStrings(values []string) []string {
 }
 
 // applyServerConfig merges a live server configuration update. Only collector
-// settings can change; identity, server URL and buffering stay local.
+// settings can change; identity, server URL and buffering stay local. The same
+// local ownership policy applied to managed snapshots also applies to legacy
+// config updates before they are merged.
 func (runtime *Runtime) applyServerConfig(update protocol.CollectorConfig) {
 	current := runtime.cfg.Load()
+	local := runtime.localBaseConfig()
+	if local.MachineID == "" && local.ServerURL == "" && local.LocalRestrictions == nil {
+		local = current.Clone()
+	}
+	policy := newLocalMonitoringPolicy(local)
+	if !policy.centralizedPermitted() {
+		runtime.log.Info("ignoring remote collector configuration because remote management is disabled locally", nil)
+		return
+	}
+	update, policyIgnored := filterLegacyServerConfig(policy, update)
 	next, changed, ignored := mergeServerConfig(*current, update)
+	ignored = append(ignored, policyIgnored...)
+	sort.Strings(ignored)
 	if len(ignored) > 0 {
-		runtime.log.Warn("ignored invalid server intervals", map[string]any{"keys": ignored})
+		runtime.log.Warn("ignored invalid or locally restricted server config keys", map[string]any{"keys": ignored})
 	}
 	if !changed {
 		return
@@ -105,4 +120,51 @@ func (runtime *Runtime) applyServerConfig(update protocol.CollectorConfig) {
 	runtime.syncDisabledCollectors()
 	runtime.queueCollectorStatus()
 	runtime.startLoops()
+}
+
+// filterLegacyServerConfig applies local ownership restrictions to a legacy
+// partial collector configuration before merge. Unknown/platform-unsupported
+// keys are ignored, collectors outside the local allowlist are removed, and
+// intervals are raised to locally configured minimums.
+func filterLegacyServerConfig(
+	policy localMonitoringPolicy,
+	update protocol.CollectorConfig,
+) (protocol.CollectorConfig, []string) {
+	var ignored []string
+	if update.Intervals != nil {
+		filtered := make(map[string]int, len(update.Intervals))
+		for key, value := range update.Intervals {
+			if _, _, ok := protocol.IntervalBounds(key); !ok {
+				ignored = append(ignored, key)
+				continue
+			}
+			if value > 0 {
+				if minimum := policy.minimumIntervals[key]; minimum > value {
+					value = minimum
+				}
+			}
+			filtered[key] = value
+		}
+		update.Intervals = filtered
+	}
+	if update.EnabledCollectors != nil {
+		filtered := make([]string, 0, len(*update.EnabledCollectors))
+		for _, key := range *update.EnabledCollectors {
+			if !protocol.IsKnownCollector(key) || !collectors.IsCollectorSupported(key) || !policy.collectorAllowed(key) {
+				ignored = append(ignored, key)
+				continue
+			}
+			filtered = append(filtered, key)
+		}
+		update.EnabledCollectors = &filtered
+	}
+	if update.DockerEnabled != nil && *update.DockerEnabled && !policy.collectorAllowed(protocol.CollectorDocker) {
+		disabled := false
+		update.DockerEnabled = &disabled
+	}
+	if update.UpdatesEnabled != nil && *update.UpdatesEnabled && !policy.collectorAllowed(protocol.CollectorUpdates) {
+		disabled := false
+		update.UpdatesEnabled = &disabled
+	}
+	return update, ignored
 }

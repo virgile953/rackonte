@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -27,19 +28,138 @@ func ParseUpdateRequest(raw []byte) (UpdateRequest, error) {
 	if len(raw) > MaxUpdateRequest {
 		return request, fmt.Errorf("update request exceeds %d bytes", MaxUpdateRequest)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
+	if err := decodeStrictJSON(raw, &request); err != nil {
 		return request, fmt.Errorf("invalid update request: %w", err)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return request, fmt.Errorf("invalid update request: trailing data")
 	}
 	if err := ValidateUpdateRequest(request); err != nil {
 		return request, err
 	}
 	return request, nil
+}
+
+// decodeStrictJSON rejects duplicate object keys, non-canonical top-level field
+// names and unknown fields before decoding into a closed struct schema.
+func decodeStrictJSON(raw []byte, dst any) error {
+	if err := checkDuplicateJSONKeys(raw); err != nil {
+		return err
+	}
+	if err := rejectUnknownTopLevelFields(raw, dst); err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("trailing data")
+	}
+	return nil
+}
+
+func checkDuplicateJSONKeys(raw []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if err := checkJSONValueKeys(decoder); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("trailing data")
+		}
+		return err
+	}
+	return nil
+}
+
+func checkJSONValueKeys(decoder *json.Decoder) error {
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return fmt.Errorf("invalid JSON object key")
+			}
+			if _, duplicate := seen[key]; duplicate {
+				return fmt.Errorf("duplicate JSON property %q", key)
+			}
+			seen[key] = struct{}{}
+			if err := checkJSONValueKeys(decoder); err != nil {
+				return err
+			}
+		}
+		end, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim('}') {
+			return fmt.Errorf("malformed JSON object")
+		}
+	case '[':
+		for decoder.More() {
+			if err := checkJSONValueKeys(decoder); err != nil {
+				return err
+			}
+		}
+		end, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		if end != json.Delim(']') {
+			return fmt.Errorf("malformed JSON array")
+		}
+	default:
+		return fmt.Errorf("unexpected JSON delimiter %q", delim)
+	}
+	return nil
+}
+
+func rejectUnknownTopLevelFields(raw []byte, dst any) error {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return err
+	}
+	if object == nil {
+		return fmt.Errorf("JSON object is required")
+	}
+	typ := reflect.TypeOf(dst)
+	for typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	if typ == nil || typ.Kind() != reflect.Struct {
+		return nil
+	}
+	allowed := make(map[string]struct{}, typ.NumField())
+	for index := 0; index < typ.NumField(); index++ {
+		field := typ.Field(index)
+		tag := strings.Split(field.Tag.Get("json"), ",")[0]
+		if tag == "-" {
+			continue
+		}
+		if tag == "" {
+			tag = field.Name
+		}
+		allowed[tag] = struct{}{}
+	}
+	for key := range object {
+		if _, ok := allowed[key]; !ok {
+			return fmt.Errorf("unknown field %q", key)
+		}
+	}
+	return nil
 }
 
 // ParseUpdatePayload validates a server command payload map with the same
@@ -216,7 +336,12 @@ func ValidateProtectedHelperPaths(paths Paths) error {
 	if err := ValidateUpdatePaths(paths); err != nil {
 		return err
 	}
-	for _, path := range []string{paths.UpdateDir, filepath.Dir(paths.UpdateState)} {
+	for _, path := range []string{
+		paths.UpdateDir,
+		filepath.Dir(paths.UpdateState),
+		filepath.Dir(paths.InstallBinary),
+		HelperStateDir(paths),
+	} {
 		if err := rejectReparsePath(path); err != nil {
 			return fmt.Errorf("helper directory rejected: %w", err)
 		}
@@ -224,6 +349,7 @@ func ValidateProtectedHelperPaths(paths Paths) error {
 	for _, path := range []string{
 		StagedMetadataPath(paths),
 		StagedArtifactPath(paths),
+		VerifiedStagedPath(paths),
 		BackupArtifactPath(paths),
 		BackupMetadataPath(paths),
 		SafetyArtifactPath(paths),

@@ -16,6 +16,22 @@ import (
 
 var securityUpdatePattern = regexp.MustCompile(`-security`)
 
+// aptCommandEnvironment removes inherited locale/frontend overrides before
+// appending the fixed values. Appending directly could leave a duplicate
+// LC_ALL earlier in the environment, and getenv() implementations such as
+// glibc return the first match, defeating the C-locale requirement.
+func aptCommandEnvironment(base []string) []string {
+	env := make([]string, 0, len(base)+2)
+	for _, entry := range base {
+		name, _, _ := strings.Cut(entry, "=")
+		if name == "LC_ALL" || name == "DEBIAN_FRONTEND" {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive")
+}
+
 func parseAptSimulation(output string) (pending, security int) {
 	for _, line := range strings.Split(output, "\n") {
 		if !strings.HasPrefix(line, "Inst ") {
@@ -54,7 +70,7 @@ func (set *Set) Updates(ctx context.Context) (protocol.Updates, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	command := exec.CommandContext(commandCtx, aptGet, "-s", "upgrade")
-	command.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C")
+	command.Env = aptCommandEnvironment(os.Environ())
 	output, runErr := command.Output()
 	if runErr != nil {
 		detail := "apt simulation failed"

@@ -134,6 +134,11 @@ func buildDoctorReport(ctx context.Context, configPath string) doctorReport {
 	} else {
 		report.Helper = platform.ServiceStatus{Name: platform.HelperServiceName, State: "unknown", Detail: err.Error()}
 	}
+	if report.Service.Installed {
+		if warning := serviceAccountWarning(report.Service.Account); warning != "" {
+			report.Warnings = append(report.Warnings, warning)
+		}
+	}
 
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -312,17 +317,26 @@ func diagnosePermissions(configPath string, cfg config.Config, configLoaded bool
 		}
 	}
 	if platform.Name() == "windows" {
-		logDir := platform.LogDir()
-		if _, err := os.Stat(logDir); err == nil {
-			if err := platform.VerifyProtectedDir(logDir); err != nil {
-				checks = append(checks, doctorPermission{Check: "log directory ACL", Status: "error", Detail: err.Error()})
+		for _, item := range []struct {
+			label string
+			path  string
+		}{
+			{"log directory ACL", platform.LogDir()},
+			{"state directory ACL", platform.StateDir()},
+			{"update directory ACL", platform.UpdateDir()},
+			{"install directory ACL", platform.InstallDir()},
+		} {
+			if _, err := os.Stat(item.path); err == nil {
+				if err := platform.VerifyProtectedDir(item.path); err != nil {
+					checks = append(checks, doctorPermission{Check: item.label, Status: "error", Detail: err.Error()})
+				} else {
+					checks = append(checks, doctorPermission{Check: item.label, Status: "ok", Detail: "protected restricted DACL"})
+				}
+			} else if errors.Is(err, os.ErrNotExist) {
+				checks = append(checks, doctorPermission{Check: strings.TrimSuffix(item.label, " ACL"), Status: "warning", Detail: item.path + " does not exist yet"})
 			} else {
-				checks = append(checks, doctorPermission{Check: "log directory ACL", Status: "ok", Detail: "protected restricted DACL"})
+				checks = append(checks, doctorPermission{Check: strings.TrimSuffix(item.label, " ACL"), Status: "error", Detail: err.Error()})
 			}
-		} else if errors.Is(err, os.ErrNotExist) {
-			checks = append(checks, doctorPermission{Check: "log directory", Status: "warning", Detail: logDir + " does not exist yet"})
-		} else {
-			checks = append(checks, doctorPermission{Check: "log directory", Status: "error", Detail: err.Error()})
 		}
 	}
 	_ = configLoaded

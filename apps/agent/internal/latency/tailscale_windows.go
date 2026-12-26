@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // tailscaleTrustedDirectories is overridable in tests.
@@ -32,12 +33,13 @@ func defaultTailscaleTrustedDirectories() []string {
 func dedupeTrustedDirs(dirs []string) []string {
 	seen := make(map[string]struct{}, len(dirs))
 	result := make([]string, 0, len(dirs))
-	for _, dir := range dirs {
-		cleaned := filepath.Clean(dir)
-		if cleaned == "" || !filepath.IsAbs(cleaned) {
+	for _, raw := range dirs {
+		dir := strings.TrimSpace(strings.Trim(strings.TrimSpace(raw), `"`))
+		if dir == "" || !filepath.IsAbs(dir) {
 			continue
 		}
-		key := filepath.Clean(cleaned)
+		cleaned := filepath.Clean(dir)
+		key := strings.ToLower(cleaned)
 		if _, duplicate := seen[key]; duplicate {
 			continue
 		}

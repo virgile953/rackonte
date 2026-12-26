@@ -70,9 +70,26 @@ func Enroll(ctx context.Context, cfg config.Config, path string) (config.Config,
 	return enrollTo(ctx, cfg, path, "", nil)
 }
 
+// EnrollReplace performs an explicit credential-recovery enrollment for an
+// already-enrolled config. The enrollment token must be bound to the existing
+// machine identity on the server; other config fields are preserved.
+func EnrollReplace(ctx context.Context, cfg config.Config, path string) (config.Config, error) {
+	return enrollToWithOptions(ctx, cfg, path, "", nil, true)
+}
+
 func enrollTo(ctx context.Context, cfg config.Config, path, baseOverride string, client *http.Client) (config.Config, error) {
+	return enrollToWithOptions(ctx, cfg, path, baseOverride, client, false)
+}
+
+func enrollToWithOptions(ctx context.Context, cfg config.Config, path, baseOverride string, client *http.Client, allowReplace bool) (config.Config, error) {
 	if cfg.EnrollmentToken == "" {
 		return cfg, fmt.Errorf("Enrollment token missing")
+	}
+	if allowReplace && (cfg.MachineID == "" || cfg.Credential == "") {
+		return cfg, fmt.Errorf("Replacing identity requires an existing enrolled configuration")
+	}
+	if cfg.MachineID != "" && cfg.Credential != "" && !allowReplace {
+		return cfg, fmt.Errorf("Agent is already enrolled; refusing to overwrite local identity")
 	}
 	collectorSet := collectors.NewSet()
 	system, err := collectorSet.System()
@@ -160,6 +177,9 @@ func enrollTo(ctx context.Context, cfg config.Config, path, baseOverride string,
 	}
 	if result.Status != "online" && result.Status != "pending" {
 		return cfg, fmt.Errorf("Enrollment response was invalid")
+	}
+	if allowReplace && result.MachineID != cfg.MachineID {
+		return cfg, fmt.Errorf("Credential recovery returned a different machine identity; local identity was preserved")
 	}
 	updated := cfg.Enrolled(result.MachineID, result.Credential)
 	if err := config.Save(path, updated); err != nil {

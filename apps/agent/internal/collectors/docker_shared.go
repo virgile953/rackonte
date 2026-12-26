@@ -58,9 +58,20 @@ type dockerCPUStats struct {
 }
 
 type dockerMemoryStats struct {
-	Usage uint64            `json:"usage"`
-	Limit uint64            `json:"limit"`
-	Stats map[string]uint64 `json:"stats"`
+	Usage             uint64            `json:"usage"`
+	Limit             uint64            `json:"limit"`
+	Stats             map[string]uint64 `json:"stats"`
+	Commit            uint64            `json:"commitbytes"`
+	CommitPeak        uint64            `json:"commitpeakbytes"`
+	PrivateWorkingSet uint64            `json:"privateworkingset"`
+}
+
+type dockerStorageStats struct {
+	// Docker omits zero/absent counters, so storage_stats can be an empty
+	// object even when the fields are absent. Pointers preserve the difference
+	// between an omitted/null counter and an explicitly reported zero.
+	ReadSizeBytes  *uint64 `json:"read_size_bytes"`
+	WriteSizeBytes *uint64 `json:"write_size_bytes"`
 }
 
 type dockerNetworkStats struct {
@@ -78,13 +89,16 @@ type dockerBlkioStats struct {
 }
 
 type dockerStats struct {
-	Read        string                        `json:"read"`
-	PreRead     string                        `json:"preread"`
-	CPUStats    *dockerCPUStats               `json:"cpu_stats"`
-	PreCPUStats *dockerCPUStats               `json:"precpu_stats"`
-	MemoryStats *dockerMemoryStats            `json:"memory_stats"`
-	Networks    map[string]dockerNetworkStats `json:"networks"`
-	BlkioStats  *dockerBlkioStats             `json:"blkio_stats"`
+	Read         string                        `json:"read"`
+	PreRead      string                        `json:"preread"`
+	OSType       string                        `json:"os_type"`
+	NumProcs     uint64                        `json:"num_procs"`
+	CPUStats     *dockerCPUStats               `json:"cpu_stats"`
+	PreCPUStats  *dockerCPUStats               `json:"precpu_stats"`
+	MemoryStats  *dockerMemoryStats            `json:"memory_stats"`
+	Networks     map[string]dockerNetworkStats `json:"networks"`
+	BlkioStats   *dockerBlkioStats             `json:"blkio_stats"`
+	StorageStats *dockerStorageStats           `json:"storage_stats"`
 }
 
 // dockerRequest performs one bounded Docker Engine API GET over the
@@ -213,30 +227,30 @@ func collectDockerContainers(
 			container.CreatedAt = &created
 		}
 		if value != nil {
+			isWindows := dockerStatsIsWindows(value)
 			if value.MemoryStats != nil {
-				usage := value.MemoryStats.Usage
-				cache := value.MemoryStats.Stats["inactive_file"]
-				if cache == 0 {
-					cache = value.MemoryStats.Stats["cache"]
-				}
-				// Windows containers may omit cgroup-style usage/cache and
-				// report commit/working-set counters instead. Fall back to
-				// usage (or those compatible counters) rather than inventing 0.
-				if usage == 0 && cache == 0 {
-					for _, key := range []string{"commit_bytes", "privateworking_set_size", "working_set_private_bytes"} {
-						if candidate := value.MemoryStats.Stats[key]; candidate > 0 {
-							usage = candidate
-							break
-						}
+				if isWindows {
+					// Docker's Windows stats expose committed/private working set
+					// bytes directly (commitbytes/privateworkingset) and have no
+					// cgroup memory limit. Do not invent a zero limit or zero
+					// usage when those fields are absent.
+					if memory, ok := windowsDockerMemoryBytes(value.MemoryStats); ok {
+						container.MemoryBytes = shared.Ptr(memory)
 					}
+				} else {
+					usage := value.MemoryStats.Usage
+					cache := value.MemoryStats.Stats["inactive_file"]
+					if cache == 0 {
+						cache = value.MemoryStats.Stats["cache"]
+					}
+					var memory uint64
+					if usage >= cache {
+						memory = usage - cache
+					}
+					container.MemoryBytes = shared.Ptr(int64(memory))
+					limit := int64(value.MemoryStats.Limit)
+					container.MemoryLimitBytes = &limit
 				}
-				var memory uint64
-				if usage >= cache {
-					memory = usage - cache
-				}
-				container.MemoryBytes = shared.Ptr(int64(memory))
-				limit := int64(value.MemoryStats.Limit)
-				container.MemoryLimitBytes = &limit
 			}
 			if value.Networks != nil {
 				var rx, tx uint64
@@ -247,7 +261,16 @@ func collectDockerContainers(
 				container.NetworkRxBytes = shared.Ptr(int64(rx))
 				container.NetworkTxBytes = shared.Ptr(int64(tx))
 			}
-			if value.BlkioStats != nil && value.BlkioStats.IOServiceBytesRecursive != nil {
+			if isWindows && value.StorageStats != nil {
+				// Windows containers report block I/O through storage_stats.
+				// Absent counters stay null; explicitly reported zero is valid.
+				if value.StorageStats.ReadSizeBytes != nil {
+					container.BlockReadBytes = shared.Ptr(int64(*value.StorageStats.ReadSizeBytes))
+				}
+				if value.StorageStats.WriteSizeBytes != nil {
+					container.BlockWriteBytes = shared.Ptr(int64(*value.StorageStats.WriteSizeBytes))
+				}
+			} else if value.BlkioStats != nil && value.BlkioStats.IOServiceBytesRecursive != nil {
 				var readBytes, writeBytes uint64
 				var sawRead, sawWrite bool
 				for _, entry := range value.BlkioStats.IOServiceBytesRecursive {
@@ -272,19 +295,38 @@ func collectDockerContainers(
 				previous := value.PreCPUStats.CPUUsage.TotalUsage
 				system := value.CPUStats.SystemCPUUsage
 				previousSystem := value.PreCPUStats.SystemCPUUsage
-				cpuDelta := total - previous
-				systemDelta := system - previousSystem
 				cpus := value.CPUStats.OnlineCPUs
 				if cpus == 0 {
 					cpus = 1
 				}
 				var percent *float64
-				if systemDelta > 0 && total >= previous {
-					calculated := (float64(cpuDelta) / float64(systemDelta)) * float64(cpus) * 100
-					percent = &calculated
-				} else if prior, ok := collector.previous[item.ID]; ok && system > prior.system && total >= prior.cpu {
-					calculated := (float64(total-prior.cpu) / float64(system-prior.system)) * float64(cpus) * 100
-					percent = &calculated
+				if isWindows && value.NumProcs > 0 {
+					// Windows reports total_usage in 100ns units and omits the
+					// Linux-only system_cpu_usage/online_cpus fields; mirror the
+					// Docker CLI formula using the sample timestamps and NumProcs.
+					if read, readOK := dockerStatTime(value.Read); readOK {
+						if preRead, preOK := dockerStatTime(value.PreRead); preOK && read.After(preRead) && total >= previous {
+							intervals := read.Sub(preRead).Nanoseconds() / 100
+							if intervals > 0 {
+								possible := float64(intervals) * float64(value.NumProcs)
+								calculated := (float64(total-previous) / possible) * 100
+								percent = &calculated
+							}
+						}
+					}
+				}
+				if percent == nil {
+					var systemDelta uint64
+					if system >= previousSystem {
+						systemDelta = system - previousSystem
+					}
+					if systemDelta > 0 && total >= previous {
+						calculated := (float64(total-previous) / float64(systemDelta)) * float64(cpus) * 100
+						percent = &calculated
+					} else if prior, ok := collector.previous[item.ID]; ok && system > prior.system && total >= prior.cpu {
+						calculated := (float64(total-prior.cpu) / float64(system-prior.system)) * float64(cpus) * 100
+						percent = &calculated
+					}
 				}
 				if percent != nil {
 					rounded := round2(*percent)
@@ -320,17 +362,62 @@ func normalizeDockerPipeEndpoint(raw string) (string, bool) {
 	}
 	value = strings.ReplaceAll(value, "/", `\`)
 	const canonicalPrefix = `\\.\pipe\`
-	if strings.HasPrefix(value, `.\pipe\`) {
-		value = canonicalPrefix + strings.TrimPrefix(value, `.\pipe\`)
+	lowerValue := strings.ToLower(value)
+	if strings.HasPrefix(lowerValue, `.\pipe\`) {
+		value = canonicalPrefix + value[len(`.\pipe\`):]
+		lowerValue = strings.ToLower(value)
 	}
-	if !strings.HasPrefix(value, canonicalPrefix) {
+	if !strings.HasPrefix(lowerValue, canonicalPrefix) {
 		return "", false
 	}
-	name := strings.TrimPrefix(value, canonicalPrefix)
+	name := value[len(canonicalPrefix):]
 	if name == "" || strings.ContainsAny(name, `\/`) {
 		return "", false
 	}
 	return canonicalPrefix + name, true
+}
+
+func dockerStatsIsWindows(value *dockerStats) bool {
+	if value == nil {
+		return false
+	}
+	if strings.EqualFold(value.OSType, "windows") || value.NumProcs > 0 {
+		return true
+	}
+	// Older daemons omit os_type; Windows stats use the direct commit/working
+	// set fields instead of Linux cgroup usage/stats.
+	if value.MemoryStats != nil && value.MemoryStats.Usage == 0 && len(value.MemoryStats.Stats) == 0 &&
+		(value.MemoryStats.Commit > 0 || value.MemoryStats.CommitPeak > 0 || value.MemoryStats.PrivateWorkingSet > 0) {
+		return true
+	}
+	return false
+}
+
+func windowsDockerMemoryBytes(stats *dockerMemoryStats) (int64, bool) {
+	if stats == nil {
+		return 0, false
+	}
+	// Match the Docker CLI on Windows: report private working set when
+	// present, falling back to committed memory, and leave memory null when
+	// neither counter was reported.
+	if stats.PrivateWorkingSet > 0 {
+		return int64(stats.PrivateWorkingSet), true
+	}
+	if stats.Commit > 0 {
+		return int64(stats.Commit), true
+	}
+	return 0, false
+}
+
+func dockerStatTime(value string) (time.Time, bool) {
+	if value == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, value)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
 }
 
 func defaultString(value, fallback string) string {

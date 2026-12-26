@@ -4,17 +4,24 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/virgile953/rackonte/apps/agent/internal/shared"
 )
+
+// verifyDiscoveredExecutable is injectable for unit tests that use synthetic
+// paths; production uses the shared ACL/reparse-point trust check.
+var verifyDiscoveredExecutable = shared.VerifyDiscoveredExecutable
 
 // findRegularExecutable searches trusted absolute directories in order for a
 // regular file matching one of names. Relative and empty directories are
 // skipped so discovery never falls back to the current working directory.
+// Windows candidates writable by untrusted principals are skipped as well.
 func findRegularExecutable(dirs []string, names []string) string {
 	for _, rawDir := range dirs {
 		dir := strings.TrimSpace(rawDir)
 		dir = strings.Trim(dir, `"`)
 		dir = strings.TrimSpace(dir)
-		if dir == "" || !filepath.IsAbs(dir) {
+		if dir == "" || !filepath.IsAbs(dir) || shared.IsRemoteExecutablePath(dir) {
 			continue
 		}
 		for _, name := range names {
@@ -22,10 +29,17 @@ func findRegularExecutable(dirs []string, names []string) string {
 				continue
 			}
 			candidate := filepath.Join(dir, name)
-			info, err := os.Stat(candidate)
-			if err == nil && info.Mode().IsRegular() {
-				return candidate
+			if shared.IsRemoteExecutablePath(candidate) {
+				continue
 			}
+			info, err := os.Stat(candidate)
+			if err != nil || !info.Mode().IsRegular() {
+				continue
+			}
+			if err := verifyDiscoveredExecutable(candidate); err != nil {
+				continue
+			}
+			return candidate
 		}
 	}
 	return ""
@@ -44,7 +58,7 @@ func executableSearchDirs(pathEnv string, separator string) []string {
 			continue
 		}
 		cleaned := filepath.Clean(dir)
-		if !filepath.IsAbs(cleaned) {
+		if !filepath.IsAbs(cleaned) || shared.IsRemoteExecutablePath(cleaned) {
 			continue
 		}
 		key := strings.ToLower(cleaned)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/config"
@@ -23,13 +22,14 @@ func defaultOperations() Operations {
 		DeleteService:  windowsDeleteService,
 		RemoveEventLog: windowsRemoveEventLog,
 		RemoveFile:     removeLockedFile,
-		RemoveDir:      os.RemoveAll,
+		RemoveDir:      removeDirWithRetry,
 		LoadConfig: func(path string) (config.Config, error) {
 			if _, err := os.Stat(path); err != nil {
 				return config.Config{}, err
 			}
 			return config.Load(path)
 		},
+		LaunchRemoteUninstallHelper: LaunchRemoteUninstallHelper,
 	}
 }
 
@@ -126,43 +126,50 @@ func windowsRemoveEventLog(source string) error {
 	return nil
 }
 
-// removeLockedFile deletes path. If the file is a running executable that
-// cannot be deleted now, it schedules deletion on next reboot with
-// MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT).
-func removeLockedFile(path string) error {
-	if err := os.Remove(path); err == nil {
-		return nil
-	} else if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	from, err := windows.UTF16PtrFromString(path)
-	if err != nil {
-		return err
-	}
-	if err := windows.MoveFileEx(from, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT); err != nil {
-		return fmt.Errorf("delete locked file %s or schedule it for reboot: %w", path, err)
-	}
-	return nil
+func retryableRemoveError(err error) bool {
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION) ||
+		errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+		errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+		errors.Is(err, windows.ERROR_BUSY) ||
+		errors.Is(err, windows.ERROR_DIR_NOT_EMPTY)
 }
 
-// parseServiceExecutable extracts the executable path from a Windows service
-// BinaryPathName, handling quoted paths with spaces.
-func parseServiceExecutable(binaryPath string) string {
-	trimmed := strings.TrimSpace(binaryPath)
-	if trimmed == "" {
-		return ""
-	}
-	if strings.HasPrefix(trimmed, `"`) {
-		if end := strings.Index(trimmed[1:], `"`); end >= 0 {
-			return trimmed[1 : 1+end]
+// removeLockedFile deletes path with bounded retries for transient sharing /
+// scanner / service-shutdown locks. It intentionally never schedules the fixed
+// path for deletion at reboot: a pending delete on the installed path would
+// remove a freshly reinstalled binary after the next reboot. Only explicitly
+// validated temporary uninstall helper copies are scheduled on reboot.
+func removeLockedFile(path string) error {
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		err := os.Remove(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-		return strings.Trim(trimmed, `"`)
+		lastErr = err
+		if !retryableRemoveError(err) {
+			return err
+		}
+		time.Sleep(150 * time.Millisecond)
 	}
-	// Unquoted path: split at the first space that starts an argument. Service
-	// paths created by mgr.CreateService quote paths containing spaces, so the
-	// first token is the binary.
-	if index := strings.IndexAny(trimmed, " \t"); index >= 0 {
-		return trimmed[:index]
+	return fmt.Errorf("delete locked file %s: %w", path, lastErr)
+}
+
+// removeDirWithRetry removes a fixed directory tree without following reparse
+// points, retrying transient child-link or open-handle errors while a just
+// stopped service finishes releasing its log/state handles.
+func removeDirWithRetry(path string) error {
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		err := safeRemoveAll(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		lastErr = err
+		if !retryableRemoveError(err) {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	return trimmed
+	return fmt.Errorf("remove directory %s: %w", path, lastErr)
 }

@@ -109,6 +109,11 @@ type DiskSample struct {
 	WriteOps       int64    `json:"writeOps"`
 	ReadBps        *float64 `json:"readBps"`
 	WriteBps       *float64 `json:"writeBps"`
+	ReadIops       *float64 `json:"readIops"`
+	WriteIops      *float64 `json:"writeIops"`
+	ReadLatencyMs  *float64 `json:"readLatencyMs"`
+	WriteLatencyMs *float64 `json:"writeLatencyMs"`
+	QueueLength    *float64 `json:"queueLength"`
 	UtilizationPct *float64 `json:"utilizationPct"`
 	LatencyMs      *float64 `json:"latencyMs"`
 	Model          *string  `json:"model"`

@@ -290,3 +290,31 @@ func TestWindowsBootIDAndUptimeHelpers(t *testing.T) {
 		t.Fatalf("max uptime millis should truncate: %d", got)
 	}
 }
+
+func TestCollectWindowsSystemUsesRegistryBuildWhenKernelBuildUnavailable(t *testing.T) {
+	now := time.UnixMilli(1_700_000_000_000)
+	set := &Set{Now: func() time.Time { return now }}
+	provider := fakeWindowsSystemProvider{
+		hostname: "WIN-BUILD-01",
+		version: windowsVersionInfo{
+			ProductName:        "Windows 10 Pro",
+			CurrentBuildNumber: "26100",
+			CurrentVersion:     "10.0",
+			UBR:                9457,
+			HasUBR:             true,
+		},
+		major: 10,
+		minor: 0,
+		build: 0,
+	}
+	system, err := collectWindowsSystem(set, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if system.Kernel != "10.0.26100.9457" {
+		t.Fatalf("kernel = %q, want 10.0.26100.9457", system.Kernel)
+	}
+	if system.Distribution != "Windows 11 Pro" {
+		t.Fatalf("distribution = %q, want Windows 11 Pro", system.Distribution)
+	}
+}

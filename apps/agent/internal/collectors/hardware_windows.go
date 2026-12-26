@@ -27,11 +27,25 @@ import (
 // SMBIOS, the registry and an optional cached nvidia-smi query. The runtime
 // invokes this collector at a low frequency.
 func (set *Set) Hardware(ctx context.Context) (protocol.HardwareInventory, error) {
-	return collectWindowsHardware(ctx, windowsNativeHardwareProvider{set: set})
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return protocol.HardwareInventory{}, err
+	}
+	inventory, err := collectWindowsHardware(ctx, windowsNativeHardwareProvider{set: set, ctx: ctx})
+	if err != nil {
+		return inventory, err
+	}
+	if err := ctx.Err(); err != nil {
+		return protocol.HardwareInventory{}, err
+	}
+	return inventory, nil
 }
 
 type windowsNativeHardwareProvider struct {
 	set *Set
+	ctx context.Context
 }
 
 func (windowsNativeHardwareProvider) CPUInfo() (string, *int, *int) {
@@ -100,7 +114,11 @@ func (provider windowsNativeHardwareProvider) Temperatures() ([]protocol.Tempera
 	if provider.set == nil {
 		return []protocol.TemperatureSample{}, nil
 	}
-	samples, err := provider.set.Temperatures()
+	ctx := provider.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	samples, err := provider.set.TemperaturesContext(ctx)
 	if samples == nil {
 		samples = []protocol.TemperatureSample{}
 	}
@@ -230,6 +248,9 @@ func readRegistryGPUQwordMemory(key registry.Key) (uint64, bool) {
 }
 
 func queryWindowsNvidiaSMI(ctx context.Context) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	candidates := make([]string, 0, 4)
 	if found, err := exec.LookPath("nvidia-smi.exe"); err == nil {
 		candidates = append(candidates, found)
@@ -247,6 +268,9 @@ func queryWindowsNvidiaSMI(ctx context.Context) ([]byte, error) {
 	)
 	seen := make(map[string]bool, len(candidates))
 	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if candidate == "" {
 			continue
 		}
@@ -256,7 +280,7 @@ func queryWindowsNvidiaSMI(ctx context.Context) ([]byte, error) {
 		}
 		seen[key] = true
 		info, statErr := os.Stat(candidate)
-		if statErr != nil || info.IsDir() {
+		if statErr != nil || !info.Mode().IsRegular() || verifyDiscoveredExecutable(candidate) != nil {
 			continue
 		}
 		output, runErr := runHiddenWindowsCommand(
@@ -269,11 +293,17 @@ func queryWindowsNvidiaSMI(ctx context.Context) ([]byte, error) {
 		if runErr == nil {
 			return output, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return nil, collectorError("nvidia-smi.exe is not available")
 }
 
 func runHiddenWindowsCommand(ctx context.Context, timeout time.Duration, executable string, args ...string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	commandCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	command := exec.CommandContext(commandCtx, executable, args...)
@@ -295,7 +325,8 @@ const (
 	hardwareStoragePropertyDevice        = 0
 	hardwareStoragePropertySeekPenalty   = 7
 	hardwareStoragePropertyStandardQuery = 0
-	hardwareStorageBusTypeNVMe           = 16
+	// BusTypeNvme is 17; 16 is BusTypeSpaces.
+	hardwareStorageBusTypeNVMe = 17
 )
 
 func windowsStorageDevices() []protocol.StorageDevice {

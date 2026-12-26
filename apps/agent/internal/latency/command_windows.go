@@ -15,6 +15,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/virgile953/rackonte/apps/agent/internal/shared"
 )
 
 func defaultLookPath() func(string) (string, error) {
@@ -27,6 +29,9 @@ func findWindowsExecutable(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", errors.New("empty executable name")
+	}
+	if shared.IsRemoteExecutablePath(name) {
+		return "", exec.ErrNotFound
 	}
 	if strings.ContainsAny(name, `\/:`) {
 		if info, err := os.Stat(name); err == nil && info.Mode().IsRegular() {
@@ -69,18 +74,28 @@ func runPlatformCommand(ctx context.Context, path string, args ...string) ([]byt
 	if err != nil {
 		return nil, fmt.Errorf("could not create process job object: %w", err)
 	}
+	command.SysProcAttr.CreationFlags |= windows.CREATE_SUSPENDED
 	if err := command.Start(); err != nil {
 		_ = windows.CloseHandle(job)
 		return nil, err
 	}
 	if attachErr := attachProcessToJob(job, command.Process); attachErr != nil {
-		// Fail closed: never leave a child process tree running outside a job.
+		// Fail closed: terminate the still-suspended process before it can run.
 		_ = windows.TerminateJobObject(job, 1)
 		killWindowsProcessTree(uint32(command.Process.Pid))
 		_ = command.Process.Kill()
 		_ = windows.CloseHandle(job)
 		_ = command.Wait()
 		return nil, fmt.Errorf("could not attach process to job object: %w", attachErr)
+	}
+	if resumeErr := resumeWindowsPrimaryThread(uint32(command.Process.Pid)); resumeErr != nil {
+		// Fail closed: the process never ran outside the job object.
+		_ = windows.TerminateJobObject(job, 1)
+		killWindowsProcessTree(uint32(command.Process.Pid))
+		_ = command.Process.Kill()
+		_ = windows.CloseHandle(job)
+		_ = command.Wait()
+		return nil, fmt.Errorf("could not resume process after job assignment: %w", resumeErr)
 	}
 
 	waitCh := make(chan error, 1)
@@ -92,7 +107,12 @@ func runPlatformCommand(ctx context.Context, path string, args ...string) ([]byt
 		_ = windows.CloseHandle(job)
 		return output.Bytes(), waitErr
 	case <-ctx.Done():
-		_ = windows.TerminateJobObject(job, 1)
+		if err := windows.TerminateJobObject(job, 1); err != nil {
+			// Fall back to direct process-tree termination so cancellation
+			// never blocks forever waiting for an unkillable child.
+			killWindowsProcessTree(uint32(command.Process.Pid))
+			_ = command.Process.Kill()
+		}
 		<-waitCh
 		_ = windows.CloseHandle(job)
 		return output.Bytes(), ctx.Err()
@@ -126,6 +146,42 @@ func attachProcessToJob(job windows.Handle, process *os.Process) error {
 		return err
 	}
 	return assignErr
+}
+
+// resumeWindowsPrimaryThread resumes the initial thread of a process started
+// with CREATE_SUSPENDED after the process has been assigned to its Job Object.
+func resumeWindowsPrimaryThread(pid uint32) error {
+	if pid == 0 {
+		return fmt.Errorf("invalid process id")
+	}
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPTHREAD, 0)
+	if err != nil {
+		return fmt.Errorf("enumerate threads: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+	var entry windows.ThreadEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	if err := windows.Thread32First(snapshot, &entry); err != nil {
+		return fmt.Errorf("enumerate threads: %w", err)
+	}
+	for {
+		if entry.OwnerProcessID == pid {
+			thread, openErr := windows.OpenThread(windows.THREAD_SUSPEND_RESUME, false, entry.ThreadID)
+			if openErr != nil {
+				return fmt.Errorf("open primary thread: %w", openErr)
+			}
+			_, resumeErr := windows.ResumeThread(thread)
+			_ = windows.CloseHandle(thread)
+			if resumeErr != nil {
+				return fmt.Errorf("resume primary thread: %w", resumeErr)
+			}
+			return nil
+		}
+		if err := windows.Thread32Next(snapshot, &entry); err != nil {
+			break
+		}
+	}
+	return fmt.Errorf("primary thread for process %d was not found", pid)
 }
 
 // killWindowsProcessTree terminates any descendant processes before the root

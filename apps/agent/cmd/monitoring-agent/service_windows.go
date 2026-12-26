@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/logging"
 	"github.com/virgile953/rackonte/apps/agent/internal/platform"
@@ -30,7 +31,7 @@ const serviceWaitTimeout = 30 * time.Second
 // uninstallWaitParentEnv is set on the detached temporary uninstall helper.
 // The helper waits for the original installed process to exit before deleting
 // the installed executable, because Windows keeps a running image locked.
-const uninstallWaitParentEnv = "RACKONTE_UNINSTALL_WAIT_PARENT_PID"
+const uninstallWaitParentEnv = updater.UninstallWaitParentPIDEnv
 
 func isElevatedAdmin() bool {
 	adminSID, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
@@ -103,7 +104,41 @@ type windowsServiceSpec struct {
 	SidType     uint32
 }
 
-func installOrUpdateWindowsService(manager *mgr.Mgr, spec windowsServiceSpec) (string, error) {
+type installedServiceAccount struct {
+	Account        string
+	Fallback       bool
+	FallbackReason string
+}
+
+var procSetServiceObjectSecurity = windows.NewLazySystemDLL("advapi32.dll").NewProc("SetServiceObjectSecurity")
+
+// hardenServiceDACL applies a protected service DACL so only SYSTEM and
+// Administrators can start/stop/reconfigure the service, while authenticated
+// users and the agent service SID keep read/query-only access.
+func hardenServiceDACL(service *mgr.Service) error {
+	agentSID, err := platform.AgentServiceAccountSIDString()
+	if err != nil {
+		return fmt.Errorf("derive agent service SID: %w", err)
+	}
+	descriptor, err := windows.SecurityDescriptorFromString(buildServiceSDDL(agentSID))
+	if err != nil {
+		return fmt.Errorf("build service security descriptor: %w", err)
+	}
+	if descriptor == nil {
+		return fmt.Errorf("service security descriptor is empty")
+	}
+	result, _, callErr := procSetServiceObjectSecurity.Call(
+		uintptr(service.Handle),
+		uintptr(windows.DACL_SECURITY_INFORMATION),
+		uintptr(unsafe.Pointer(descriptor)),
+	)
+	if result == 0 {
+		return fmt.Errorf("set service DACL for %s: %w", service.Name, callErr)
+	}
+	return nil
+}
+
+func installOrUpdateWindowsService(manager *mgr.Mgr, spec windowsServiceSpec, allowLocalSystemFallback bool) (installedServiceAccount, error) {
 	command := buildServiceCommandLine(spec.Executable, spec.Args)
 	desiredAccount := spec.Account
 	desiredSidType := spec.SidType
@@ -111,17 +146,26 @@ func installOrUpdateWindowsService(manager *mgr.Mgr, spec windowsServiceSpec) (s
 		desiredAccount = platform.HelperServiceAccountName
 	}
 	describeAccount := func(account string) string {
-		if account == "" || strings.EqualFold(account, "LocalSystem") {
+		if account == "" || isPrivilegedServiceAccount(account) {
 			return platform.HelperServiceAccountName
 		}
 		return account
+	}
+	success := func(service *mgr.Service, account string) (installedServiceAccount, error) {
+		if recoveryErr := applyServiceRecovery(service); recoveryErr != nil {
+			return installedServiceAccount{}, fmt.Errorf("configure recovery for %s: %w", spec.Name, recoveryErr)
+		}
+		if daclErr := hardenServiceDACL(service); daclErr != nil {
+			return installedServiceAccount{}, fmt.Errorf("harden service %s permissions: %w", spec.Name, daclErr)
+		}
+		return installedServiceAccount{Account: describeAccount(account)}, nil
 	}
 	existing, err := manager.OpenService(spec.Name)
 	if err == nil {
 		defer existing.Close()
 		current, configErr := existing.Config()
 		if configErr != nil {
-			return "", fmt.Errorf("read existing service %s: %w", spec.Name, configErr)
+			return installedServiceAccount{}, fmt.Errorf("read existing service %s: %w", spec.Name, configErr)
 		}
 		cfg := mgr.Config{
 			ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
@@ -135,31 +179,34 @@ func installOrUpdateWindowsService(manager *mgr.Mgr, spec windowsServiceSpec) (s
 			Description:      spec.Description,
 			SidType:          desiredSidType,
 		}
-		if err := existing.UpdateConfig(cfg); err == nil {
-			if recoveryErr := applyServiceRecovery(existing); recoveryErr != nil {
-				return "", fmt.Errorf("configure recovery for %s: %w", spec.Name, recoveryErr)
-			}
-			return describeAccount(desiredAccount), nil
+		updateErr := existing.UpdateConfig(cfg)
+		if updateErr == nil {
+			return success(existing, desiredAccount)
 		}
-		if desiredAccount != platform.HelperServiceAccountName && unsupportedVirtualAccountError(err) {
-			// Virtual service account is unsupported on this host; fall back
-			// to LocalSystem with an explicit report. Transient errors fail
-			// closed instead of silently weakening the service account.
+		if canFallbackToLocalSystem(desiredAccount, allowLocalSystemFallback, unsupportedVirtualAccountError(updateErr)) {
+			// Explicit administrator opt-in only: retry with LocalSystem and
+			// report the weakened account clearly in status/doctor/diagnostics.
 			fallbackCfg := cfg
 			fallbackCfg.ServiceStartName = platform.HelperServiceAccountName
 			fallbackCfg.SidType = windows.SERVICE_SID_TYPE_NONE
 			if fallbackErr := existing.UpdateConfig(fallbackCfg); fallbackErr != nil {
-				return "", fmt.Errorf("configure service %s: %w", spec.Name, fallbackErr)
+				return installedServiceAccount{}, fmt.Errorf("configure service %s with LocalSystem fallback: %w", spec.Name, fallbackErr)
 			}
-			if recoveryErr := applyServiceRecovery(existing); recoveryErr != nil {
-				return "", fmt.Errorf("configure recovery for %s: %w", spec.Name, recoveryErr)
+			result, successErr := success(existing, platform.HelperServiceAccountName)
+			if successErr != nil {
+				return installedServiceAccount{}, successErr
 			}
-			return platform.HelperServiceAccountName + fmt.Sprintf(" (fallback; virtual account failed: %v)", err), nil
+			result.Fallback = true
+			result.FallbackReason = updateErr.Error()
+			return result, nil
 		}
-		return "", fmt.Errorf("configure service %s: %w", spec.Name, err)
+		if desiredAccount != platform.HelperServiceAccountName && unsupportedVirtualAccountError(updateErr) {
+			return installedServiceAccount{}, virtualAccountFallbackError(spec.Name, updateErr)
+		}
+		return installedServiceAccount{}, fmt.Errorf("configure service %s: %w", spec.Name, updateErr)
 	}
 	if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		return "", fmt.Errorf("open service %s: %w", spec.Name, err)
+		return installedServiceAccount{}, fmt.Errorf("open service %s: %w", spec.Name, err)
 	}
 	cfg := mgr.Config{
 		ServiceType:      windows.SERVICE_WIN32_OWN_PROCESS,
@@ -172,31 +219,38 @@ func installOrUpdateWindowsService(manager *mgr.Mgr, spec windowsServiceSpec) (s
 	}
 	service, createErr := manager.CreateService(spec.Name, spec.Executable, cfg, spec.Args...)
 	if createErr != nil && desiredAccount != platform.HelperServiceAccountName && unsupportedVirtualAccountError(createErr) {
+		if !canFallbackToLocalSystem(desiredAccount, allowLocalSystemFallback, true) {
+			return installedServiceAccount{}, virtualAccountFallbackError(spec.Name, createErr)
+		}
 		fallbackCfg := cfg
 		fallbackCfg.ServiceStartName = platform.HelperServiceAccountName
 		fallbackCfg.SidType = windows.SERVICE_SID_TYPE_NONE
 		fallbackService, fallbackErr := manager.CreateService(spec.Name, spec.Executable, fallbackCfg, spec.Args...)
 		if fallbackErr != nil {
-			return "", fmt.Errorf("create service %s: %v (LocalSystem fallback also failed: %w)", spec.Name, createErr, fallbackErr)
+			return installedServiceAccount{}, fmt.Errorf("create service %s: %v (LocalSystem fallback also failed: %w)", spec.Name, createErr, fallbackErr)
 		}
 		service = fallbackService
-		if recoveryErr := applyServiceRecovery(service); recoveryErr != nil {
+		result, successErr := success(service, platform.HelperServiceAccountName)
+		if successErr != nil {
 			_ = service.Delete()
 			_ = service.Close()
-			return "", fmt.Errorf("configure recovery for %s: %w", spec.Name, recoveryErr)
+			return installedServiceAccount{}, successErr
 		}
 		_ = service.Close()
-		return platform.HelperServiceAccountName + fmt.Sprintf(" (fallback; virtual account failed: %v)", createErr), nil
+		result.Fallback = true
+		result.FallbackReason = createErr.Error()
+		return result, nil
 	}
 	if createErr != nil {
-		return "", fmt.Errorf("create service %s: %w", spec.Name, createErr)
+		return installedServiceAccount{}, fmt.Errorf("create service %s: %w", spec.Name, createErr)
 	}
 	defer service.Close()
-	if recoveryErr := applyServiceRecovery(service); recoveryErr != nil {
+	result, successErr := success(service, desiredAccount)
+	if successErr != nil {
 		_ = service.Delete()
-		return "", fmt.Errorf("configure recovery for %s: %w", spec.Name, recoveryErr)
+		return installedServiceAccount{}, successErr
 	}
-	return describeAccount(desiredAccount), nil
+	return result, nil
 }
 
 func ensureProtectedDirectory(path string) error {
@@ -219,13 +273,18 @@ func unsupportedVirtualAccountError(err error) bool {
 	return false
 }
 
-func serviceInstall(configPath string, out io.Writer) int {
+func serviceInstall(configPath string, allowLocalSystemFallback bool, out io.Writer) int {
 	if err := requireAdmin("install"); err != nil {
 		fmt.Fprintf(os.Stderr, "Rackonte Agent: %v\n", err)
 		return 1
 	}
 	if !filepath.IsAbs(configPath) {
 		fmt.Fprintln(os.Stderr, "Rackonte Agent: configuration path must be absolute")
+		return 1
+	}
+	configPath = filepath.Clean(configPath)
+	if platform.IsAgentWritablePath(configPath) {
+		fmt.Fprintf(os.Stderr, "Rackonte Agent: configuration path %s must not be inside an agent-writable logs/state/updates/cache directory\n", configPath)
 		return 1
 	}
 	executable, err := os.Executable()
@@ -238,6 +297,15 @@ func serviceInstall(configPath string, out io.Writer) int {
 	}
 	executable = filepath.Clean(executable)
 	installBinary := platform.InstallBinaryPath()
+	if err := updater.ClearPendingRebootDeletions(
+		[]string{platform.InstallDir(), platform.DefaultDataDir()},
+		configPath,
+		platform.DefaultConfigPath(),
+		platform.TrustedReleaseKeysPath(),
+	); err != nil {
+		fmt.Fprintf(os.Stderr, "Rackonte Agent: clear stale pending reboot deletions: %v\n", err)
+		return 1
+	}
 	if !strings.EqualFold(executable, installBinary) {
 		payload, readErr := os.ReadFile(executable)
 		if readErr != nil {
@@ -258,6 +326,7 @@ func serviceInstall(configPath string, out io.Writer) int {
 		platform.LogDir(),
 		platform.StateDir(),
 		platform.UpdateDir(),
+		platform.CacheDir(),
 	}
 	for _, directory := range standardDirectories {
 		if err := ensureProtectedDirectory(directory); err != nil {
@@ -294,10 +363,28 @@ func serviceInstall(configPath string, out io.Writer) int {
 				fmt.Fprintf(os.Stderr, "Rackonte Agent: configuration directory %s is unsafe: %v\n", configDirectory, err)
 				return 1
 			}
-			// Existing custom directories (for example a directory managed by
-			// an operator) are never re-ACLed implicitly; only the config file
-			// itself receives the protected ACL when it exists.
+			// Existing custom directories are never re-ACLed implicitly, but
+			// the protected config file lives inside them; require the operator
+			// supplied directory to already have a protected restricted DACL so
+			// another local principal cannot swap the config file.
+			if err := platform.VerifyProtectedDir(configDirectory); err != nil {
+				fmt.Fprintf(os.Stderr, "Rackonte Agent: configuration directory %s must have a protected restricted ACL (SYSTEM, Administrators and %s): %v\n", configDirectory, platform.ServiceAccountName, err)
+				return 1
+			}
 		}
+	}
+	if info, statErr := os.Lstat(configPath); statErr == nil {
+		if err := platform.RejectReparsePoints(configPath); err != nil {
+			fmt.Fprintf(os.Stderr, "Rackonte Agent: configuration path %s is unsafe: %v\n", configPath, err)
+			return 1
+		}
+		if info.IsDir() {
+			fmt.Fprintf(os.Stderr, "Rackonte Agent: configuration path %s is a directory\n", configPath)
+			return 1
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "Rackonte Agent: inspect configuration path %s: %v\n", configPath, statErr)
+		return 1
 	}
 	manager, err := serviceMode()
 	if err != nil {
@@ -305,7 +392,7 @@ func serviceInstall(configPath string, out io.Writer) int {
 		return 1
 	}
 	defer manager.Disconnect()
-	agentAccount, err := installOrUpdateWindowsService(manager, windowsServiceSpec{
+	agentResult, err := installOrUpdateWindowsService(manager, windowsServiceSpec{
 		Name:        platform.ServiceName,
 		DisplayName: platform.ServiceDisplayName,
 		Description: platform.ServiceDescription,
@@ -313,11 +400,12 @@ func serviceInstall(configPath string, out io.Writer) int {
 		Args:        []string{"--config", configPath, "run"},
 		Account:     platform.ServiceAccountName,
 		SidType:     windows.SERVICE_SID_TYPE_UNRESTRICTED,
-	})
+	}, allowLocalSystemFallback)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Rackonte Agent: %v\n", err)
 		return 1
 	}
+	agentAccount := agentResult.Account
 	// The service now exists so NT SERVICE\RackonteAgent resolves. Define the
 	// virtual account SID via the protected data/config/log/state ACLs; install
 	// paths receive read/execute only because the LocalSystem helper owns
@@ -334,7 +422,19 @@ func serviceInstall(configPath string, out io.Writer) int {
 		fmt.Fprintf(os.Stderr, "Rackonte Agent: grant service account ACLs: %v\n", err)
 		return 1
 	}
-	helperAccount, err := installOrUpdateWindowsService(manager, windowsServiceSpec{
+	if agentResult.Fallback {
+		fmt.Fprintf(out, "note: %s runs as LocalSystem; local Performance Monitor Users group membership is not required\n", platform.ServiceAccountName)
+	} else if added, memberErr := platform.EnsurePerformanceMonitorUsersMembership(); memberErr != nil {
+		fmt.Fprintf(out, "warning: could not add %s to local Performance Monitor Users (S-1-5-32-558); optional physical disk PDH counters may remain unavailable: %v\n", platform.ServiceAccountName, memberErr)
+	} else if added {
+		fmt.Fprintf(out, "granted %s membership in local Performance Monitor Users (S-1-5-32-558) for optional physical disk PDH counters\n", platform.ServiceAccountName)
+		if status, queryErr := platform.QueryService(platform.ServiceName); queryErr == nil && status.Installed && status.State == "running" {
+			fmt.Fprintf(out, "warning: restart %s to apply the updated Performance Monitor Users membership to the running service process\n", platform.ServiceName)
+		}
+	} else {
+		fmt.Fprintf(out, "%s is already a member of local Performance Monitor Users (S-1-5-32-558)\n", platform.ServiceAccountName)
+	}
+	helperResult, err := installOrUpdateWindowsService(manager, windowsServiceSpec{
 		Name:        platform.HelperServiceName,
 		DisplayName: platform.HelperServiceDisplayName,
 		Description: platform.HelperServiceDescription,
@@ -342,11 +442,12 @@ func serviceInstall(configPath string, out io.Writer) int {
 		Args:        []string{"--config", configPath, "updater"},
 		Account:     platform.HelperServiceAccountName,
 		SidType:     windows.SERVICE_SID_TYPE_NONE,
-	})
+	}, false)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Rackonte Agent: %v\n", err)
 		return 1
 	}
+	helperAccount := helperResult.Account
 	if err := registerEventLogSource(); err != nil {
 		fmt.Fprintf(out, "warning: could not register Windows event log source %s: %v\n", platform.EventLogSource, err)
 	}
@@ -355,8 +456,9 @@ func serviceInstall(configPath string, out io.Writer) int {
 	fmt.Fprintf(out, "helper service %s installed (account: %s)\n", platform.HelperServiceName, helperAccount)
 	fmt.Fprintf(out, "executable: %s\n", installBinary)
 	fmt.Fprintf(out, "config: %s\n", configPath)
-	if strings.Contains(agentAccount, "fallback") {
-		fmt.Fprintf(out, "warning: virtual service account could not be registered; using LocalSystem fallback\n")
+	if agentResult.Fallback {
+		fmt.Fprintf(out, "warning: %s\n", serviceAccountWarning(agentResult.Account))
+		fmt.Fprintf(out, "warning: LocalSystem fallback was explicitly allowed; virtual account failure: %s\n", agentResult.FallbackReason)
 	}
 	return 0
 }
@@ -527,6 +629,9 @@ func serviceStatus(out io.Writer) int {
 	}
 	print("service", agentStatus)
 	print("helperService", helperStatus)
+	if warning := serviceAccountWarning(agentStatus.Account); warning != "" {
+		fmt.Fprintf(out, "warning: %s\n", warning)
+	}
 	if !agentStatus.Installed {
 		return 1
 	}
@@ -565,6 +670,11 @@ func relaunchUninstallFromCopy(configPath string, purge bool, out io.Writer) (in
 		_ = os.Remove(tempPath)
 		return 0, false
 	}
+	if err := platform.ProtectPrivilegedFile(tempPath); err != nil {
+		_ = os.Remove(tempPath)
+		fmt.Fprintf(os.Stderr, "Rackonte Agent: protect uninstall helper copy: %v\n", err)
+		return 1, true
+	}
 	args := []string{"service", "uninstall", "--config", configPath}
 	if purge {
 		args = append(args, "--purge")
@@ -573,7 +683,8 @@ func relaunchUninstallFromCopy(configPath string, purge bool, out io.Writer) (in
 	command.Stdin = nil
 	command.Stdout = nil
 	command.Stderr = nil
-	command.Env = append(os.Environ(), uninstallWaitParentEnv+"="+strconv.Itoa(os.Getpid()))
+	command.Dir = os.TempDir()
+	command.Env = updater.SanitizedUninstallHelperEnv(os.Getpid())
 	command.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
@@ -616,13 +727,21 @@ func scheduleTemporaryUninstallHelperCleanup() {
 	if err != nil {
 		return
 	}
-	if !strings.HasPrefix(strings.ToLower(filepath.Base(executable)), "rackonte-uninstall-") {
+	executable = filepath.Clean(executable)
+	base := strings.ToLower(filepath.Base(executable))
+	if !strings.HasPrefix(base, "rackonte-uninstall-") || filepath.Ext(base) != ".exe" {
+		return
+	}
+	if !strings.EqualFold(filepath.Clean(filepath.Dir(executable)), filepath.Clean(os.TempDir())) {
 		return
 	}
 	path, err := windows.UTF16PtrFromString(executable)
 	if err != nil {
 		return
 	}
+	// Only the detached temporary copy of the uninstall executable is ever
+	// scheduled for reboot deletion; the installed binary path is removed
+	// immediately and must never carry a pending delete across a reinstall.
 	_ = windows.MoveFileEx(path, nil, windows.MOVEFILE_DELAY_UNTIL_REBOOT)
 }
 
@@ -636,6 +755,23 @@ func serviceUninstall(configPath string, purge bool, out io.Writer) int {
 	if code, relaunched := relaunchUninstallFromCopy(configPath, purge, out); relaunched {
 		return code
 	}
+	updatePaths := updater.DefaultPaths()
+	releaseUpdateLock, lockErr := updater.AcquireUpdateLock(updatePaths)
+	if lockErr != nil {
+		if errors.Is(lockErr, updater.ErrUpdateBusy) {
+			fmt.Fprintln(os.Stderr, "Rackonte Agent: an agent update is currently in progress; retry uninstall after it completes")
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "Rackonte Agent: prepare update lock for uninstall: %v\n", lockErr)
+		return 1
+	}
+	releaseLock := func() {
+		if releaseUpdateLock != nil {
+			releaseUpdateLock()
+			releaseUpdateLock = nil
+		}
+	}
+	defer releaseLock()
 	ops := updater.DefaultOperations()
 	var errs []error
 	record := func(step string, err error) {
@@ -643,6 +779,12 @@ func serviceUninstall(configPath string, purge bool, out io.Writer) int {
 			errs = append(errs, fmt.Errorf("%s: %w", step, err))
 		}
 	}
+	record("clear pending reboot deletions", updater.ClearPendingRebootDeletions(
+		[]string{platform.InstallDir(), platform.DefaultDataDir()},
+		configPath,
+		platform.DefaultConfigPath(),
+		platform.TrustedReleaseKeysPath(),
+	))
 	// Stop the helper first so it cannot process a pending update/uninstall
 	// marker while services are being removed.
 	record("stop helper service", ops.StopService(platform.HelperServiceName, serviceWaitTimeout))
@@ -651,19 +793,22 @@ func serviceUninstall(configPath string, purge bool, out io.Writer) int {
 	record("delete helper service", ops.DeleteService(platform.HelperServiceName))
 	record("remove event log source", ops.RemoveEventLog(platform.EventLogSource))
 	binary := platform.InstallBinaryPath()
+	record("remove helper state", updater.CleanupHelperState(updatePaths, ops.RemoveFile))
+	record("remove custom release keys", ops.RemoveFile(platform.TrustedReleaseKeysPath()))
+	record("remove install leftovers", updater.CleanupInstallLeftovers(updatePaths, ops.RemoveFile))
 	record("remove agent binary", ops.RemoveFile(binary))
 	if _, statErr := os.Stat(binary); statErr == nil {
-		fmt.Fprintf(out, "agent binary is currently running or locked; removal was scheduled for the next system restart\n")
+		record("remove agent binary", fmt.Errorf("installed binary is still present and locked; no reboot deletion was scheduled"))
 	}
 	if purge {
 		record("remove configuration", ops.RemoveFile(configPath))
+		updater.RemoveEmptyCustomConfigDir(configPath, platform.DefaultDataDir())
+		releaseLock()
 		record("remove data directory", ops.RemoveDir(platform.DefaultDataDir()))
-		if !strings.EqualFold(filepath.Clean(configPath), filepath.Clean(platform.DefaultConfigPath())) {
-			// Custom config outside the default data directory was removed above.
-		}
-		_ = os.RemoveAll(filepath.Dir(binary))
+		record("remove install directory", ops.RemoveDir(filepath.Dir(binary)))
 		fmt.Fprintln(out, "services, binary, configuration and local data removed")
 	} else {
+		record("remove install directory", ops.RemoveDir(filepath.Dir(binary)))
 		fmt.Fprintf(out, "services and binary removed; local configuration and data retained in %s (use --purge to delete)\n", platform.DefaultDataDir())
 	}
 	if len(errs) > 0 {
@@ -683,7 +828,7 @@ func runServiceCommand(action string, extra []string, purge bool, configPath str
 	}
 	switch action {
 	case "install":
-		return serviceInstall(configPath, os.Stdout)
+		return serviceInstall(configPath, serviceInstallAllowLocalSystemFallback, os.Stdout)
 	case "start":
 		return serviceStart(os.Stdout)
 	case "stop":

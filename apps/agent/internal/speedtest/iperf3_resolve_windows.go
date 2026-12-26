@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/virgile953/rackonte/apps/agent/internal/shared"
 )
 
 // Overridable in tests so discovery is deterministic on machines with iperf3.
@@ -31,7 +33,6 @@ func defaultWindowsIperf3TrustedDirs() []string {
 		`C:\Program Files\iperf3\bin`,
 		`C:\Program Files (x86)\iperf3`,
 		`C:\Program Files (x86)\iperf3\bin`,
-		`C:\ProgramData\chocolatey\bin`,
 	)
 	return dedupeWindowsDirs(dirs)
 }
@@ -61,6 +62,9 @@ func resolveIperf3Binary(binary string) (string, *Iperf3Failure) {
 		explicit = strings.TrimSpace(explicit[1 : len(explicit)-1])
 	}
 	if explicit != "" {
+		if shared.IsRemoteExecutablePath(explicit) {
+			return "", windowsMissingIperf3Failure("configured path must be a local path, not a UNC or device path")
+		}
 		if filepath.IsAbs(explicit) || strings.ContainsAny(explicit, `\/:`) {
 			candidate := explicit
 			if !filepath.IsAbs(candidate) {

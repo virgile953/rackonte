@@ -15,8 +15,11 @@ type diskPerformance struct {
 	writeBytes   int64
 	readOps      int64
 	writeOps     int64
+	readTimeNs   int64
+	writeTimeNs  int64
 	ioTimeNs     int64
 	timeReliable bool
+	queueLength  *float64
 }
 
 func diskSaturatingAdd(left, right int64) int64 {
@@ -61,9 +64,17 @@ func parseDiskPerformanceCounters(raw []byte) (diskPerformance, bool) {
 	if readBytes < 0 || writeBytes < 0 || readTime < 0 || writeTime < 0 {
 		return diskPerformance{}, false
 	}
+	// QueueDepth (offset 48) is optional in truncated buffers.
+	var queueLength *float64
+	if len(raw) >= 52 {
+		value := float64(little.Uint32(raw[48:52]))
+		queueLength = &value
+	}
 	// Some virtual/storage drivers return zero timing even after I/O. Treat
 	// timings as unreliable in that case instead of fabricating 0% and 0ms.
 	timeReliable := readTime > 0 || writeTime > 0 || (readOps == 0 && writeOps == 0)
+	readTimeNs := diskSaturatingMul(readTime, 100)
+	writeTimeNs := diskSaturatingMul(writeTime, 100)
 	totalTime := diskSaturatingAdd(readTime, writeTime)
 	ioTimeNs := diskSaturatingMul(totalTime, 100)
 	return diskPerformance{
@@ -71,8 +82,11 @@ func parseDiskPerformanceCounters(raw []byte) (diskPerformance, bool) {
 		writeBytes:   writeBytes,
 		readOps:      readOps,
 		writeOps:     writeOps,
+		readTimeNs:   readTimeNs,
+		writeTimeNs:  writeTimeNs,
 		ioTimeNs:     ioTimeNs,
 		timeReliable: timeReliable,
+		queueLength:  queueLength,
 	}, true
 }
 

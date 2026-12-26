@@ -87,6 +87,10 @@ func enumerateWindowsSCMServices(ctx context.Context) ([]windowsServiceRecord, e
 	if returned == 0 {
 		return []windowsServiceRecord{}, nil
 	}
+	entrySize := int(unsafe.Sizeof(windows.ENUM_SERVICE_STATUS_PROCESS{}))
+	if entrySize <= 0 || uint64(returned) > uint64(len(buffer)/entrySize) {
+		return nil, collectorError("EnumServicesStatusEx returned an invalid service count")
+	}
 	entries := unsafe.Slice((*windows.ENUM_SERVICE_STATUS_PROCESS)(unsafe.Pointer(&buffer[0])), int(returned))
 	records := make([]windowsServiceRecord, 0, len(entries))
 	for _, entry := range entries {

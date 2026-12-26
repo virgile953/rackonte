@@ -2,7 +2,6 @@ package speedtest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -261,8 +260,11 @@ func RunExternal(ctx context.Context, options ExternalOptions, emit Emitter) Res
 			includeDownload := options.Direction != DirectionUpload
 			includeUpload := options.Direction != DirectionDownload
 			if includeDownload {
+				// The selection deadline bounds retries/preflight; once a
+				// measured transfer starts it must get its own transfer
+				// budget instead of being cut off by the selection deadline.
 				phaseResult, phaseFailure := runPhaseForAttempt(
-					selectionCtx,
+					ctx,
 					options,
 					resolved,
 					port,
@@ -314,7 +316,7 @@ func RunExternal(ctx context.Context, options ExternalOptions, emit Emitter) Res
 
 			// Upload-only selection: the upload measurement is the negotiation.
 			phaseResult, phaseFailure := runPhaseForAttempt(
-				selectionCtx,
+				ctx,
 				options,
 				resolved,
 				port,
@@ -662,16 +664,7 @@ func tcpProbe(ctx context.Context, host string, port int, timeout time.Duration)
 	if ctx.Err() != nil {
 		return contextFailure(ctx)
 	}
-	failure := ClassifyIperf3Error("", err)
-	if failure.Code == CodeUnknownError {
-		var netErr net.Error
-		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
-			failure = newFailure(CodeConnectionTimeout, err.Error())
-		} else {
-			failure = newFailure(CodeConnectionRefused, err.Error())
-		}
-	}
-	return failure
+	return ClassifyConnectionError(err)
 }
 
 func orderPorts(candidate Candidate, strategy string, lastSuccessful int) []int {

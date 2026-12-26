@@ -28,6 +28,17 @@ func TestParseTailscaleStatusShared(t *testing.T) {
 	}
 }
 
+func TestParseTailscaleStatusDirectPathWinsOverRelayField(t *testing.T) {
+	output := []byte(`{"BackendState":"Running","Self":{"DNSName":"host.example.ts.net.","TailscaleIPs":["100.64.0.1"],"CurAddr":"192.0.2.1:41641","Relay":"fra"}}`)
+	info, err := parseTailscaleStatus(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Relayed == nil || *info.Relayed {
+		t.Fatalf("direct connection with home DERP Relay must be relayed=false: %v", info.Relayed)
+	}
+}
+
 func TestParseTailscaleStatusMissingFieldsAndLimits(t *testing.T) {
 	var addresses []string
 	for index := 0; index < 40; index++ {

@@ -4,7 +4,7 @@
 // elevated so the unprivileged agent can never replace its own executable or
 // delete services directly. It watches fixed, protected paths:
 //
-//   - uninstall marker: %ProgramData%\Rackonte\Agent\uninstall-request
+//   - uninstall marker: %ProgramData%\Rackonte\Agent\state\uninstall-request
 //   - update request:    %ProgramData%\Rackonte\Agent\state\update-request.json
 //   - update state:      %ProgramData%\Rackonte\Agent\state\update-state.json
 //
@@ -17,12 +17,10 @@
 package updater
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +37,20 @@ const (
 	DefaultPollInterval = 1 * time.Second
 	DefaultStopTimeout  = 30 * time.Second
 	DefaultUninstallAck = 2 * time.Second
+	// DefaultConfirmationTimeout bounds awaiting_confirmation so a server
+	// outage or lost agent handshake cannot block future updates forever. On
+	// timeout the installed, locally verified version is kept in place and the
+	// retained backup remains available for an explicit authorized rollback.
+	DefaultConfirmationTimeout = 15 * time.Minute
+	// DefaultConfirmationPollInterval is the helper's fast poll cadence while
+	// durable state is awaiting_confirmation so server-confirmed updates become
+	// durably completed almost immediately and rapid follow-up update/rollback
+	// requests are accepted without waiting for the normal 1s/30s cadences.
+	DefaultConfirmationPollInterval = 100 * time.Millisecond
+	// DefaultConfirmationReconcileWait bounds the immediate post-update wait
+	// for the restarted agent's server-handshake confirmation file.
+	DefaultConfirmationReconcileWait = 5 * time.Second
+	DefaultConfirmationReconcilePoll = 25 * time.Millisecond
 )
 
 var (
@@ -104,11 +116,29 @@ func (paths Paths) Validate() error {
 		return fmt.Errorf("unexpected update state name %q", filepath.Base(paths.UpdateState))
 	}
 	if strings.TrimSpace(paths.ConfigPath) == "" || strings.TrimSpace(paths.DataDir) == "" ||
-		strings.TrimSpace(paths.InstallBinary) == "" || strings.TrimSpace(paths.UpdateDir) == "" {
+		strings.TrimSpace(paths.InstallBinary) == "" || strings.TrimSpace(paths.UpdateDir) == "" ||
+		strings.TrimSpace(paths.UpdateRequest) == "" || strings.TrimSpace(paths.UpdateState) == "" ||
+		strings.TrimSpace(paths.UninstallMarker) == "" {
 		return fmt.Errorf("helper paths are incomplete")
 	}
-	if !filepath.IsAbs(paths.ConfigPath) {
-		return fmt.Errorf("helper config path must be absolute")
+	for _, value := range []string{
+		paths.ConfigPath,
+		paths.DataDir,
+		paths.InstallBinary,
+		paths.UpdateDir,
+		paths.UpdateRequest,
+		paths.UpdateState,
+		paths.UninstallMarker,
+	} {
+		if strings.ContainsRune(value, 0) {
+			return fmt.Errorf("helper path contains NUL")
+		}
+		if !filepath.IsAbs(value) {
+			return fmt.Errorf("helper paths must be absolute: %q", value)
+		}
+	}
+	if strings.ContainsRune(filepath.Base(paths.InstallBinary), 0) {
+		return fmt.Errorf("helper install binary is invalid")
 	}
 	return nil
 }
@@ -120,19 +150,13 @@ func ParseUninstallMarker(raw []byte) (UninstallMarker, error) {
 	if len(raw) > MaxMarkerBytes {
 		return marker, fmt.Errorf("uninstall marker exceeds %d bytes", MaxMarkerBytes)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&marker); err != nil {
+	if err := decodeStrictJSON(raw, &marker); err != nil {
 		return marker, fmt.Errorf("invalid uninstall marker: %w", err)
 	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return marker, fmt.Errorf("invalid uninstall marker: trailing data")
-	}
-	if strings.TrimSpace(marker.RequestID) == "" || len(marker.RequestID) > 128 {
+	if strings.TrimSpace(marker.RequestID) == "" || len(marker.RequestID) > 128 || strings.ContainsAny(marker.RequestID, "\x00\r\n") {
 		return marker, fmt.Errorf("uninstall marker requestId is invalid")
 	}
-	if len(marker.RequestedBy) > 128 {
+	if len(marker.RequestedBy) > 128 || strings.ContainsAny(marker.RequestedBy, "\x00\r\n") {
 		return marker, fmt.Errorf("uninstall marker requestedBy is invalid")
 	}
 	if marker.RequestedAt <= 0 {
@@ -159,6 +183,10 @@ type Operations struct {
 	LoadConfig          func(path string) (config.Config, error)
 	ServiceStopTimeout  time.Duration
 	SkipServiceDeletion bool
+	// LaunchRemoteUninstallHelper, when non-nil, launches a protected
+	// temporary copy of the installed helper executable that finishes
+	// uninstall after this process exits (Windows service remote uninstall).
+	LaunchRemoteUninstallHelper func() error
 }
 
 // DefaultOperations returns the real platform operations.
@@ -215,17 +243,15 @@ func (ops Operations) loadConfig(path string) (config.Config, error) {
 	return DefaultOperations().LoadConfig(path)
 }
 
-// CheckUninstallPolicy verifies local configuration does not disable remote
-// management. Missing configuration (already removed) is allowed; unreadable
-// or invalid configuration fails closed.
+// CheckUninstallPolicy verifies local configuration exists, is protected and
+// does not disable remote management. Missing, unreadable, insecure or invalid
+// configuration fails closed so a deleted/corrupted config cannot silently
+// enable remote uninstall/update.
 func CheckUninstallPolicy(paths Paths, ops Operations) error {
 	cfg, err := ops.loadConfig(paths.ConfigPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if _, statErr := os.Stat(paths.ConfigPath); errors.Is(statErr, os.ErrNotExist) {
-			return nil
+			return fmt.Errorf("%w: local configuration is missing", ErrConfigUnverifiable)
 		}
 		return fmt.Errorf("%w: %v", ErrConfigUnverifiable, err)
 	}
@@ -238,7 +264,9 @@ func CheckUninstallPolicy(paths Paths, ops Operations) error {
 // ProcessUninstall performs constrained remote self-uninstall using only the
 // fixed paths. It stops/removes the agent service and helper service, removes
 // the Windows event source, purges local config/data and removes the installed
-// binary (scheduling locked-executable deletion for reboot).
+// binary/install leftovers. On Windows the default operations launch the
+// protected temporary helper for lock-safe cleanup; fixed installed paths are
+// never scheduled for reboot deletion.
 func ProcessUninstall(
 	ctx context.Context,
 	paths Paths,
@@ -255,21 +283,50 @@ func ProcessUninstall(
 	if err := CheckUninstallPolicy(paths, ops); err != nil {
 		return err
 	}
+	releaseLock, lockErr := AcquireUpdateLock(paths)
+	if lockErr != nil {
+		return lockErr
+	}
+	lockReleased := false
+	releaseLockOnce := func() {
+		if !lockReleased {
+			releaseLock()
+			lockReleased = true
+		}
+	}
+	defer releaseLockOnce()
 	_ = ctx
 	logger.Info("processing remote uninstall request", map[string]any{
 		"requestId":   marker.RequestID,
 		"requestedBy": marker.RequestedBy,
 		"requestedAt": marker.RequestedAt,
 	})
+	if ops.LaunchRemoteUninstallHelper != nil {
+		if err := ops.LaunchRemoteUninstallHelper(); err != nil {
+			return fmt.Errorf("launch remote uninstall helper: %w", err)
+		}
+		// The protected temporary copy waits for this process to exit and then
+		// performs the cleanup. Leave the fixed marker, services and files in
+		// place so interruption can retry; this process exits to release the
+		// installed executable image.
+		logger.Info("remote uninstall helper launched; exiting to release installed executable", map[string]any{"requestId": marker.RequestID})
+		return nil
+	}
 	var errs []error
+	loggerClosed := false
 	record := func(step string, err error) {
 		if err != nil {
-			logger.Warn("uninstall step failed", map[string]any{"step": step, "error": err.Error()})
+			if !loggerClosed {
+				logger.Warn("uninstall step failed", map[string]any{"step": step, "error": err.Error()})
+			}
 			errs = append(errs, fmt.Errorf("%s: %w", step, err))
 		}
 	}
-	record("remove marker", ops.removeFile(paths.UninstallMarker))
 
+	// Keep the fixed marker in place until cleanup has progressed far enough
+	// that an interruption can no longer be lost; the marker is removed only
+	// after the data directory is purged and immediately before deleting the
+	// helper service entry.
 	// Stop the agent gracefully first so a clean service stop is recorded and
 	// the SCM recovery policy does not restart it.
 	timeout := ops.ServiceStopTimeout
@@ -277,40 +334,82 @@ func ProcessUninstall(
 		timeout = DefaultStopTimeout
 	}
 	if ops.serviceExists(paths.AgentService) {
-		record("stop agent service", ops.stopService(paths.AgentService, timeout))
+		if err := ops.stopService(paths.AgentService, timeout); err != nil {
+			record("stop agent service", err)
+			return errors.Join(errs...)
+		}
 	}
-	record("delete agent service", ops.deleteService(paths.AgentService))
-	record("remove event log source", ops.removeEventLog(platform.EventLogSource))
+	if err := ops.deleteService(paths.AgentService); err != nil {
+		record("delete agent service", err)
+		return errors.Join(errs...)
+	}
+	if err := ops.removeEventLog(platform.EventLogSource); err != nil {
+		record("remove event log source", err)
+		return errors.Join(errs...)
+	}
 
-	// Close logger sinks before deleting the protected data directory so an
-	// open Windows log file/directory handle cannot block removal. Logging after
-	// this point still reaches stdout/stderr but not the closed file/event sinks.
-	if logger != nil {
-		_ = logger.Close()
-	}
-	// Purge local identity, buffered data, logs, state and update staging.
-	if paths.ConfigPath != paths.DataDir && !platform.IsWithin(paths.DataDir, paths.ConfigPath) {
-		record("remove config", ops.removeFile(paths.ConfigPath))
-	}
-	record("purge data directory", ops.removeDir(paths.DataDir))
+	// Remove helper state and install leftovers, then the installed binary;
+	// keep a custom config file and the marker/data directory until purge
+	// succeeds so a failed purge can still be retried with a verifiable local
+	// policy configuration. Never schedule the fixed installed path for reboot
+	// deletion (a reinstall could be deleted on first boot).
+	record("clear pending reboot deletions", ClearPendingRebootDeletions(
+		[]string{filepath.Dir(paths.InstallBinary), paths.DataDir},
+		paths.ConfigPath,
+		platform.TrustedReleaseKeysPath(),
+	))
+	record("remove helper state", CleanupHelperState(paths, ops.removeFile))
+	record("remove install leftovers", CleanupInstallLeftovers(paths, ops.removeFile))
 	record("remove binary", ops.removeFile(paths.InstallBinary))
 	if _, statErr := os.Stat(paths.InstallBinary); errors.Is(statErr, os.ErrNotExist) {
 		record("remove install directory", ops.removeDir(filepath.Dir(paths.InstallBinary)))
 	} else {
-		logger.Info("binary is locked; deletion scheduled for next reboot, install directory retained", nil)
-	}
-	// Delete the helper service entry last; the running helper process exits
-	// after processing this request and the SCM removes the marked service.
-	if !ops.SkipServiceDeletion {
-		record("delete helper service", ops.deleteService(paths.HelperService))
+		logger.Info("binary is still present or locked; install directory retained for retry", nil)
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	logger.Info("remote uninstall completed", map[string]any{
-		"requestId":   marker.RequestID,
-		"requestedBy": marker.RequestedBy,
-	})
+
+	// Close logger sinks before deleting the protected data directory so an
+	// open Windows log file/directory handle cannot block removal. Do not log
+	// through the closed logger after this point; errors are returned to the
+	// caller for retry.
+	if logger != nil {
+		_ = logger.Close()
+		loggerClosed = true
+	}
+	// Release the fixed update lock handle before deleting the state/data
+	// directory it lives in (Windows cannot delete an open file).
+	releaseLockOnce()
+	markerPayload, _ := json.Marshal(marker)
+	markerPayload = append(markerPayload, '\n')
+	if purgeErr := ops.removeDir(paths.DataDir); purgeErr != nil {
+		record("purge data directory", purgeErr)
+		// Best effort to restore the marker so a later retry can finish the
+		// uninstall after the obstruction is removed.
+		_ = platform.SecureWriteFileAtomic(paths.UninstallMarker, markerPayload, 0o600)
+		return errors.Join(errs...)
+	}
+	if err := ops.removeFile(paths.UninstallMarker); err != nil && !errors.Is(err, os.ErrNotExist) {
+		record("remove marker", err)
+		return errors.Join(errs...)
+	}
+	if paths.ConfigPath != paths.DataDir && !platform.IsWithin(paths.DataDir, paths.ConfigPath) {
+		if err := ops.removeFile(paths.ConfigPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			record("remove config", err)
+			_ = platform.SecureWriteFileAtomic(paths.UninstallMarker, markerPayload, 0o600)
+			return errors.Join(errs...)
+		}
+		RemoveEmptyCustomConfigDir(paths.ConfigPath, paths.DataDir)
+	}
+	// Delete the helper service entry last; the running helper process exits
+	// after processing this request and the SCM removes the marked service.
+	if !ops.SkipServiceDeletion {
+		if err := ops.deleteService(paths.HelperService); err != nil {
+			record("delete helper service", err)
+			return errors.Join(errs...)
+		}
+	}
 	return nil
 }
 
@@ -325,6 +424,15 @@ type Service struct {
 	PollInterval     time.Duration
 	UninstallDelay   time.Duration
 	onAfterUninstall func()
+
+	confirmationPollInterval time.Duration
+	reconcileIdleInterval    time.Duration
+	reconciledOnce           bool
+	lastReconcileAt          time.Time
+	lastInputFingerprint     string
+	lastPollError            string
+	lastPollErrorAt          time.Time
+	suppressedPollErrors     int
 }
 
 // NewDefaultService creates the helper service using fixed platform paths and
@@ -385,23 +493,40 @@ func (service *Service) Run(ctx context.Context) error {
 	if stop {
 		return nil
 	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
 	var lastUpdateNotice string
 	for {
+		timer := time.NewTimer(service.nextPollInterval(interval))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return nil
-		case <-ticker.C:
-			stop, err := service.processOnceWithUpdateNotice(ctx, &lastUpdateNotice)
-			if err != nil {
-				service.Logger.Warn("helper poll failed", map[string]any{"error": err.Error()})
-			}
-			if stop {
-				return nil
-			}
+		case <-timer.C:
+		}
+		stop, err := service.processOnceWithUpdateNotice(ctx, &lastUpdateNotice)
+		if err != nil {
+			service.logPollError(err)
+		}
+		if stop {
+			return nil
 		}
 	}
+}
+
+func (service *Service) nextPollInterval(base time.Duration) time.Duration {
+	if base <= 0 {
+		base = DefaultPollInterval
+	}
+	if state, existed, err := LoadUpdateState(service.Paths); err == nil && existed &&
+		state.State == StateAwaitingConfirmation {
+		fast := service.confirmationPollInterval
+		if fast <= 0 {
+			fast = DefaultConfirmationPollInterval
+		}
+		if fast < base {
+			return fast
+		}
+	}
+	return base
 }
 
 func (service *Service) processOnce(ctx context.Context) (bool, error) {
@@ -436,6 +561,9 @@ func (service *Service) processUninstallMarker(ctx context.Context) (bool, error
 		}
 		return false, nil
 	}
+	if err := platform.VerifyProtectedDir(filepath.Dir(markerPath)); err != nil {
+		return false, fmt.Errorf("uninstall marker directory is not protected: %w", err)
+	}
 	raw, err := platform.ReadProtectedFile(markerPath, MaxMarkerBytes)
 	if err != nil {
 		service.Logger.Warn("uninstall marker rejected", map[string]any{"error": err.Error()})
@@ -464,8 +592,14 @@ func (service *Service) processUninstallMarker(ctx context.Context) (bool, error
 			_ = service.Ops.removeFile(markerPath)
 			return false, nil
 		}
-		service.Logger.Error("uninstall completed with errors", map[string]any{"error": err.Error()})
-		return true, nil
+		if errors.Is(err, ErrUpdateBusy) {
+			service.Logger.Info("uninstall marker deferred until active update completes", nil)
+			return false, nil
+		}
+		// Keep the helper service running and the fixed marker in place so a
+		// later poll can retry idempotent cleanup after a transient failure.
+		service.logRepeatedError("uninstall step failed; will retry", err)
+		return false, nil
 	}
 	return true, nil
 }
@@ -477,10 +611,8 @@ func (service *Service) processUpdateRequest(ctx context.Context, lastNotice *st
 		if !errors.Is(err, os.ErrNotExist) {
 			service.Logger.Warn("update request unreadable", map[string]any{"error": err.Error()})
 		}
-		if service.ReconcileHandler != nil {
-			if err := service.ReconcileHandler(ctx, service.Paths, service.Logger); err != nil {
-				service.Logger.Warn("update reconcile failed", map[string]any{"error": err.Error()})
-			}
+		if service.shouldRunReconcile() {
+			service.reconcileNow(ctx)
 		}
 		return
 	}
@@ -493,8 +625,133 @@ func (service *Service) processUpdateRequest(ctx context.Context, lastNotice *st
 		return
 	}
 	if err := service.UpdateHandler(ctx, service.Paths, service.Logger); err != nil {
-		service.Logger.Error("update request processing failed", map[string]any{"error": err.Error()})
+		service.logRepeatedError("update request processing failed", err)
+		return
 	}
+	service.finalizeAwaitingConfirmation(ctx)
+}
+
+func (service *Service) reconcileNow(ctx context.Context) {
+	if service.ReconcileHandler == nil {
+		service.markReconciled()
+		return
+	}
+	// Capture the input fingerprint before reconciling. If confirmation or
+	// state files change while reconciliation is in flight, the next poll sees
+	// the difference and retries instead of sleeping for the idle interval.
+	fingerprint := helperInputFingerprint(service.Paths)
+	if err := service.ReconcileHandler(ctx, service.Paths, service.Logger); err != nil {
+		if !errors.Is(err, ErrUpdateBusy) {
+			service.logRepeatedError("update reconcile failed", err)
+		}
+		return
+	}
+	service.reconciledOnce = true
+	service.lastReconcileAt = time.Now()
+	service.lastInputFingerprint = fingerprint
+}
+
+func (service *Service) finalizeAwaitingConfirmation(ctx context.Context) {
+	if service.ReconcileHandler == nil {
+		return
+	}
+	if _, err := os.Lstat(service.Paths.UpdateRequest); err == nil {
+		return
+	}
+	deadline := time.Now().Add(DefaultConfirmationReconcileWait)
+	for {
+		state, existed, err := LoadUpdateState(service.Paths)
+		if err != nil || !existed || state.State != StateAwaitingConfirmation {
+			return
+		}
+		if _, err := os.Lstat(ConfirmationPath(service.Paths)); err == nil {
+			service.reconcileNow(ctx)
+			next, existed, err := LoadUpdateState(service.Paths)
+			if err != nil || !existed || next.State != StateAwaitingConfirmation {
+				return
+			}
+		}
+		if !time.Now().Before(deadline) {
+			return
+		}
+		timer := time.NewTimer(DefaultConfirmationReconcilePoll)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+// helperInputFingerprint captures lightweight stat metadata for the fixed
+// helper input files so the idle polling loop can skip expensive ACL-checked
+// reconciles until state, staging or confirmation files change. It never reads
+// file contents.
+func helperInputFingerprint(paths Paths) string {
+	var builder strings.Builder
+	for _, path := range []string{
+		paths.UpdateRequest,
+		paths.UpdateState,
+		ConfirmationPath(paths),
+		StagedMetadataPath(paths),
+		StagedArtifactPath(paths),
+		VerifiedStagedPath(paths),
+		SafetyArtifactPath(paths),
+		SafetyMetadataPath(paths),
+	} {
+		info, err := os.Lstat(path)
+		if err != nil {
+			builder.WriteString("|missing")
+			continue
+		}
+		fmt.Fprintf(&builder, "|%d:%d:%d", info.Mode(), info.Size(), info.ModTime().UnixNano())
+	}
+	return builder.String()
+}
+
+func (service *Service) shouldRunReconcile() bool {
+	if !service.reconciledOnce || service.lastReconcileAt.IsZero() {
+		return true
+	}
+	if helperInputFingerprint(service.Paths) != service.lastInputFingerprint {
+		return true
+	}
+	interval := service.reconcileIdleInterval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	return time.Since(service.lastReconcileAt) >= interval
+}
+
+func (service *Service) markReconciled() {
+	service.reconciledOnce = true
+	service.lastReconcileAt = time.Now()
+	service.lastInputFingerprint = helperInputFingerprint(service.Paths)
+}
+
+func (service *Service) logPollError(err error) {
+	service.logRepeatedError("helper poll failed", err)
+}
+
+func (service *Service) logRepeatedError(message string, err error) {
+	if service.Logger == nil || err == nil {
+		return
+	}
+	key := message + "|" + err.Error()
+	now := time.Now()
+	if key == service.lastPollError && !service.lastPollErrorAt.IsZero() && now.Sub(service.lastPollErrorAt) < 5*time.Minute {
+		service.suppressedPollErrors++
+		return
+	}
+	fields := map[string]any{"error": err.Error()}
+	if service.suppressedPollErrors > 0 {
+		fields["suppressed"] = service.suppressedPollErrors
+	}
+	service.Logger.Warn(message, fields)
+	service.lastPollError = key
+	service.lastPollErrorAt = now
+	service.suppressedPollErrors = 0
 }
 
 // ReadUpdateRequest reads the fixed protected update request file with size,

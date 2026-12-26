@@ -224,7 +224,7 @@ func windowsDistributionVersion(info windowsVersionInfo, kernelBuild uint32) str
 }
 
 func windowsKernelVersionString(major, minor, build uint32, ubr uint32, hasUBR bool) string {
-	if major == 0 && minor == 0 && build == 0 {
+	if major == 0 && minor == 0 {
 		return ""
 	}
 	value := fmt.Sprintf("%d.%d.%d", major, minor, build)
@@ -253,7 +253,7 @@ func collectWindowsSystem(set *Set, provider windowsSystemProvider) (protocol.Sy
 	if distributionVersion == "" {
 		distributionVersion = "unknown"
 	}
-	kernel := windowsKernelVersionString(kernelMajor, kernelMinor, kernelBuild, versionInfo.UBR, versionInfo.HasUBR)
+	kernel := windowsKernelVersionString(kernelMajor, kernelMinor, build, versionInfo.UBR, versionInfo.HasUBR)
 	if kernel == "" && strings.TrimSpace(versionInfo.CurrentVersion) != "" && build > 0 {
 		parts := strings.Split(strings.TrimSpace(versionInfo.CurrentVersion), ".")
 		if len(parts) >= 2 {

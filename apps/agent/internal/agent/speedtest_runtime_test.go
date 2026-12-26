@@ -285,6 +285,20 @@ func TestCancelSpeedtestOnlyMatchesActiveID(t *testing.T) {
 	}
 }
 
+func TestRunSpeedtestCommandRejectsOverlapWhileCanceledRunUnwinds(t *testing.T) {
+	runtime := New(config.Config{}, logging.New("error"))
+	runtime.speedtestRun = true
+	payload := validIperf3Payload()
+	payload["targetPort"] = float64(tcpTestPort(t))
+	_, err := runtime.runSpeedtestCommand(context.Background(), protocol.AgentCommand{
+		Payload:  payload,
+		Deadline: time.Now().Add(20 * time.Second).UnixMilli(),
+	})
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("expected overlap rejection, got %v", err)
+	}
+}
+
 func validExternalSpeedtestPayload() map[string]any {
 	port := float64(5200)
 	return map[string]any{
@@ -431,5 +445,50 @@ func TestRunSpeedtestProbeCommand(t *testing.T) {
 	}
 	if results[1]["connected"] != false {
 		t.Fatalf("closed port result = %#v", results[1])
+	}
+	if results[1]["code"] != speedtest.CodeConnectionRefused {
+		t.Fatalf("closed port code = %#v, want %s", results[1]["code"], speedtest.CodeConnectionRefused)
+	}
+}
+
+func TestRunSpeedtestProbeCommandClassifiesDialFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"dns", &net.DNSError{Err: "no such host", Name: "bad.invalid", IsNotFound: true}, speedtest.CodeDNSFailure},
+		{"invalid address", &net.AddrError{Err: "missing port in address", Addr: "bad"}, speedtest.CodeInvalidConfiguration},
+		{"unreachable", errors.New("connectex: A socket operation was attempted to an unreachable host."), speedtest.CodeHostUnreachable},
+		{"timeout", context.DeadlineExceeded, speedtest.CodeConnectionTimeout},
+		{"refused", errors.New("connectex: No connection could be made because the target machine actively refused it."), speedtest.CodeConnectionRefused},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			previousDial := speedtestProbeDial
+			t.Cleanup(func() { speedtestProbeDial = previousDial })
+			speedtestProbeDial = func(context.Context, string, time.Duration) (net.Conn, error) {
+				return nil, testCase.err
+			}
+			runtime := New(config.Config{}, logging.New("error"))
+			result, err := runtime.runSpeedtestProbeCommand(context.Background(), protocol.AgentCommand{
+				Payload: map[string]any{
+					"serverId":  "test-server",
+					"host":      "127.0.0.1",
+					"ports":     []any{float64(5200)},
+					"timeoutMs": float64(500),
+				},
+			})
+			if err != nil {
+				t.Fatalf("unexpected command error: %v", err)
+			}
+			results, ok := result["results"].([]map[string]any)
+			if !ok || len(results) != 1 {
+				t.Fatalf("results = %#v", result["results"])
+			}
+			if results[0]["code"] != testCase.code {
+				t.Fatalf("code = %#v, want %q", results[0]["code"], testCase.code)
+			}
+		})
 	}
 }

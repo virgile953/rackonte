@@ -62,15 +62,17 @@ func (provider windowsNativeCPUProvider) SystemTimes() (winCPUTimes, error) {
 		// hosts with more than 64 logical processors, and can appear to move
 		// backwards when the thread migrates groups. Summing every group's
 		// performance counters keeps the aggregate complete and monotonic.
-		if cores, err := queryWindowsProcessorTimesAllGroups(groups); err == nil {
-			var total winCPUTimes
-			for _, core := range cores {
-				total.User += core.User
-				total.Kernel += core.Kernel
-				total.Idle += core.Idle
-			}
-			return total, nil
+		cores, err := queryWindowsProcessorTimesAllGroups(groups)
+		if err != nil {
+			return winCPUTimes{}, err
 		}
+		var total winCPUTimes
+		for _, core := range cores {
+			total.User += core.User
+			total.Kernel += core.Kernel
+			total.Idle += core.Idle
+		}
+		return total, nil
 	}
 	var idle, kernel, user winFileTime
 	result, _, callErr := cpuProcGetSystemTimes.Call(
@@ -79,7 +81,7 @@ func (provider windowsNativeCPUProvider) SystemTimes() (winCPUTimes, error) {
 		uintptr(unsafe.Pointer(&user)),
 	)
 	if result == 0 {
-		if callErr != nil {
+		if callErr != nil && callErr != windows.ERROR_SUCCESS {
 			return winCPUTimes{}, fmt.Errorf("GetSystemTimes failed: %w", callErr)
 		}
 		return winCPUTimes{}, collectorError("GetSystemTimes failed")
@@ -102,9 +104,7 @@ type windowsSystemProcessorPerformanceInformation struct {
 
 func (windowsNativeCPUProvider) ProcessorTimes() ([]winCPUTimes, error) {
 	if groups := windowsActiveProcessorGroupCount(); groups > 1 {
-		if result, err := queryWindowsProcessorTimesAllGroups(groups); err == nil {
-			return result, nil
-		}
+		return queryWindowsProcessorTimesAllGroups(groups)
 	}
 	return queryWindowsProcessorTimesSingleGroup()
 }
@@ -141,7 +141,9 @@ func queryWindowsProcessorTimesAllGroups(groupCount int) ([]winCPUTimes, error) 
 			return nil, fmt.Errorf("NtQuerySystemInformationEx(group=%d) failed: 0x%x", groupIndex, status)
 		}
 		entries := int(returnedLength / uint32(stride))
-		if entries > len(buffer) {
+		if returnedLength == 0 {
+			entries = count
+		} else if entries > len(buffer) {
 			return nil, collectorError("NtQuerySystemInformationEx returned an invalid buffer length")
 		}
 		for index := 0; index < entries; index++ {
@@ -234,18 +236,25 @@ func (windowsNativeCPUProvider) Sleep(duration time.Duration) {
 	}
 }
 
+// windowsQueryActiveProcessorCount is a seam over GetActiveProcessorCount so
+// tests can simulate hosts with more than 64 logical processors or with an
+// affinity-limited runtime CPU count.
+var windowsQueryActiveProcessorCount = func(group uint16) int {
+	result, _, _ := cpuProcGetActiveProcessorCount.Call(uintptr(group))
+	return int(result)
+}
+
 func windowsActiveProcessorCount() int {
-	result, _, _ := cpuProcGetActiveProcessorCount.Call(uintptr(windowsAllProcessorGroups))
-	if result > 0 {
-		return int(result)
+	if result := windowsQueryActiveProcessorCount(windowsAllProcessorGroups); result > 0 {
+		return result
 	}
 	return runtime.NumCPU()
 }
 
 func windowsActiveProcessorCountForGroup(group uint16) int {
-	result, _, _ := cpuProcGetActiveProcessorCount.Call(uintptr(group))
+	result := windowsQueryActiveProcessorCount(group)
 	if result > 0 {
-		return int(result)
+		return result
 	}
 	return 0
 }

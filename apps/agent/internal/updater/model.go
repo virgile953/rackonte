@@ -42,11 +42,13 @@ const (
 const (
 	stagedMetadataFileName    = "release-metadata.json"
 	stagedArtifactFileName    = "monitoring-agent-staged.exe"
+	verifiedStagedFileName    = "monitoring-agent-verified-staged.exe"
 	backupArtifactFileName    = "monitoring-agent-previous.exe"
 	backupMetadataFileName    = "update-backup.json"
 	safetyArtifactFileName    = "monitoring-agent-rollback-safety.exe"
 	confirmationFileName      = "update-confirmation.json"
 	updateLockFileName        = "update.lock"
+	helperStateDirName        = ".helper-state"
 	corruptStateSuffix        = ".corrupt"
 	maxStateHistoryDetail     = 200
 	DefaultDiskSafetyMargin   = 32 * 1024 * 1024
@@ -141,20 +143,35 @@ func StagedArtifactPath(paths Paths) string {
 	return filepath.Join(paths.UpdateDir, stagedArtifactFileName)
 }
 
+// VerifiedStagedPath is the helper-private snapshot of a verified staged
+// artifact. It lives beside the install binary, where the unprivileged agent
+// service account has read/execute access only and cannot swap bytes between
+// verification and replacement.
+func VerifiedStagedPath(paths Paths) string {
+	return filepath.Join(HelperStateDir(paths), verifiedStagedFileName)
+}
+
+// HelperStateDir is the helper-owned protected directory beside the install
+// binary. Agent and safety backups are written only by the privileged helper
+// so a compromised agent service account cannot tamper with rollback input.
+func HelperStateDir(paths Paths) string {
+	return filepath.Join(filepath.Dir(paths.InstallBinary), helperStateDirName)
+}
+
 // BackupArtifactPath is the fixed previous known-good binary location.
 func BackupArtifactPath(paths Paths) string {
-	return filepath.Join(paths.UpdateDir, backupArtifactFileName)
+	return filepath.Join(HelperStateDir(paths), backupArtifactFileName)
 }
 
 // BackupMetadataPath is the fixed backup identity metadata location.
 func BackupMetadataPath(paths Paths) string {
-	return filepath.Join(paths.UpdateDir, backupMetadataFileName)
+	return filepath.Join(HelperStateDir(paths), backupMetadataFileName)
 }
 
 // SafetyArtifactPath preserves the current binary while an explicit rollback
 // is being attempted so a failed rollback never destroys it silently.
 func SafetyArtifactPath(paths Paths) string {
-	return filepath.Join(paths.UpdateDir, safetyArtifactFileName)
+	return filepath.Join(HelperStateDir(paths), safetyArtifactFileName)
 }
 
 // ConfirmationPath is the fixed confirmation file location.
@@ -179,6 +196,8 @@ func ValidateUpdatePaths(paths Paths) error {
 	for _, value := range []string{
 		StagedMetadataPath(paths),
 		StagedArtifactPath(paths),
+		VerifiedStagedPath(paths),
+		HelperStateDir(paths),
 		BackupArtifactPath(paths),
 		BackupMetadataPath(paths),
 		SafetyArtifactPath(paths),
@@ -187,6 +206,9 @@ func ValidateUpdatePaths(paths Paths) error {
 	} {
 		if strings.TrimSpace(value) == "" || strings.ContainsRune(value, 0) {
 			return fmt.Errorf("invalid helper update path")
+		}
+		if !filepath.IsAbs(value) {
+			return fmt.Errorf("helper update path must be absolute")
 		}
 	}
 	return nil

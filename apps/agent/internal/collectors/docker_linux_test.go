@@ -4,12 +4,14 @@ package collectors
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -92,5 +94,28 @@ func TestCollectContainersOverUnixSocket(t *testing.T) {
 	}
 	if _, err := os.Stat(socketPath); err != nil {
 		t.Fatalf("socket disappeared: %v", err)
+	}
+}
+
+func TestClassifyDockerSocketDialErrorLinux(t *testing.T) {
+	cases := []struct {
+		err    error
+		reason string
+	}{
+		{syscall.EACCES, "permission-denied"},
+		{syscall.ECONNREFUSED, "missing-dependency"},
+		{syscall.ENOENT, "missing-dependency"},
+		{context.DeadlineExceeded, "temporarily-unavailable"},
+	}
+	for _, testCase := range cases {
+		classified := classifyDockerSocketDialError("/var/run/docker.sock", testCase.err)
+		if reason, ok := UnavailableReason(classified); !ok || reason != testCase.reason {
+			t.Fatalf("err=%v classified=%v reason=%q ok=%v, want %q", testCase.err, classified, reason, ok, testCase.reason)
+		}
+	}
+	if classified := classifyDockerSocketDialError("/var/run/docker.sock", context.Canceled); !errors.Is(classified, context.Canceled) {
+		t.Fatalf("canceled should propagate: %v", classified)
+	} else if _, ok := UnavailableReason(classified); ok {
+		t.Fatalf("canceled must not be classified unavailable: %v", classified)
 	}
 }

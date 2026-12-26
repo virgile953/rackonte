@@ -25,13 +25,15 @@ var (
 func defaultFindNvidiaSMIExecutable() (string, error) {
 	for _, directory := range nvidiaSMIWindowsLocations(os.Getenv) {
 		candidate := strings.TrimRight(directory, `\/`) + `\nvidia-smi.exe`
-		if info, err := nvidiaSMIStatFile(candidate); err == nil && info.Mode().IsRegular() {
+		if info, err := nvidiaSMIStatFile(candidate); err == nil && info.Mode().IsRegular() &&
+			verifyDiscoveredExecutable(candidate) == nil {
 			return candidate, nil
 		}
 	}
 	found, err := nvidiaSMILookPath("nvidia-smi.exe")
 	if err == nil && found != "" {
-		if info, statErr := nvidiaSMIStatFile(found); statErr == nil && info.Mode().IsRegular() {
+		if info, statErr := nvidiaSMIStatFile(found); statErr == nil && info.Mode().IsRegular() &&
+			verifyDiscoveredExecutable(found) == nil {
 			if abs, absErr := filepath.Abs(found); absErr == nil {
 				return abs, nil
 			}

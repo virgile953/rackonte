@@ -65,10 +65,13 @@ func parseTailscaleStatus(output []byte) (*protocol.TailscaleInfo, error) {
 	}
 	dnsName := strings.TrimSuffix(self.DNSName, ".")
 	var relayed *bool
-	if self.Relay != "" {
-		relayed = shared.Ptr(true)
-	} else if self.CurAddr != "" {
+	// Tailscale keeps Relay populated with the home DERP region even when a
+	// direct path exists; CurAddr is the authoritative direct-connection
+	// signal, matching `tailscale status`/ipnstate behavior.
+	if self.CurAddr != "" {
 		relayed = shared.Ptr(false)
+	} else if self.Relay != "" {
+		relayed = shared.Ptr(true)
 	}
 	var peersReachable *int
 	if len(status.Peer) > 0 {

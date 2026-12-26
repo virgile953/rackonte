@@ -40,6 +40,18 @@ func UpdateDir() string            { return linuxUpdateDir }
 func UpdateRequestPath() string    { return linuxUpdateReq }
 func UpdateStatePath() string      { return linuxUpdateSt }
 func UninstallRequestPath() string { return filepath.Join(linuxDataDir, UninstallRequestFileName) }
+func CacheDir() string             { return linuxDataDir }
+func TrustedReleaseKeysPath() string {
+	// The admin-managed custom release key file is a Windows updater trust
+	// feature; keep a deterministic cross-platform path for compilation/tests.
+	return filepath.Join("/etc/rackonte", TrustedReleaseKeysFileName)
+}
+func RemoteConfigCachePath(dataDir, fileName string) string {
+	if strings.TrimSpace(dataDir) == "" {
+		dataDir = linuxDataDir
+	}
+	return filepath.Join(dataDir, fileName)
+}
 
 func executableCandidateNames(name string) []string {
 	return []string{name}
