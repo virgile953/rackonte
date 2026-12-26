@@ -13,6 +13,14 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  collectorDisplayForPlatform,
+  filterCollectorsForPlatform,
+  isCollectorSupportedForPlatform,
+  PlatformIcon,
+  platformLabel,
+  type WebPlatform,
+} from '@/lib/platform'
 import type { SettingsDraft } from './draft-utils'
 import {
   builtinPatchFromCatalog,
@@ -46,6 +54,7 @@ export function SettingsEditor({
   onChange,
   origins,
   disabled = false,
+  platform,
 }: {
   catalog: AgentConfigurationCatalogDTO
   /** The currently persisted patch, used to show inherited/custom state. */
@@ -54,8 +63,20 @@ export function SettingsEditor({
   onChange: (next: SettingsDraft) => void
   origins?: Record<string, ConfigOrigin>
   disabled?: boolean
+  /** When editing a specific machine, platform-specific collectors are filtered and explained. */
+  platform?: WebPlatform
 }) {
   const builtin = builtinPatchFromCatalog(catalog)
+  const hasPlatform = platform === 'windows' || platform === 'linux'
+  const displayPlatform: WebPlatform = platform ?? 'unknown'
+  const unsupportedCollectors = hasPlatform
+    ? filterCollectorsForPlatform(catalog.collectors, displayPlatform).unsupported
+    : []
+  const supportedCollectorIds = hasPlatform
+    ? catalog.collectors
+        .filter((collector) => isCollectorSupportedForPlatform(collector, displayPlatform))
+        .map((collector) => collector.id)
+    : catalog.collectors.map((collector) => collector.id)
   const proposed = value.settings
   const resets = new Set(value.resetFields)
 
@@ -194,13 +215,40 @@ export function SettingsEditor({
 
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-sm">Collectors</CardTitle>
+          <CardTitle className="flex flex-wrap items-center gap-1.5 text-sm">
+            Collectors
+            {hasPlatform ? (
+              <Badge variant="outline">
+                <PlatformIcon platform={displayPlatform} className="size-3" />{' '}
+                {platformLabel(displayPlatform)}
+              </Badge>
+            ) : null}
+          </CardTitle>
           <CardDescription>
             Enable only collectors supported by the agent. Disabling a collector stops its loop and
             leaves other monitoring, heartbeat and operations unaffected.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-2">
+          {hasPlatform && unsupportedCollectors.length > 0 ? (
+            <div className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+              <span className="font-medium">Unsupported on {platformLabel(displayPlatform)}:</span>{' '}
+              {unsupportedCollectors
+                .map(
+                  (collector) =>
+                    collectorDisplayForPlatform(collector, displayPlatform).displayName,
+                )
+                .join(', ')}
+              . These collectors are disabled here and omitted from the server-resolved desired
+              configuration (<code>unsupportedCollectors</code> in previews).
+            </div>
+          ) : !hasPlatform ? (
+            <p className="rounded-md border bg-muted/20 p-2 text-[11px] text-muted-foreground">
+              Collector support varies by platform. Unsupported collectors (for example OS package
+              updates on Windows) are omitted from each machine&apos;s resolved configuration and
+              reported in preview warnings.
+            </p>
+          ) : null}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="text-xs font-medium">Enabled collectors</span>
@@ -218,47 +266,67 @@ export function SettingsEditor({
           </div>
           <div className="grid gap-2 md:grid-cols-2">
             {catalog.collectors.map((collector) => {
-              const enabled = effectiveEnabled.includes(collector.id)
+              const collectorSupported = hasPlatform
+                ? isCollectorSupportedForPlatform(collector, displayPlatform)
+                : true
+              const display = collectorDisplayForPlatform(collector, displayPlatform)
+              const enabled = collectorSupported && effectiveEnabled.includes(collector.id)
               const interval = effectiveInterval(collector.id, collector.defaultIntervalMs)
               const intervalField = `intervals.${collector.id}`
               const explicitlySet =
                 proposed.intervals?.[collector.id as keyof MonitoringConfig['intervals']] !==
                 undefined
               return (
-                <div key={collector.id} className="rounded-md border p-3">
+                <div
+                  key={collector.id}
+                  className={
+                    !collectorSupported
+                      ? 'rounded-md border border-dashed p-3 opacity-70'
+                      : 'rounded-md border p-3'
+                  }
+                >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-start gap-2">
                       <Switch
                         checked={enabled}
-                        disabled={disabled}
+                        disabled={disabled || !collectorSupported}
                         onCheckedChange={(checked) => {
                           const nextEnabled = checked
                             ? [...effectiveEnabled, collector.id]
                             : effectiveEnabled.filter((id) => id !== collector.id)
                           setField('enabledCollectors', (draft) => {
-                            draft.enabledCollectors = catalog.collectors
-                              .map((item) => item.id)
-                              .filter((id) => nextEnabled.includes(id))
+                            draft.enabledCollectors = supportedCollectorIds.filter((id) =>
+                              nextEnabled.includes(id),
+                            )
                           })
                         }}
-                        aria-label={`Enable ${collector.displayName}`}
+                        aria-label={`Enable ${display.displayName}`}
                       />
                       <div>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-medium">{collector.displayName}</span>
+                          <span className="text-sm font-medium">{display.displayName}</span>
                           <Badge variant="outline">{collector.category}</Badge>
                           <Badge variant="outline">{collector.resourceImpact} impact</Badge>
+                          {!collectorSupported ? (
+                            <Badge variant="warning">
+                              Unsupported on {platformLabel(displayPlatform)}
+                            </Badge>
+                          ) : null}
                         </div>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          {collector.description}
-                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">{display.description}</p>
                         <p className="mt-1 text-[10px] text-muted-foreground">
                           Platforms: {collector.platforms.join(', ')} · Local permissions:{' '}
-                          {collector.localPermissions}
+                          {display.localPermissions}
                           {collector.dependencies.length > 0
                             ? ` · Depends on ${collector.dependencies.join(', ')}`
                             : ''}
                         </p>
+                        {!collectorSupported ? (
+                          <p className="mt-1 text-[10px] text-amber-700 dark:text-amber-300">
+                            Not supported by this platform; the desired configuration omits it and
+                            the machine reports reason <code>unsupported-platform</code>.
+                          </p>
+                        ) : null}
                       </div>
                     </div>
                     <div className="flex flex-col items-end gap-1">
@@ -293,7 +361,12 @@ export function SettingsEditor({
                       max={collector.maxIntervalMs}
                       step={1000}
                       value={interval}
-                      disabled={disabled || !enabled || !collector.configurableInterval}
+                      disabled={
+                        disabled ||
+                        !collectorSupported ||
+                        !enabled ||
+                        !collector.configurableInterval
+                      }
                       onChange={(event) => {
                         const next = Number(event.target.value)
                         setField(intervalField, (draft) => {
@@ -344,7 +417,13 @@ export function SettingsEditor({
         <Card>
           <CardHeader className="pb-2">
             <div className="flex items-center justify-between gap-2">
-              <CardTitle className="text-sm">Monitored systemd services</CardTitle>
+              <CardTitle className="text-sm">
+                {platform === 'windows'
+                  ? 'Monitored Windows services'
+                  : platform === 'linux'
+                    ? 'Monitored systemd services'
+                    : 'Monitored services'}
+              </CardTitle>
               <Button
                 type="button"
                 size="sm"
@@ -355,7 +434,13 @@ export function SettingsEditor({
                 <RotateCcw className="size-3" /> Inherit
               </Button>
             </div>
-            <CardDescription>One service unit per line. Replaces inherited arrays.</CardDescription>
+            <CardDescription>
+              {platform === 'windows'
+                ? 'One Windows service name per line. Replaces inherited arrays.'
+                : platform === 'linux'
+                  ? 'One service unit per line. Replaces inherited arrays.'
+                  : 'One service name per line (systemd units on Linux, service names on Windows). Replaces inherited arrays.'}
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-1">
             <div className="flex items-center gap-2">
@@ -376,7 +461,13 @@ export function SettingsEditor({
                   draft.monitoredServices = list
                 })
               }}
-              placeholder={'ssh.service\nnginx.service'}
+              placeholder={
+                platform === 'windows'
+                  ? 'RackonteAgent\nSpooler'
+                  : platform === 'linux'
+                    ? 'ssh.service\nnginx.service'
+                    : 'ssh.service\nSpooler'
+              }
             />
           </CardContent>
         </Card>

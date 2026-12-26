@@ -14,7 +14,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
-import { api, type NetworkPageResponse, queryKeys } from '@/lib/api'
+import { api, type MachineListResponse, type NetworkPageResponse, queryKeys } from '@/lib/api'
+import { PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 import { rootRoute } from '@/routes/root'
 
 export const networkRoute = createRoute({
@@ -39,6 +40,13 @@ function NetworkPage() {
     queryFn: () => api.get<NetworkPageResponse>(`/network?from=${from}&to=${to}`),
     refetchInterval: 60_000,
   })
+  const machines = useQuery({
+    queryKey: queryKeys.machines,
+    queryFn: () => api.get<MachineListResponse>('/machines'),
+  })
+  const machineById = new Map(
+    (machines.data?.machines ?? []).map((machine) => [machine.id, machine]),
+  )
   const chart = useMemo(
     () =>
       (query.data?.usage ?? []).map((point) => ({
@@ -202,6 +210,7 @@ function NetworkPage() {
                   <tr>
                     <th className="px-3 py-2">Interface</th>
                     <th className="px-3 py-2">Machine</th>
+                    <th className="px-3 py-2">OS</th>
                     <th className="px-3 py-2">Class</th>
                     <th className="px-3 py-2">Speed</th>
                     <th className="px-3 py-2">Last seen</th>
@@ -211,8 +220,25 @@ function NetworkPage() {
                   {data.interfaces.map((item) => (
                     <tr key={`${item.machineId}:${item.name}`} className="border-t">
                       <td className="px-3 py-2 font-mono">{item.name}</td>
+                      <td className="px-3 py-2">
+                        <div className="flex items-center gap-1.5">
+                          {machineById.get(item.machineId) ? (
+                            <PlatformIcon
+                              platform={resolvePlatform(machineById.get(item.machineId)!)}
+                              className="size-3.5 text-muted-foreground"
+                            />
+                          ) : null}
+                          <span>
+                            {machineById.get(item.machineId)?.displayName ??
+                              item.machineId.slice(0, 8)}
+                          </span>
+                        </div>
+                      </td>
                       <td className="px-3 py-2 text-muted-foreground">
-                        {item.machineId.slice(0, 8)}
+                        {machineById.get(item.machineId)?.os ??
+                          (machineById.get(item.machineId)
+                            ? platformLabel(resolvePlatform(machineById.get(item.machineId)!))
+                            : '—')}
                       </td>
                       <td className="px-3 py-2">
                         <Badge variant="secondary">{item.classification}</Badge>

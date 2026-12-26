@@ -177,6 +177,12 @@ export function BulkConfigurationCard({
                           (entry.preview.changes.length
                             ? `${entry.preview.changes.length} field change(s)`
                             : 'No changes')}
+                        {entry.preview.unsupportedCollectors?.length ? (
+                          <div className="text-amber-700 dark:text-amber-300">
+                            Unsupported on this machine, omitted:{' '}
+                            {entry.preview.unsupportedCollectors.join(', ')}
+                          </div>
+                        ) : null}
                       </td>
                     </tr>
                   ))}

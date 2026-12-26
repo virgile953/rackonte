@@ -1,19 +1,59 @@
-import type { MachineConfigurationDTO } from '@monitoring/protocol'
+import type { AgentConfigurationCatalogDTO, MachineConfigurationDTO } from '@monitoring/protocol'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  collectorDisplayForPlatform,
+  collectorReasonLabel,
+  configurationPlatform,
+  PlatformIcon,
+  platformLabel,
+} from '@/lib/platform'
 import { formatTimestamp } from '../shared'
 
-export function AgentCapabilitiesCard({ data }: { data: MachineConfigurationDTO }) {
+export function AgentCapabilitiesCard({
+  data,
+  catalog,
+}: {
+  data: MachineConfigurationDTO
+  catalog?: AgentConfigurationCatalogDTO
+}) {
+  const platform = configurationPlatform(data.platform)
+  const unsupported = data.reported.collectors.filter((collector) => collector.supported === false)
+  const labelFor = (key: string) => {
+    const item = catalog?.collectors.find((entry) => entry.id === key)
+    return item ? collectorDisplayForPlatform(item, platform).displayName : key
+  }
   return (
     <Card>
       <CardHeader className="pb-2">
-        <CardTitle className="text-base">Agent-reported capabilities</CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="text-base">Agent-reported capabilities</CardTitle>
+          <Badge variant="outline">
+            <PlatformIcon platform={platform} className="size-3" /> {platformLabel(platform)}
+          </Badge>
+        </div>
         <CardDescription>
-          Collector availability, local restrictions and unsupported settings reported by the agent.
-          This information is read-only.
+          Collector availability, support, local restrictions and unsupported settings reported by
+          the agent. This information is read-only.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
+        {unsupported.length > 0 ? (
+          <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+            <div className="font-medium">
+              Unsupported on {platformLabel(platform)} (omitted from desired configuration)
+            </div>
+            <ul className="mt-1 list-disc pl-4">
+              {unsupported.map((collector) => (
+                <li key={collector.key}>
+                  {labelFor(collector.key)} ({collector.key}):{' '}
+                  {collectorReasonLabel(collector.reason)}
+                  {collector.detail ? ` — ${collector.detail}` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <div className="grid gap-2 sm:grid-cols-2">
           <div>
             <div className="text-xs text-muted-foreground">Reported supported collectors</div>
@@ -25,7 +65,7 @@ export function AgentCapabilitiesCard({ data }: { data: MachineConfigurationDTO 
               ) : (
                 data.reported.supportedCollectors.map((key) => (
                   <Badge key={key} variant="outline">
-                    {key}
+                    {labelFor(key)}
                   </Badge>
                 ))
               )}
@@ -41,7 +81,7 @@ export function AgentCapabilitiesCard({ data }: { data: MachineConfigurationDTO 
               ) : (
                 data.reported.activeCollectors.map((key) => (
                   <Badge key={key} variant="secondary">
-                    {key}
+                    {labelFor(key)}
                   </Badge>
                 ))
               )}
@@ -54,18 +94,39 @@ export function AgentCapabilitiesCard({ data }: { data: MachineConfigurationDTO 
               <thead className="text-left text-muted-foreground">
                 <tr>
                   <th className="py-1 pr-3">Collector</th>
+                  <th className="py-1 pr-3">Supported</th>
                   <th className="py-1 pr-3">Available</th>
+                  <th className="py-1 pr-3">Reason</th>
                   <th className="py-1 pr-3">Detail / error</th>
                 </tr>
               </thead>
               <tbody>
                 {data.reported.collectors.map((collector) => (
                   <tr key={collector.key} className="border-t">
-                    <td className="py-1 pr-3 font-medium">{collector.key}</td>
+                    <td className="py-1 pr-3 font-medium">
+                      <div>{labelFor(collector.key)}</div>
+                      <div className="font-mono text-[10px] text-muted-foreground">
+                        {collector.key}
+                      </div>
+                    </td>
+                    <td className="py-1 pr-3">
+                      <Badge variant={collector.supported === false ? 'outline' : 'secondary'}>
+                        {collector.supported === false ? 'unsupported' : 'supported'}
+                      </Badge>
+                    </td>
                     <td className="py-1 pr-3">
                       <Badge variant={collector.available ? 'success' : 'warning'}>
                         {collector.available ? 'available' : 'unavailable'}
                       </Badge>
+                    </td>
+                    <td className="py-1 pr-3 text-muted-foreground">
+                      {collector.reason ? (
+                        <span title={collector.reason}>
+                          {collectorReasonLabel(collector.reason)}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
                     </td>
                     <td className="py-1 pr-3 text-muted-foreground">
                       {collector.lastError ?? collector.detail ?? '—'}

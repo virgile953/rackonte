@@ -42,7 +42,9 @@ export function JobsAndKeys() {
           <div>
             <CardTitle>Provisioning jobs</CardTitle>
             <CardDescription>
-              Persistent, retryable and auditable. Jobs require the separate provisioner process.
+              Persistent, retryable and auditable. SSH install/update jobs apply to Linux machines
+              only and require the separate provisioner process; Windows agents are installed with
+              the PowerShell installer or updated in place.
             </CardDescription>
           </div>
           <RackyBrand
@@ -110,7 +112,7 @@ export function JobsAndKeys() {
       </Card>
       <Card>
         <CardHeader>
-          <CardTitle>SSH host keys</CardTitle>
+          <CardTitle>SSH host keys (Linux provisioning)</CardTitle>
           <CardDescription>
             Unknown fingerprints never auto-approve. Verify out of band before approving.
           </CardDescription>

@@ -1,7 +1,8 @@
-import type { LatencyCellDTO, LatencyMatrixDTO } from '@monitoring/protocol'
+import type { LatencyCellDTO, LatencyMatrixDTO, MachineSummary } from '@monitoring/protocol'
 import { formatRelativeTime } from '@monitoring/shared/format.ts'
 import { EmptyState } from '@/components/page'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { formatOsWithVersion, PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 function cellText(cell: LatencyCellDTO | undefined): string {
@@ -43,7 +44,13 @@ function cellTitle(cell: LatencyCellDTO | undefined, source: string, target: str
     .join('\n')
 }
 
-export function LatencyMatrix({ matrix }: { matrix: LatencyMatrixDTO }) {
+export function LatencyMatrix({
+  matrix,
+  machines,
+}: {
+  matrix: LatencyMatrixDTO
+  machines?: readonly MachineSummary[]
+}) {
   if (!matrix.machines.length) {
     return (
       <EmptyState
@@ -52,6 +59,15 @@ export function LatencyMatrix({ matrix }: { matrix: LatencyMatrixDTO }) {
       />
     )
   }
+  const platformById = new Map(
+    (machines ?? []).map((machine) => [
+      machine.id,
+      {
+        platform: resolvePlatform(machine),
+        os: formatOsWithVersion(machine),
+      },
+    ]),
+  )
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -59,6 +75,7 @@ export function LatencyMatrix({ matrix }: { matrix: LatencyMatrixDTO }) {
         <CardDescription>
           {matrix.method.toUpperCase()} over {matrix.transport}. Rows measure toward columns; use
           the tooltip for loss, jitter and the observed path. Grey dots are unconfigured pairs.
+          Platform labels come from enrolled machine metadata.
         </CardDescription>
       </CardHeader>
       <CardContent className="overflow-x-auto p-0">
@@ -68,55 +85,70 @@ export function LatencyMatrix({ matrix }: { matrix: LatencyMatrixDTO }) {
               <th className="sticky left-0 z-10 bg-card px-3 py-2 font-medium text-muted-foreground">
                 Source
               </th>
-              {matrix.machines.map((machine) => (
-                <th
-                  key={machine.id}
-                  className="px-2 py-2 text-center font-medium"
-                  title={machine.hostname}
-                >
-                  <span className={cn(machine.expectedOffline && 'text-muted-foreground')}>
-                    {machine.displayName}
-                  </span>
-                </th>
-              ))}
+              {matrix.machines.map((machine) => {
+                const meta = platformById.get(machine.id)
+                return (
+                  <th
+                    key={machine.id}
+                    className="px-2 py-2 text-center font-medium"
+                    title={`${machine.hostname}${meta ? ` · ${platformLabel(meta.platform)} · ${meta.os}` : ''}`}
+                  >
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-1',
+                        machine.expectedOffline && 'text-muted-foreground',
+                      )}
+                    >
+                      {meta ? <PlatformIcon platform={meta.platform} className="size-3" /> : null}
+                      {machine.displayName}
+                    </span>
+                  </th>
+                )
+              })}
             </tr>
           </thead>
           <tbody>
-            {matrix.machines.map((source) => (
-              <tr key={source.id} className="border-b border-border/40 last:border-0">
-                <th
-                  className={cn(
-                    'sticky left-0 z-10 bg-card px-3 py-1.5 text-left font-medium',
-                    source.expectedOffline && 'text-muted-foreground',
-                  )}
-                  title={`${source.hostname} · ${source.status}`}
-                >
-                  {source.displayName}
-                </th>
-                {matrix.machines.map((target) => {
-                  const cell =
-                    source.id === target.id
-                      ? undefined
-                      : matrix.cells.find(
-                          (item) =>
-                            item.sourceMachineId === source.id &&
-                            item.targetMachineId === target.id,
-                        )
-                  return (
-                    <td
-                      key={target.id}
-                      title={cellTitle(cell, source.displayName, target.displayName)}
-                      className={cn(
-                        'px-2 py-1.5 text-center font-mono tabular',
-                        source.id === target.id ? 'text-muted-foreground/20' : cellTone(cell),
-                      )}
-                    >
-                      {source.id === target.id ? '—' : cellText(cell)}
-                    </td>
-                  )
-                })}
-              </tr>
-            ))}
+            {matrix.machines.map((source) => {
+              const meta = platformById.get(source.id)
+              return (
+                <tr key={source.id} className="border-b border-border/40 last:border-0">
+                  <th
+                    className={cn(
+                      'sticky left-0 z-10 bg-card px-3 py-1.5 text-left font-medium',
+                      source.expectedOffline && 'text-muted-foreground',
+                    )}
+                    title={`${source.hostname} · ${source.status}${meta ? ` · ${platformLabel(meta.platform)} · ${meta.os}` : ''}`}
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      {meta ? <PlatformIcon platform={meta.platform} className="size-3" /> : null}
+                      {source.displayName}
+                    </span>
+                  </th>
+                  {matrix.machines.map((target) => {
+                    const cell =
+                      source.id === target.id
+                        ? undefined
+                        : matrix.cells.find(
+                            (item) =>
+                              item.sourceMachineId === source.id &&
+                              item.targetMachineId === target.id,
+                          )
+                    return (
+                      <td
+                        key={target.id}
+                        title={cellTitle(cell, source.displayName, target.displayName)}
+                        className={cn(
+                          'px-2 py-1.5 text-center font-mono tabular',
+                          source.id === target.id ? 'text-muted-foreground/20' : cellTone(cell),
+                        )}
+                      >
+                        {source.id === target.id ? '—' : cellText(cell)}
+                      </td>
+                    )
+                  })}
+                </tr>
+              )
+            })}
           </tbody>
         </table>
         <div className="flex flex-wrap gap-3 px-3 py-2 text-[10px] text-muted-foreground">

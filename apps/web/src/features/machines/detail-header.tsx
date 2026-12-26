@@ -41,6 +41,7 @@ import { Switch } from '@/components/ui/switch'
 import { MiniStat } from '@/features/machines/detail-parts'
 import type { LatestTelemetryResponse } from '@/lib/api'
 import type { TimeRangePreference, TimeRangeSelection } from '@/lib/machine-preferences'
+import { formatOsWithVersion, PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 
 export const MACHINE_RANGE_OPTIONS = [
   ...TIME_RANGES,
@@ -64,6 +65,7 @@ export function MachineDetailHeader({
   onDelete: () => void
   onRefresh: () => void
 }) {
+  const platform = resolvePlatform(machine)
   return (
     <>
       <div className="mb-2 flex items-center gap-1 text-[11px] text-muted-foreground">
@@ -75,7 +77,7 @@ export function MachineDetailHeader({
       </div>
       <PageHeader
         title={machine.displayName}
-        description={`${machine.hostname}${machine.os ? ` · ${machine.os}${machine.osVersion ? ` ${machine.osVersion}` : ''}` : ''}${machine.architecture ? ` · ${machine.architecture}` : ''}`}
+        description={`${machine.hostname} · ${formatOsWithVersion(machine)}${machine.architecture ? ` · ${machine.architecture}` : ''}`}
         actions={
           <>
             {isAdmin && machine.status === 'pending' ? (
@@ -103,6 +105,10 @@ export function MachineDetailHeader({
       >
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           <MachineStatusBadge status={machine.status} expectedOffline={machine.expectedOffline} />
+          <Badge variant="outline" title={platformLabel(platform)}>
+            <PlatformIcon platform={platform} className="size-3" /> {formatOsWithVersion(machine)}
+            {machine.architecture ? ` · ${machine.architecture}` : ''}
+          </Badge>
           <Badge variant="outline">
             <ServerIcon /> {machine.provider ?? 'No provider'}
           </Badge>
@@ -248,7 +254,11 @@ export function MachineSummaryStats({
       />
       <MiniStat
         label="Temperature"
-        value={current?.temperatureMaxC ? `${current.temperatureMaxC.toFixed(1)} °C` : '—'}
+        value={
+          current?.temperatureMaxC !== null && current?.temperatureMaxC !== undefined
+            ? `${current.temperatureMaxC.toFixed(1)} °C`
+            : '—'
+        }
         detail={`${formatNumber(current?.processCount)} processes`}
         icon={<ThermometerIcon />}
       />

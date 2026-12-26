@@ -1,7 +1,15 @@
 import type { EnrollmentTokenDTO, MachineSummary } from '@monitoring/protocol'
 import { formatRelativeTime } from '@monitoring/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CopyIcon, KeyRoundIcon, Loader2Icon, TerminalIcon } from 'lucide-react'
+import {
+  AlertTriangleIcon,
+  CopyIcon,
+  DownloadIcon,
+  KeyRoundIcon,
+  Loader2Icon,
+  ShieldCheckIcon,
+  TerminalIcon,
+} from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { RackyBrand } from '@/components/branding/racky-brand'
@@ -34,7 +42,16 @@ import {
   type MachineListResponse,
   queryKeys,
 } from '@/lib/api'
+import { PlatformIcon, platformLabel } from '@/lib/platform'
 import { copyText } from '@/lib/utils'
+import {
+  agentDownloadUrl,
+  buildInstallCommand,
+  type InstallPlatform,
+  PLATFORM_INSTALL_GUIDANCE,
+  platformInstallInfo,
+  publicInstallerUrl,
+} from './install-commands'
 
 export function ManualInstall() {
   const queryClient = useQueryClient()
@@ -50,9 +67,9 @@ export function ManualInstall() {
     queryKey: queryKeys.machines,
     queryFn: () => api.get<MachineListResponse>('/machines'),
   })
-  const [created, setCreated] = useState<
-    (EnrollmentTokenCreated & { installCommand: string }) | null
-  >(null)
+  const [created, setCreated] = useState<EnrollmentTokenCreated | null>(null)
+  const [platform, setPlatform] = useState<InstallPlatform>('linux')
+  const [downloading, setDownloading] = useState<string | null>(null)
   const [label, setLabel] = useState('')
   const [ttl, setTtl] = useState('3600')
   const [autoApprove, setAutoApprove] = useState(false)
@@ -63,18 +80,13 @@ export function ManualInstall() {
   const create = useMutation({
     mutationFn: async () => {
       const body = {
-        label: label || 'Manual enrollment',
+        label: label || `Manual ${platform} enrollment`,
         ttlSeconds: Number(ttl),
         autoApprove,
         kind,
         ...(kind === 'recover' ? { machineId } : {}),
       }
-      const token = await api.post<EnrollmentTokenCreated>('/enrollment-tokens', body)
-      const base = info.data?.appUrl ?? window.location.origin
-      return {
-        ...token,
-        installCommand: `curl -fsSL '${base}/install.sh?token=${token.token}' | sudo sh`,
-      }
+      return api.post<EnrollmentTokenCreated>('/enrollment-tokens', body)
     },
     onSuccess: (token) => {
       setCreated(token)
@@ -93,8 +105,97 @@ export function ManualInstall() {
   if (info.isLoading) return <LoadingState />
   if (info.error) return <ErrorState error={info.error} onRetry={() => info.refetch()} />
 
+  const baseUrl = info.data?.appUrl ?? (typeof window !== 'undefined' ? window.location.origin : '')
+  const guidance = PLATFORM_INSTALL_GUIDANCE[platform]
+  const platformInfo = platformInstallInfo(info.data, platform)
+  const installCommand = buildInstallCommand({
+    platform,
+    baseUrl,
+    token: created?.token ?? '<ENROLLMENT_TOKEN>',
+    info: info.data,
+  })
+  const uninstallCommand = platformInfo?.uninstallCommand ?? info.data?.uninstallCommand ?? ''
+  const architectures = platformInfo?.architectures ?? guidance.architectures
+  const installerUrl = publicInstallerUrl(platform)
+
+  async function downloadAgentBinary() {
+    if (!created) {
+      toast.error('Create an enrollment token before downloading the agent executable')
+      return
+    }
+    const arch = architectures[0] ?? 'amd64'
+    setDownloading(arch)
+    try {
+      const response = await fetch(agentDownloadUrl('windows', arch), {
+        headers: { 'X-Rackonte-Enrollment-Token': created.token },
+        credentials: 'same-origin',
+      })
+      if (!response.ok) {
+        throw new Error(`Download failed (${response.status})`)
+      }
+      const blob = await response.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = objectUrl
+      anchor.download = `monitoring-agent-windows-${arch}.exe`
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      URL.revokeObjectURL(objectUrl)
+      toast.success('Agent executable download started')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Agent executable download failed')
+    } finally {
+      setDownloading(null)
+    }
+  }
+
   return (
     <div className="grid gap-3 lg:grid-cols-2">
+      <Card className="lg:col-span-2">
+        <CardHeader className="flex-row flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>Choose the operating system</CardTitle>
+            <CardDescription>
+              Manual enrollment works for Linux and Windows. Windows uses the PowerShell installer;
+              Linux uses the shell installer.
+            </CardDescription>
+          </div>
+          <div role="group" aria-label="Operating system" className="flex rounded-md border p-0.5">
+            {(['linux', 'windows'] as const).map((value) => (
+              <Button
+                key={value}
+                type="button"
+                size="sm"
+                variant={platform === value ? 'secondary' : 'ghost'}
+                aria-pressed={platform === value}
+                onClick={() => setPlatform(value)}
+              >
+                <PlatformIcon platform={value} className="size-3.5" decorative />
+                {platformLabel(value)}
+              </Button>
+            ))}
+          </div>
+        </CardHeader>
+        <CardContent className="grid gap-2 text-xs md:grid-cols-3">
+          <div className="rounded-md border p-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+              Supported systems
+            </div>
+            <div className="mt-0.5 font-medium">{guidance.supported}</div>
+            <div className="mt-1 text-[10px] text-muted-foreground">
+              Architectures: {architectures.join(', ')}
+            </div>
+          </div>
+          <div className="rounded-md border p-2.5 md:col-span-2">
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+              Requirements and privileges
+            </div>
+            <div className="mt-0.5">{guidance.adminRequirement}</div>
+          </div>
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader className="flex-row items-start justify-between">
           <div>
@@ -125,10 +226,13 @@ export function ManualInstall() {
           {created ? (
             <div className="rounded-md border border-emerald-500/30 bg-emerald-500/5 p-3">
               <div className="mb-1 flex items-center justify-between gap-2">
-                <div className="text-xs font-medium">Token created — shown once</div>
+                <div className="text-xs font-medium">
+                  Token created — shown once ({platformLabel(platform)} onboarding)
+                </div>
                 <Button
                   variant="ghost"
                   size="icon-sm"
+                  aria-label="Copy enrollment token"
                   onClick={() => copyText(created.token).then(() => toast.success('Token copied'))}
                 >
                   <CopyIcon />
@@ -137,43 +241,131 @@ export function ManualInstall() {
               <code className="block break-all rounded bg-muted px-2 py-1 font-mono text-[10px]">
                 {created.token}
               </code>
-              <div className="mt-2 text-[11px] font-medium">Install command</div>
-              <div className="flex items-start gap-2">
-                <code className="flex-1 break-all rounded bg-muted px-2 py-1 font-mono text-[10px]">
-                  {created.installCommand}
-                </code>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={() =>
-                    copyText(created.installCommand).then(() => toast.success('Command copied'))
-                  }
-                >
-                  <CopyIcon />
-                </Button>
-              </div>
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                {created.expiresAt ? `Expires ${formatRelativeTime(created.expiresAt)}. ` : ''}
+                This token cannot be viewed again after you leave or create another token.
+              </p>
+              {platform === 'windows' ? (
+                <div className="mt-2 rounded border border-amber-500/30 bg-amber-500/5 p-2 text-[10px]">
+                  <div className="flex items-start gap-1.5">
+                    <ShieldCheckIcon className="mt-0.5 size-3 shrink-0 text-amber-600" />
+                    <span>
+                      Paste this token only when the installer shows the hidden{' '}
+                      <code>Enrollment token</code> prompt. It is not part of the PowerShell command
+                      below.
+                    </span>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ) : (
             <p className="text-xs text-muted-foreground">
-              Create a token to generate a one-line installer for a machine you can access directly.
-              The token expires automatically and is invalidated after use.
+              Create a token to generate the {platformLabel(platform)} installer command for a
+              machine you can access directly. The token expires automatically and is invalidated
+              after use.
             </p>
           )}
-          <div className="rounded-md border bg-muted/20 p-3 text-[11px] leading-relaxed text-muted-foreground">
-            <TerminalIcon className="mr-1 inline size-3" />
-            Install command placeholder from server:{' '}
-            <code className="break-all">{info.data?.installCommand}</code>
+
+          <div className="rounded-md border bg-muted/20 p-3 text-[11px] leading-relaxed">
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+              <div className="font-medium">
+                <TerminalIcon className="mr-1 inline size-3" />
+                {platform === 'windows' ? 'PowerShell install command' : 'Install command'}
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => copyText(installCommand).then(() => toast.success('Command copied'))}
+              >
+                <CopyIcon className="size-3" /> Copy command
+              </Button>
+            </div>
+            <code
+              className="block break-all rounded bg-background px-2 py-1 font-mono text-[10px]"
+              data-testid="install-command"
+            >
+              {installCommand}
+            </code>
+            {platform === 'windows' ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button asChild size="sm" variant="outline">
+                  <a href={installerUrl} download="install-rackonte.ps1">
+                    <DownloadIcon /> Download installer script (install.ps1)
+                  </a>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!created || downloading !== null}
+                  title={
+                    created
+                      ? 'Download monitoring-agent.exe using the token header (never a URL query)'
+                      : 'Create an enrollment token first; the agent download is token-gated'
+                  }
+                  onClick={() => void downloadAgentBinary()}
+                >
+                  {downloading ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />}
+                  Download agent .exe
+                </Button>
+              </div>
+            ) : (
+              <div className="mt-2 text-[10px] text-muted-foreground">
+                The Linux installer requires the token in the install URL; use a short lifetime and
+                revoke unused tokens.
+              </div>
+            )}
           </div>
+
+          <div className="rounded-md border p-3 text-[11px]">
+            <div className="mb-1 font-medium">Step-by-step</div>
+            <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+              {guidance.steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+            <div className="mt-2 rounded border border-amber-500/30 bg-amber-500/5 p-2 text-[10px]">
+              <AlertTriangleIcon className="mr-1 inline size-3 text-amber-600" />
+              {guidance.tokenHandling}
+            </div>
+          </div>
+
+          <div className="grid gap-2 text-[11px] sm:grid-cols-2">
+            <div className="rounded-md border p-2.5">
+              <div className="mb-1 flex items-center gap-1 font-medium">
+                <ShieldCheckIcon className="size-3" /> Verify the connection
+              </div>
+              <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+                {guidance.verification.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="rounded-md border p-2.5">
+              <div className="mb-1 font-medium">Troubleshooting</div>
+              <ul className="list-disc space-y-1 pl-4 text-muted-foreground">
+                {guidance.troubleshooting.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          </div>
+
           <div className="space-y-1">
             <div className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-              Uninstall
+              Uninstall ({platformLabel(platform)})
             </div>
             <code className="block break-all rounded bg-muted px-2 py-1 font-mono text-[10px]">
-              {info.data?.uninstallCommand}
+              {uninstallCommand}
             </code>
+            <p className="text-[10px] text-muted-foreground">
+              {platform === 'windows'
+                ? 'Run from an elevated PowerShell. The command removes the Windows services and binary; --purge also removes local configuration and data.'
+                : 'Run on the Linux host with sudo. The command removes the agent service, binary, helper, configuration and local data.'}
+            </p>
           </div>
         </CardContent>
       </Card>
+
       <Card>
         <CardHeader>
           <CardTitle>Active tokens</CardTitle>
@@ -232,16 +424,21 @@ export function ManualInstall() {
           <DialogHeader>
             <DialogTitle>Create enrollment token</DialogTitle>
             <DialogDescription>
-              Tokens are stored hashed and can only be viewed once.
+              Tokens are stored hashed and can only be viewed once. This token can enroll either a
+              Linux or Windows machine; the selected onboarding platform is{' '}
+              {platformLabel(platform)}.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid gap-1">
-              <Label>Label</Label>
+              <Label htmlFor="enrollment-token-label">Label</Label>
               <Input
+                id="enrollment-token-label"
                 value={label}
                 onChange={(event) => setLabel(event.target.value)}
-                placeholder="e.g. workstation reinstall"
+                placeholder={
+                  platform === 'windows' ? 'e.g. Windows workstation' : 'e.g. workstation reinstall'
+                }
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -291,7 +488,7 @@ export function ManualInstall() {
                   </SelectContent>
                 </Select>
                 <p className="text-[11px] text-muted-foreground">
-                  Recovery rotates this machine's credential while preserving its identity and
+                  Recovery rotates this machine&apos;s credential while preserving its identity and
                   history.
                 </p>
               </div>

@@ -6,7 +6,8 @@ import { useState } from 'react'
 import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
-import { api, type EventWithMachine, queryKeys } from '@/lib/api'
+import { api, type EventWithMachine, type MachineListResponse, queryKeys } from '@/lib/api'
+import { PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 import { rootRoute } from '@/routes/root'
 
 export const eventsRoute = createRoute({
@@ -21,16 +22,30 @@ function EventsPage() {
     queryFn: () => api.get<EventWithMachine[]>('/events?limit=250'),
     refetchInterval: 30_000,
   })
+  const machines = useQuery({
+    queryKey: queryKeys.machines,
+    queryFn: () => api.get<MachineListResponse>('/machines'),
+  })
   const [search, setSearch] = useState('')
   if (query.isLoading) return <LoadingState label="Loading infrastructure events" />
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />
-  const events = (query.data ?? []).filter(
-    (event) =>
-      !search ||
-      [event.machineName, event.type, event.fromStatus, event.toStatus].some((value) =>
-        value?.toLowerCase().includes(search.toLowerCase()),
-      ),
+  const machineById = new Map(
+    (machines.data?.machines ?? []).map((machine) => [machine.id, machine]),
   )
+  const events = (query.data ?? []).filter((event) => {
+    const machine = machineById.get(event.machineId)
+    return (
+      !search ||
+      [
+        event.machineName,
+        event.type,
+        event.fromStatus,
+        event.toStatus,
+        machine?.os,
+        machine ? platformLabel(resolvePlatform(machine)) : null,
+      ].some((value) => value?.toLowerCase().includes(search.toLowerCase()))
+    )
+  })
   return (
     <div>
       <PageHeader
@@ -66,13 +81,21 @@ function EventsPage() {
                 >
                   {event.type.replaceAll('_', ' ')}
                 </Badge>
-                <Link
-                  to="/machines/$machineId"
-                  params={{ machineId: event.machineId }}
-                  className="font-medium hover:underline"
-                >
-                  {event.machineName}
-                </Link>
+                <span className="inline-flex items-center gap-1.5">
+                  {machineById.get(event.machineId) ? (
+                    <PlatformIcon
+                      platform={resolvePlatform(machineById.get(event.machineId)!)}
+                      className="size-3.5 text-muted-foreground"
+                    />
+                  ) : null}
+                  <Link
+                    to="/machines/$machineId"
+                    params={{ machineId: event.machineId }}
+                    className="font-medium hover:underline"
+                  >
+                    {event.machineName}
+                  </Link>
+                </span>
                 <span className="text-muted-foreground">
                   {event.fromStatus ? `${event.fromStatus} → ` : ''}
                   {event.toStatus ?? '—'}

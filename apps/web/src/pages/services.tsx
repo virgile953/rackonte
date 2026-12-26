@@ -15,7 +15,15 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { api, queryKeys, type ServiceWithMachine } from '@/lib/api'
+import { api, type MachineListResponse, queryKeys, type ServiceWithMachine } from '@/lib/api'
+import {
+  PlatformIcon,
+  platformLabel,
+  resolvePlatform,
+  serviceColumnLabels,
+  serviceManagerName,
+  type WebPlatform,
+} from '@/lib/platform'
 import { rootRoute } from '@/routes/root'
 
 export const servicesRoute = createRoute({
@@ -31,8 +39,13 @@ function ServicesPage() {
     queryFn: () => api.get<ServiceWithMachine[]>('/services'),
     refetchInterval: 30_000,
   })
+  const machines = useQuery({
+    queryKey: queryKeys.machines,
+    queryFn: () => api.get<MachineListResponse>('/machines'),
+  })
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [platformFilter, setPlatformFilter] = useState('all')
   const mutation = useMutation({
     mutationFn: ({ service, monitored }: { service: ServiceWithMachine; monitored: boolean }) =>
       api.patch(`/services/${service.machineId}/${encodeURIComponent(service.name)}`, {
@@ -47,37 +60,80 @@ function ServicesPage() {
   if (query.isLoading) return <LoadingState label="Loading service inventory" />
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />
   const services = query.data ?? []
-  const term = search.toLowerCase()
-  const filtered = services.filter(
-    (service) =>
-      (filter === 'all' ||
-        (filter === 'failed'
-          ? service.failed
-          : filter === 'monitored'
-            ? service.monitored
-            : service.activeState === 'inactive')) &&
-      (!term ||
-        [service.name, service.description, service.machineName].some((value) =>
-          value?.toLowerCase().includes(term),
-        )),
+  const machineById = new Map(
+    (machines.data?.machines ?? []).map((machine) => [machine.id, machine]),
   )
+  const servicePlatform = (service: ServiceWithMachine): WebPlatform => {
+    const machine = machineById.get(service.machineId)
+    return machine ? resolvePlatform(machine) : 'unknown'
+  }
+  const platformValues = [...new Set(services.map((service) => servicePlatform(service)))]
+  const term = search.toLowerCase()
+  const filtered = services.filter((service) => {
+    const machine = machineById.get(service.machineId)
+    const platform = servicePlatform(service)
+    if (platformFilter !== 'all' && platform !== platformFilter) return false
+    if (
+      filter !== 'all' &&
+      !(filter === 'failed'
+        ? service.failed
+        : filter === 'monitored'
+          ? service.monitored
+          : filter === 'inactive'
+            ? ['inactive', 'stopped'].includes(service.activeState)
+            : false)
+    ) {
+      return false
+    }
+    return (
+      !term ||
+      [
+        service.name,
+        service.description,
+        service.machineName,
+        machine?.os,
+        platformLabel(platform),
+      ].some((value) => value?.toLowerCase().includes(term))
+    )
+  })
   const failed = services.filter((service) => service.failed).length
+  const fleetPlatform: WebPlatform =
+    platformValues.length === 1
+      ? (platformValues[0] ?? 'unknown')
+      : platformValues.length > 1
+        ? 'unknown'
+        : 'linux'
+  const description =
+    services.length === 0
+      ? 'No services reported yet'
+      : platformValues.length > 1
+        ? `${services.length} services reported (Linux systemd and Windows services) · ${failed} failed · inactive services are not treated as failures unless monitored`
+        : fleetPlatform === 'unknown'
+          ? `${services.length} services reported · ${failed} failed · inactive services are not treated as failures unless monitored`
+          : `${services.length} ${serviceManagerName(fleetPlatform)} services reported · ${failed} failed · inactive services are not treated as failures unless monitored`
   return (
     <div>
-      <PageHeader
-        title="Services"
-        description={`${services.length} systemd services reported · ${failed} failed · inactive units are not treated as failures unless monitored`}
-      />
+      <PageHeader title="Services" description={description} />
       <div className="mb-3 flex flex-wrap gap-2">
         <div className="relative min-w-56 flex-1">
           <SearchIcon className="absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
             className="h-8 pl-7 text-xs"
-            placeholder="Search services or machines"
+            placeholder="Search services, machines or OS"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
         </div>
+        <Select value={platformFilter} onValueChange={setPlatformFilter}>
+          <SelectTrigger className="h-8 w-36" aria-label="Filter by platform">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">All platforms</SelectItem>
+            <SelectItem value="linux">Linux</SelectItem>
+            <SelectItem value="windows">Windows</SelectItem>
+          </SelectContent>
+        </Select>
         <Select value={filter} onValueChange={setFilter}>
           <SelectTrigger className="h-8 w-36">
             <SelectValue />
@@ -96,7 +152,7 @@ function ServicesPage() {
           description={
             services.length
               ? 'Adjust filters or select services to monitor.'
-              : 'Service inventory appears after an agent with the systemd collector reports.'
+              : 'Service inventory appears after an agent reports services (systemd on Linux, Service Control Manager on Windows).'
           }
         />
       ) : (
@@ -110,7 +166,7 @@ function ServicesPage() {
                   'Machine',
                   'Active',
                   'Substate',
-                  'Unit file',
+                  'Startup / unit',
                   'Last change',
                 ].map((header) => (
                   <th key={header} className="px-3 py-2 font-medium">
@@ -120,58 +176,74 @@ function ServicesPage() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((service) => (
-                <tr
-                  key={`${service.machineId}:${service.name}`}
-                  className="border-t hover:bg-muted/30"
-                >
-                  <td className="px-3 py-2">
-                    <Switch
-                      checked={service.monitored}
-                      disabled={mutation.isPending}
-                      onCheckedChange={(checked) =>
-                        mutation.mutate({ service, monitored: checked })
-                      }
-                      aria-label={`Monitor ${service.name}`}
-                    />
-                  </td>
-                  <td className="px-3 py-2">
-                    <div className="font-mono text-[11px]">{service.name}</div>
-                    <div className="max-w-80 truncate text-[10px] text-muted-foreground">
-                      {service.description ?? '—'}
-                    </div>
-                  </td>
-                  <td className="px-3 py-2">
-                    <Link
-                      to="/machines/$machineId"
-                      params={{ machineId: service.machineId }}
-                      className="hover:underline"
+              {filtered.map((service) => {
+                const machine = machineById.get(service.machineId)
+                const platform = servicePlatform(service)
+                const labels = serviceColumnLabels(platform)
+                const active = service.activeState === 'active' || service.activeState === 'running'
+                return (
+                  <tr
+                    key={`${service.machineId}:${service.name}`}
+                    className="border-t hover:bg-muted/30"
+                  >
+                    <td className="px-3 py-2">
+                      <Switch
+                        checked={service.monitored}
+                        disabled={mutation.isPending}
+                        onCheckedChange={(checked) =>
+                          mutation.mutate({ service, monitored: checked })
+                        }
+                        aria-label={`Monitor ${service.name}`}
+                      />
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="font-mono text-[11px]">{service.name}</div>
+                      <div className="max-w-80 truncate text-[10px] text-muted-foreground">
+                        {service.description ?? '—'}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <PlatformIcon
+                          platform={platform}
+                          className="size-3.5 text-muted-foreground"
+                        />
+                        <Link
+                          to="/machines/$machineId"
+                          params={{ machineId: service.machineId }}
+                          className="hover:underline"
+                        >
+                          {service.machineName}
+                        </Link>
+                      </div>
+                      {machine ? (
+                        <div className="text-[10px] text-muted-foreground">
+                          {machine.os ?? platformLabel(platform)}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge
+                        variant={service.failed ? 'destructive' : active ? 'success' : 'outline'}
+                      >
+                        {service.activeState}
+                      </Badge>
+                    </td>
+                    <td
+                      className="px-3 py-2 font-mono text-[10px]"
+                      title={platform === 'windows' ? labels.subState : undefined}
                     >
-                      {service.machineName}
-                    </Link>
-                  </td>
-                  <td className="px-3 py-2">
-                    <Badge
-                      variant={
-                        service.failed
-                          ? 'destructive'
-                          : service.activeState === 'active'
-                            ? 'success'
-                            : 'outline'
-                      }
-                    >
-                      {service.activeState}
-                    </Badge>
-                  </td>
-                  <td className="px-3 py-2 font-mono text-[10px]">{service.subState}</td>
-                  <td className="px-3 py-2 text-muted-foreground">
-                    {service.unitFileState ?? '—'}
-                  </td>
-                  <td className="px-3 py-2 text-[10px] text-muted-foreground">
-                    {formatDate(service.lastChangedAt)}
-                  </td>
-                </tr>
-              ))}
+                      {service.subState}
+                    </td>
+                    <td className="px-3 py-2 text-muted-foreground">
+                      {service.unitFileState ?? '—'}
+                    </td>
+                    <td className="px-3 py-2 text-[10px] text-muted-foreground">
+                      {formatDate(service.lastChangedAt)}
+                    </td>
+                  </tr>
+                )
+              })}
             </tbody>
           </table>
         </div>

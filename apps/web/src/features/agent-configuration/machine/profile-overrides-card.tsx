@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { configurationPlatform } from '@/lib/platform'
 import type { SettingsDraft } from '../draft-utils'
 import { SettingsEditor } from '../settings-editor'
 import { overrideFieldNames } from '../shared'
@@ -48,6 +49,7 @@ export function ProfileOverridesCard({
   controlsDisabled: boolean
 }) {
   const overridesDisplay = data.overrides ?? {}
+  const platform = configurationPlatform(data.platform)
   return (
     <Card>
       <CardHeader className="pb-2">
@@ -108,6 +110,7 @@ export function ProfileOverridesCard({
               onChange={onOverrideChange}
               origins={data.origins}
               disabled={controlsDisabled}
+              platform={platform}
             />
           )}
         </div>

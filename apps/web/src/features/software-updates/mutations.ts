@@ -1,6 +1,8 @@
 import type {
+  AgentUpdateJobDTO,
   ArtifactDownloadDTO,
   ReleaseDownloadResultDTO,
+  ReleaseDownloadTarget,
   ReleaseVerificationResultDTO,
   RolloutDTO,
   SoftwareUpdateOverviewDTO,
@@ -126,11 +128,14 @@ export function useSoftwareUpdateActions() {
     mutationFn: (input: {
       component: 'server' | 'agent'
       version: string
-      architectures: Array<'amd64' | 'arm64'>
+      architectures?: Array<'amd64' | 'arm64'>
+      targets?: ReleaseDownloadTarget[]
     }) =>
       api.post<ReleaseDownloadResultDTO>(
         `/software-updates/releases/${input.component}/${input.version}/download`,
-        { architectures: input.architectures, confirm: true },
+        input.targets?.length
+          ? { targets: input.targets, confirm: true }
+          : { architectures: input.architectures ?? [], confirm: true },
       ),
     onSuccess: (result) => {
       toast.success(result.message, { duration: 6000 })
@@ -163,9 +168,22 @@ export function useSoftwareUpdateActions() {
       previewFingerprint: string
       previewExpiresAt: number
       name?: string
-    }) => api.post<{ rollout: RolloutDTO }>('/software-updates/agent-updates/apply', body),
-    onSuccess: () => {
-      toast.success('Canary rollout created through the existing deployment workflow')
+    }) =>
+      api.post<{
+        rollout: RolloutDTO | null
+        agentUpdateJobs: AgentUpdateJobDTO[]
+      }>('/software-updates/agent-updates/apply', body),
+    onSuccess: (result) => {
+      const jobs = result.agentUpdateJobs?.length ?? 0
+      if (result.rollout && jobs > 0) {
+        toast.success(
+          `Canary rollout created and ${jobs} signed Windows agent update job${jobs === 1 ? '' : 's'} queued`,
+        )
+      } else if (jobs > 0) {
+        toast.success(`${jobs} signed Windows agent update job${jobs === 1 ? '' : 's'} queued`)
+      } else {
+        toast.success('Canary rollout created through the existing deployment workflow')
+      }
       void invalidate()
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : 'Rollout failed'),
@@ -213,5 +231,10 @@ export interface AgentUpdatePreviewResponse {
     unsupported: number
   }
   requiredArtifacts: ArtifactDownloadDTO[]
-  rollbackTargets: Array<{ version: string; architecture: string; reason: string }>
+  rollbackTargets: Array<{
+    version: string
+    platform?: string
+    architecture: string
+    reason: string
+  }>
 }

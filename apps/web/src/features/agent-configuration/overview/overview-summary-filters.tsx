@@ -6,6 +6,7 @@ import { RefreshCwIcon, SearchIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { platformLabel, type WebPlatform } from '@/lib/platform'
 import { type OverviewFilters, type OverviewSort, STATUS_FILTERS } from './overview-utils'
 
 export function OverviewSummaryCards({
@@ -81,7 +82,7 @@ export function OverviewFiltersHeader({
               aria-label="Search machines"
               value={filters.search}
               onChange={(event) => onChange({ search: event.target.value })}
-              placeholder="Search machines, hosts, profiles…"
+              placeholder="Search machines, hosts, OS, profiles…"
               className="pl-8"
             />
           </div>
@@ -136,7 +137,7 @@ export function OverviewFiltersHeader({
             <option value="all">All platforms</option>
             {platforms.map((platform) => (
               <option key={platform} value={platform}>
-                {platform}
+                {platformLabel(platform as WebPlatform)}
               </option>
             ))}
           </select>

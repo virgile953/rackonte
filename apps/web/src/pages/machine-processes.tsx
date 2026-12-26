@@ -24,6 +24,7 @@ import {
 } from '@/components/ui/table'
 import type { ProcessHistoryResponse, ProcessLatestResponse } from '@/lib/api'
 import { api, queryKeys } from '@/lib/api'
+import { processCollectorFootnote, processEmptyDescription, type WebPlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 type SortKey = 'cpuPct' | 'cpuLazyPct' | 'memoryBytes' | 'command' | 'pid'
@@ -51,9 +52,11 @@ function processKey(process: ProcessSample) {
 export function MachineProcesses({
   machineId,
   machineStatus,
+  platform = 'linux',
 }: {
   machineId: string
   machineStatus: string
+  platform?: WebPlatform
 }) {
   const [sortKey, setSortKey] = useState<SortKey>('cpuPct')
   const [sortDesc, setSortDesc] = useState(true)
@@ -137,9 +140,7 @@ export function MachineProcesses({
           <CpuIcon className="mx-auto size-6 text-muted-foreground" />
           <p className="mt-2 text-sm font-medium">No process telemetry yet</p>
           <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-            The process collector reports the busiest processes every few seconds. It requires
-            monitoring agent 0.3.0 or newer; older agents will keep showing machine metrics without
-            a process list.
+            {processEmptyDescription(platform)}
           </p>
         </div>
       ) : (
@@ -231,10 +232,7 @@ export function MachineProcesses({
         </div>
       )}
 
-      <p className="text-[10px] text-muted-foreground">
-        Commands are executable names only. Arguments and environment variables are never collected.
-        CPU usage follows top semantics: 100% is one fully used logical core.
-      </p>
+      <p className="text-[10px] text-muted-foreground">{processCollectorFootnote(platform)}</p>
 
       <ProcessDialog machineId={machineId} process={selected} onClose={() => setSelected(null)} />
     </div>

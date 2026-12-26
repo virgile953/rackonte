@@ -372,7 +372,7 @@ export function MachineConfigurationPanel({ machine, isAdmin }: MachineConfigura
 
       {data.ownership === 'managed' && !isAdmin && <ViewerOverridesCard data={data} />}
 
-      <AgentCapabilitiesCard data={data} />
+      <AgentCapabilitiesCard data={data} catalog={catalog} />
 
       <RevisionHistoryCard
         history={history}

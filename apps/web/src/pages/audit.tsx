@@ -7,7 +7,8 @@ import { useState } from 'react'
 import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
-import { api, queryKeys } from '@/lib/api'
+import { api, type MachineListResponse, queryKeys } from '@/lib/api'
+import { PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 import { rootRoute } from '@/routes/root'
 
 export const auditRoute = createRoute({
@@ -22,15 +23,34 @@ function AuditPage() {
     queryKey: queryKeys.audit,
     queryFn: () => api.get<AuditEventDTO[]>('/audit?limit=250'),
   })
+  const machines = useQuery({
+    queryKey: queryKeys.machines,
+    queryFn: () => api.get<MachineListResponse>('/machines'),
+  })
   if (query.isLoading) return <LoadingState />
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />
-  const events = (query.data ?? []).filter(
-    (event) =>
-      !search ||
-      `${event.action} ${event.actorId ?? ''} ${event.targetType ?? ''} ${event.targetId ?? ''}`
-        .toLowerCase()
-        .includes(search.toLowerCase()),
+  const machineById = new Map(
+    (machines.data?.machines ?? []).map((machine) => [machine.id, machine]),
   )
+  const events = (query.data ?? []).filter((event) => {
+    const machine =
+      event.targetType === 'machine' && event.targetId ? machineById.get(event.targetId) : undefined
+    return (
+      !search ||
+      [
+        event.action,
+        event.actorId ?? '',
+        event.targetType ?? '',
+        event.targetId ?? '',
+        JSON.stringify(event.details ?? {}),
+        machine?.os ?? '',
+        machine ? platformLabel(resolvePlatform(machine)) : '',
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(search.toLowerCase())
+    )
+  })
   return (
     <div>
       <PageHeader
@@ -73,7 +93,23 @@ function AuditPage() {
                   </td>
                   <td className="px-3 py-2 font-medium">{event.action}</td>
                   <td className="px-3 py-2 font-mono text-[10px]">
-                    {event.targetType}:{event.targetId}
+                    {event.targetType === 'machine' &&
+                    event.targetId &&
+                    machineById.get(event.targetId) ? (
+                      <span className="flex items-center gap-1.5">
+                        <PlatformIcon
+                          platform={resolvePlatform(machineById.get(event.targetId)!)}
+                          className="size-3.5 text-muted-foreground"
+                        />
+                        <span>
+                          {event.targetType}:{event.targetId}
+                        </span>
+                      </span>
+                    ) : (
+                      <>
+                        {event.targetType}:{event.targetId}
+                      </>
+                    )}
                   </td>
                   <td className="px-3 py-2 font-mono text-[10px] text-muted-foreground">
                     {event.ip ?? '—'}

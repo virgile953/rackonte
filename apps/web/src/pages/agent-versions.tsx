@@ -33,6 +33,13 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { api, queryKeys } from '@/lib/api'
+import {
+  normalizeArchitecture,
+  PlatformIcon,
+  platformLabel,
+  resolvePlatform,
+  type WebPlatform,
+} from '@/lib/platform'
 import { useSessionQuery } from '@/lib/session'
 import { rootRoute } from '@/routes/root'
 
@@ -77,7 +84,12 @@ function AgentVersionsPage() {
                   <CardHeader className="flex-row items-start justify-between">
                     <div>
                       <CardTitle className="font-mono">{release.version}</CardTitle>
-                      <div className="mt-1 text-xs text-muted-foreground">
+                      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <PlatformIcon
+                          platform={resolvePlatform({ platform: release.platform })}
+                          className="size-3.5"
+                        />
+                        {platformLabel(resolvePlatform({ platform: release.platform }))} ·{' '}
                         {release.arch} · protocol v{release.protocolVersion}
                       </div>
                     </div>
@@ -147,6 +159,16 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
   const [preview, setPreview] = useState<AgentUpdatePreviewDTO | null>(null)
   const machines = fleet.data ?? []
   const releasesById = new Map(releases.map((release) => [release.id, release]))
+  const selectedRelease = releaseId ? releasesById.get(releaseId) : undefined
+  const compatibleWithSelected = (machine: FleetAgentMachineDTO) => {
+    if (!selectedRelease) return true
+    const machinePlatform = resolvePlatform({ platform: machine.platform })
+    const releasePlatform = resolvePlatform({ platform: selectedRelease.platform })
+    if (machinePlatform !== releasePlatform) return false
+    return (
+      normalizeArchitecture(machine.architecture) === normalizeArchitecture(selectedRelease.arch)
+    )
+  }
 
   const previewMutation = useMutation({
     mutationFn: () =>
@@ -193,8 +215,10 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
         <CardHeader className="pb-2">
           <CardTitle className="text-xs">Fleet agent state</CardTitle>
           <CardDescription>
-            Eligibility checks architecture, protocol, installed version, SSH management and active
-            jobs. Canary is the first eligible machine; updates run sequentially.
+            Compatibility checks platform, architecture, protocol, installed version and active
+            jobs. Linux updates use SSH management; Windows machines are not SSH-eligible and use
+            the signed agent updater or Windows installer. Canary is the first eligible machine;
+            updates run sequentially.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 p-3 pt-0">
@@ -206,6 +230,23 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
                 onValueChange={(value) => {
                   setReleaseId(value)
                   setPreview(null)
+                  const next = releasesById.get(value)
+                  if (next) {
+                    setSelected((current) => {
+                      const kept = new Set<string>()
+                      for (const machine of machines) {
+                        if (!current.has(machine.machineId)) continue
+                        const samePlatform =
+                          resolvePlatform({ platform: machine.platform }) ===
+                          resolvePlatform({ platform: next.platform })
+                        const sameArch =
+                          normalizeArchitecture(machine.architecture) ===
+                          normalizeArchitecture(next.arch)
+                        if (samePlatform && sameArch) kept.add(machine.machineId)
+                      }
+                      return kept
+                    })
+                  }
                 }}
               >
                 <SelectTrigger>
@@ -214,7 +255,9 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
                 <SelectContent>
                   {releases.map((release) => (
                     <SelectItem key={release.id} value={release.id}>
-                      {release.version} · {release.arch}
+                      {release.version} ·{' '}
+                      {platformLabel(resolvePlatform({ platform: release.platform }))} ·{' '}
+                      {release.arch}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -242,10 +285,11 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
                 <tr>
                   <th className="w-8 py-1.5" />
                   <th className="py-1.5">Machine</th>
+                  <th>Platform</th>
                   <th>Agent</th>
                   <th>Arch</th>
                   <th>Latest</th>
-                  <th>SSH</th>
+                  <th>Transport</th>
                   <th>Status</th>
                   <th>Active job</th>
                 </tr>
@@ -258,12 +302,29 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
                         type="checkbox"
                         aria-label={`Select ${machine.displayName}`}
                         checked={selected.has(machine.machineId)}
+                        disabled={!compatibleWithSelected(machine)}
+                        title={
+                          compatibleWithSelected(machine)
+                            ? undefined
+                            : selectedRelease
+                              ? `Requires ${platformLabel(resolvePlatform({ platform: selectedRelease.platform }))}/${selectedRelease.arch} agent release`
+                              : undefined
+                        }
                         onChange={() => toggle(machine.machineId)}
                       />
                     </td>
                     <td className="py-1.5">
                       <div className="font-medium">{machine.displayName}</div>
                       <div className="text-[10px] text-muted-foreground">{machine.hostname}</div>
+                    </td>
+                    <td>
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlatformIcon
+                          platform={resolvePlatform({ platform: machine.platform })}
+                          className="size-3.5 text-muted-foreground"
+                        />
+                        {platformLabel(resolvePlatform({ platform: machine.platform }))}
+                      </span>
                     </td>
                     <td className="font-mono">{machine.agentVersion ?? '—'}</td>
                     <td>{machine.architecture ?? '—'}</td>
@@ -272,9 +333,17 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
                       {machine.updateAvailable ? <Badge variant="warning">update</Badge> : null}
                     </td>
                     <td>
-                      <Badge variant={machine.managementEnabled ? 'success' : 'outline'}>
-                        {machine.managementEnabled ? 'managed' : 'unset'}
-                      </Badge>
+                      {resolvePlatform({ platform: machine.platform }) === 'windows' ? (
+                        <Badge variant="outline">Manual / agent update</Badge>
+                      ) : (
+                        <Badge variant={machine.sshConfigured ? 'success' : 'outline'}>
+                          {machine.sshConfigured
+                            ? 'SSH managed'
+                            : machine.managementEnabled
+                              ? 'SSH incomplete'
+                              : 'SSH unset'}
+                        </Badge>
+                      )}
                     </td>
                     <td>
                       <Badge variant={machine.status === 'online' ? 'success' : 'secondary'}>
@@ -452,12 +521,19 @@ function RolloutsPanel() {
             </div>
           </CardHeader>
           <CardContent className="space-y-1 p-3 pt-0 text-[11px]">
-            {item.architectureProgress?.map((g) => (
-              <div key={g.architecture}>
-                {g.architecture} · {g.completed}/{g.total} completed · {g.failed} failed ·{' '}
-                {g.completed ? 'Verified on at least one target' : 'Awaiting validation'}
-              </div>
-            ))}
+            {item.architectureProgress?.map((g) => {
+              const platform: WebPlatform = resolvePlatform({ platform: g.platform })
+              return (
+                <div key={`${platform}:${g.architecture}`}>
+                  <span className="inline-flex items-center gap-1">
+                    <PlatformIcon platform={platform} className="size-3" />
+                    {platformLabel(platform)}
+                  </span>{' '}
+                  · {g.architecture} · {g.completed}/{g.total} completed · {g.failed} failed ·{' '}
+                  {g.completed ? 'Verified on at least one target' : 'Awaiting validation'}
+                </div>
+              )
+            })}
             {item.jobs.map((job) => (
               <div
                 key={job.id}

@@ -1,4 +1,5 @@
 import type {
+  AgentInstallPlatformDTO,
   AuditEventDTO,
   AuthUser,
   AvailabilityEventDTO,
@@ -229,6 +230,7 @@ export interface InstallInfo {
   arches: string[]
   installCommand: string
   uninstallCommand: string
+  platforms?: AgentInstallPlatformDTO[]
   rotateCommand: string
 }
 
@@ -271,6 +273,9 @@ export interface LatestSnapshot {
   memoryCachedBytes: number | null
   swapTotalBytes: number
   swapUsedBytes: number
+  memoryCommitUsedBytes?: number | null
+  memoryCommitLimitBytes?: number | null
+  memoryCommitPeakBytes?: number | null
   storageUsedBytes: number
   storageTotalBytes: number
   storagePct: number
@@ -289,6 +294,7 @@ export interface LatestTelemetryResponse {
     mount: string
     fsType: string
     device: string
+    label?: string | null
     totalBytes: number
     usedBytes: number
     availableBytes: number
@@ -305,6 +311,10 @@ export interface LatestTelemetryResponse {
   }>
   network: Array<{
     interface: string
+    displayName?: string | null
+    description?: string | null
+    mac?: string | null
+    mtu?: number | null
     rxBytes: number
     txBytes: number
     rxPackets: number

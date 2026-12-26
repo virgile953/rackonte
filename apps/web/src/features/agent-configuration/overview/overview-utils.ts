@@ -1,4 +1,5 @@
 import type { BulkConfigurationAction, MachineConfigurationSummaryDTO } from '@monitoring/protocol'
+import { configurationPlatform, matchesPlatformFilter } from '@/lib/platform'
 import { DELIVERY_LABELS } from '../shared'
 
 export type BulkActionKind =
@@ -72,7 +73,7 @@ export function filterOverviewMachines(
     .filter((row) => {
       if (
         term &&
-        !`${row.machineName} ${row.hostname} ${row.machineId} ${row.profileName ?? ''}`
+        !`${row.machineName} ${row.hostname} ${row.machineId} ${row.platform.os ?? ''} ${configurationPlatform(row.platform)} ${row.profileName ?? ''}`
           .toLowerCase()
           .includes(term)
       )
@@ -92,8 +93,10 @@ export function filterOverviewMachines(
       )
         return false
       if (
-        filters.platformFilter !== 'all' &&
-        (row.platform.os ?? 'Unknown') !== filters.platformFilter
+        !matchesPlatformFilter(
+          { platform: row.platform.platform, os: row.platform.os },
+          filters.platformFilter,
+        )
       )
         return false
       return true

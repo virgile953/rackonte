@@ -17,7 +17,7 @@ function DeploymentsPage() {
     <div>
       <PageHeader
         title="Agent deployments"
-        description="Manual enrollment and automated SSH provisioning. Agents connect outbound; no inbound listener is opened."
+        description="Manual enrollment for Linux and Windows, and automated SSH provisioning for Linux. Agents connect outbound; no inbound listener is opened."
       />
       <Tabs defaultValue="manual">
         <TabsList>

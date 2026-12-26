@@ -8,6 +8,7 @@ import { useMemo, useState } from 'react'
 import { ErrorState, LoadingState, PageHeader } from '@/components/page'
 import { Card, CardContent } from '@/components/ui/card'
 import { api, queryKeys } from '@/lib/api'
+import { configurationPlatform } from '@/lib/platform'
 import { useSessionQuery } from '@/lib/session'
 import { SettingsTabs } from '@/pages/settings/settings-layout'
 import { AgentConfigurationNav, ViewerNotice } from './nav'
@@ -43,7 +44,7 @@ export function AgentConfigurationOverviewPage() {
 
   const machines = overview.data?.machines ?? []
   const platforms = useMemo(
-    () => [...new Set(machines.map((row) => row.platform.os ?? 'Unknown'))].sort(),
+    () => [...new Set(machines.map((row) => configurationPlatform(row.platform)))].sort(),
     [machines],
   )
   const visible = useMemo(() => filterOverviewMachines(machines, filters), [machines, filters])

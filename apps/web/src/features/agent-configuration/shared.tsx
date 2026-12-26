@@ -96,7 +96,7 @@ export const ORIGIN_LABELS: Record<ConfigOrigin, string> = {
 
 export const FIELD_LABELS: Record<string, string> = {
   enabledCollectors: 'Enabled collectors',
-  monitoredServices: 'Monitored systemd services',
+  monitoredServices: 'Monitored services',
   accountingInterfaces: 'Network accounting interfaces',
   'intervals.heartbeat': 'Heartbeat interval',
   'intervals.cpu': 'CPU',
@@ -105,10 +105,10 @@ export const FIELD_LABELS: Record<string, string> = {
   'intervals.diskio': 'Disk I/O',
   'intervals.filesystem': 'Filesystems',
   'intervals.docker': 'Docker',
-  'intervals.systemd': 'Systemd services',
+  'intervals.systemd': 'Service inventory',
   'intervals.temperature': 'Temperature',
   'intervals.hardware': 'Hardware inventory',
-  'intervals.updates': 'Package updates',
+  'intervals.updates': 'OS package updates',
   'intervals.gpu': 'GPU',
   'intervals.tailscale': 'Tailscale',
   'intervals.processes': 'Processes',

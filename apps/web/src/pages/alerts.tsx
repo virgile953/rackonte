@@ -37,7 +37,14 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { api, queryKeys } from '@/lib/api'
+import { api, type MachineListResponse, queryKeys } from '@/lib/api'
+import {
+  formatOsWithVersion,
+  normalizePlatform,
+  PlatformIcon,
+  platformLabel,
+  resolvePlatform,
+} from '@/lib/platform'
 import { rootRoute } from '@/routes/root'
 
 const CONTEXT_LABELS: Record<string, string> = {
@@ -45,6 +52,14 @@ const CONTEXT_LABELS: Record<string, string> = {
   lastHeartbeatAt: 'Last heartbeat',
   silenceSeconds: 'Heartbeat silence',
   standardResolutionSeconds: 'Standard resolution window',
+  platform: 'Platform',
+  architecture: 'Architecture',
+  installed: 'Installed agent',
+  latest: 'Latest supported agent',
+  mount: 'Mount / volume',
+  filesystem: 'Filesystem',
+  service: 'Service',
+  activeState: 'Service state',
 }
 
 function contextRows(context: Record<string, unknown> | null): Array<[string, string]> {
@@ -115,6 +130,13 @@ function Incidents() {
       ),
     refetchInterval: 15_000,
   })
+  const machinesQuery = useQuery({
+    queryKey: queryKeys.machines,
+    queryFn: () => api.get<MachineListResponse>('/machines'),
+  })
+  const machineById = new Map(
+    (machinesQuery.data?.machines ?? []).map((machine) => [machine.id, machine]),
+  )
   const action = useMutation({
     mutationFn: ({ id, action }: { id: string; action: 'acknowledge' | 'resolve' }) =>
       api.post<IncidentDTO>(`/incidents/${id}/${action}`),
@@ -137,13 +159,19 @@ function Incidents() {
   const detailContext = detail ? contextRows(detail.context) : []
   if (query.isLoading) return <LoadingState label="Loading incidents" />
   if (query.error) return <ErrorState error={query.error} onRetry={() => query.refetch()} />
-  const list = (query.data ?? []).filter(
-    (incident) =>
+  const list = (query.data ?? []).filter((incident) => {
+    const machine = incident.machineId ? machineById.get(incident.machineId) : undefined
+    return (
       !search ||
-      [incident.title, incident.message, incident.machineName].some((value) =>
-        value?.toLowerCase().includes(search.toLowerCase()),
-      ),
-  )
+      [
+        incident.title,
+        incident.message,
+        incident.machineName,
+        machine?.os,
+        machine ? platformLabel(resolvePlatform(machine)) : null,
+      ].some((value) => value?.toLowerCase().includes(search.toLowerCase()))
+    )
+  })
   return (
     <div className="mt-3">
       <div className="mb-3 flex flex-wrap gap-2">
@@ -213,13 +241,28 @@ function Incidents() {
                     </TableCell>
                     <TableCell>
                       {incident.machineId ? (
-                        <Link
-                          to="/machines/$machineId"
-                          params={{ machineId: incident.machineId }}
-                          className="hover:underline"
-                        >
-                          {incident.machineName}
-                        </Link>
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            {machineById.get(incident.machineId) ? (
+                              <PlatformIcon
+                                platform={resolvePlatform(machineById.get(incident.machineId)!)}
+                                className="size-3.5 text-muted-foreground"
+                              />
+                            ) : null}
+                            <Link
+                              to="/machines/$machineId"
+                              params={{ machineId: incident.machineId }}
+                              className="hover:underline"
+                            >
+                              {incident.machineName}
+                            </Link>
+                          </div>
+                          {machineById.get(incident.machineId) ? (
+                            <div className="text-[10px] text-muted-foreground">
+                              {formatOsWithVersion(machineById.get(incident.machineId)!)}
+                            </div>
+                          ) : null}
+                        </div>
                       ) : (
                         '—'
                       )}
@@ -286,7 +329,11 @@ function Incidents() {
                     {detailContext.map(([label, value]) => (
                       <div key={label} className="flex justify-between gap-2">
                         <dt className="text-muted-foreground">{label}</dt>
-                        <dd className="text-right font-mono text-[10px]">{value}</dd>
+                        <dd className="text-right font-mono text-[10px]">
+                          {label === 'Platform'
+                            ? platformLabel(normalizePlatform(value) ?? 'unknown')
+                            : value}
+                        </dd>
                       </div>
                     ))}
                   </dl>

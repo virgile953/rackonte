@@ -37,6 +37,12 @@ export function LatencyPanel({ matrix }: { matrix: LatencyMatrixDTO }) {
   const [port, setPort] = useState('')
   const target = machines.data?.machines.find((machine) => machine.id === targetId)
   const addresses = target?.ipAddresses ?? []
+  const machineLabel = (machine: { id: string; displayName: string }) => {
+    const full = machines.data?.machines.find((item) => item.id === machine.id)
+    if (!full) return machine.displayName
+    const platform = full.os?.trim() || full.platform || 'unknown'
+    return `${machine.displayName} · ${platform}`
+  }
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: queryKeys.latency })
@@ -75,7 +81,7 @@ export function LatencyPanel({ matrix }: { matrix: LatencyMatrixDTO }) {
 
   return (
     <div className="mt-3 space-y-3">
-      <LatencyMatrix matrix={matrix} />
+      <LatencyMatrix matrix={matrix} machines={machines.data?.machines} />
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="text-xs">Latency measurement targets</CardTitle>
@@ -103,7 +109,7 @@ export function LatencyPanel({ matrix }: { matrix: LatencyMatrixDTO }) {
                 <SelectContent>
                   {matrix.machines.map((machine) => (
                     <SelectItem key={machine.id} value={machine.id}>
-                      {machine.displayName}
+                      {machineLabel(machine)}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -124,7 +130,7 @@ export function LatencyPanel({ matrix }: { matrix: LatencyMatrixDTO }) {
                 <SelectContent>
                   {matrix.machines.map((machine) => (
                     <SelectItem key={machine.id} value={machine.id}>
-                      {machine.displayName}
+                      {machineLabel(machine)}
                     </SelectItem>
                   ))}
                 </SelectContent>

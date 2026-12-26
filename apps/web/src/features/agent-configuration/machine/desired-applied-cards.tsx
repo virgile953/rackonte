@@ -6,6 +6,15 @@ import type {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  collectorDisplayForPlatform,
+  collectorReasonLabel,
+  configurationPlatform,
+  filterCollectorsForPlatform,
+  isCollectorSupportedForPlatform,
+  PlatformIcon,
+  platformLabel,
+} from '@/lib/platform'
 import { formatDurationMs, StatusBadge } from '../shared'
 import { ConfigChangeList } from './configuration-change-list'
 
@@ -34,15 +43,32 @@ export function DesiredAppliedCards({
   controlsDisabled?: boolean
   onEnableDocker?: () => void
 }) {
+  const platform = configurationPlatform(data.platform)
+  const dockerSupported = isCollectorSupportedForPlatform('docker', platform)
+  const unsupportedCatalog = catalog
+    ? filterCollectorsForPlatform(catalog.collectors, platform).unsupported
+    : []
+  const unsupportedReported = data.reported.collectors.filter(
+    (collector) => collector.supported === false,
+  )
   const dockerDesired = data.resolvedConfig.enabledCollectors.includes('docker')
   const dockerBlocked = data.appliedLimitations.some(
     (item) => item.code === 'collector_blocked_by_local_restriction' && item.collector === 'docker',
   )
+  const collectorLabel = (id: string) => {
+    const item = catalog?.collectors.find((entry) => entry.id === id)
+    return item ? collectorDisplayForPlatform(item, platform).displayName : id
+  }
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-base">Desired configuration</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base">Desired configuration</CardTitle>
+            <Badge variant="outline">
+              <PlatformIcon platform={platform} className="size-3" /> {platformLabel(platform)}
+            </Badge>
+          </div>
           <CardDescription>
             Deterministic inheritance: built-in defaults → global defaults → profile → machine
             overrides → local constraints. Arrays replace, omitted fields inherit.
@@ -61,23 +87,58 @@ export function DesiredAppliedCards({
                   ) : (
                     data.resolvedConfig.enabledCollectors.map((id) => (
                       <Badge key={id} variant="secondary">
-                        {catalog?.collectors.find((item) => item.id === id)?.displayName ?? id}
+                        {collectorLabel(id)}
                       </Badge>
                     ))
                   )}
                 </div>
               </div>
+              {unsupportedCatalog.length > 0 ? (
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+                  <span className="font-medium">Omitted on {platformLabel(platform)}:</span>{' '}
+                  {unsupportedCatalog
+                    .map(
+                      (collector) =>
+                        `${collectorDisplayForPlatform(collector, platform).displayName} (${collector.id})`,
+                    )
+                    .join(', ')}
+                  . These collectors are platform-unsupported and removed from the resolved desired
+                  configuration before delivery; previews report them in{' '}
+                  <code>unsupportedCollectors</code>.
+                </div>
+              ) : null}
+              {unsupportedReported.length > 0 ? (
+                <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+                  <div className="font-medium">Agent-reported collector limitations</div>
+                  <ul className="mt-1 list-disc pl-4">
+                    {unsupportedReported.map((collector) => (
+                      <li key={collector.key}>
+                        {collectorLabel(collector.key)}: {collectorReasonLabel(collector.reason)}
+                        {collector.detail ? ` — ${collector.detail}` : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <div className="grid gap-1 sm:grid-cols-2">
-                {catalog?.intervalSettings.map((setting) => (
-                  <div key={setting.key} className="flex justify-between gap-2 text-xs">
-                    <span className="text-muted-foreground">{setting.displayName}</span>
-                    <span className="font-mono">
-                      {formatDurationMs(
-                        (data.resolvedConfig.intervals as Record<string, number>)[setting.key],
-                      )}
-                    </span>
-                  </div>
-                ))}
+                {catalog?.intervalSettings.map((setting) => {
+                  const catalogCollector = catalog.collectors.find(
+                    (item) => item.id === setting.key,
+                  )
+                  const settingLabel = catalogCollector
+                    ? collectorDisplayForPlatform(catalogCollector, platform).displayName
+                    : setting.displayName
+                  return (
+                    <div key={setting.key} className="flex justify-between gap-2 text-xs">
+                      <span className="text-muted-foreground">{settingLabel}</span>
+                      <span className="font-mono">
+                        {formatDurationMs(
+                          (data.resolvedConfig.intervals as Record<string, number>)[setting.key],
+                        )}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
               <div className="text-xs text-muted-foreground">
                 Monitored services: {data.resolvedConfig.monitoredServices.join(', ') || 'none'} ·
@@ -91,7 +152,7 @@ export function DesiredAppliedCards({
                 {data.availability.effectiveOfflineAfterSeconds}s with{' '}
                 {formatDurationMs(data.availability.heartbeatIntervalMs)} heartbeat.
               </div>
-              {!dockerDesired && (
+              {!dockerDesired && dockerSupported && (
                 <div className="space-y-2 rounded border border-muted-foreground/20 p-2 text-xs">
                   <div className="text-muted-foreground">
                     Docker collection is not enabled in this machine&apos;s desired configuration.

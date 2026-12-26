@@ -40,6 +40,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { api, queryKeys } from '@/lib/api'
+import {
+  formatOsWithVersion,
+  matchesPlatformFilter,
+  PlatformIcon,
+  platformFilterOptions,
+  platformLabel,
+  resolvePlatform,
+} from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { rootRoute } from '@/routes/root'
 
@@ -67,6 +75,7 @@ function OverviewPage() {
   const [status, setStatus] = useState('all')
   const [category, setCategory] = useState('all')
   const [provider, setProvider] = useState('all')
+  const [platform, setPlatform] = useState('all')
   const [tag, setTag] = useState('all')
   const [group, setGroup] = useState('none')
   const [sort, setSort] = useState<SortKey>('name')
@@ -84,7 +93,15 @@ function OverviewPage() {
     ...new Set(data.machines.map((machine) => machine.provider).filter(Boolean)),
   ] as string[]
   const tags = [...new Set(data.machines.flatMap((machine) => machine.tags))].sort()
-  const filtered = filterMachines(data.machines, { search, status, category, provider, tag, sort })
+  const filtered = filterMachines(data.machines, {
+    search,
+    status,
+    category,
+    provider,
+    platform,
+    tag,
+    sort,
+  })
   const groups = groupMachines(filtered, group)
 
   function changeView(next: ViewMode) {
@@ -155,7 +172,7 @@ function OverviewPage() {
 
       {latency.data && latency.data.machines.length > 1 ? (
         <div className="mt-2">
-          <LatencyMatrix matrix={latency.data} />
+          <LatencyMatrix matrix={latency.data} machines={data.machines} />
         </div>
       ) : null}
 
@@ -242,7 +259,7 @@ function OverviewPage() {
           <Input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Filter machines by name, hostname, provider or tag"
+            placeholder="Filter machines by name, hostname, OS, provider or tag"
             className="h-8 pl-7 text-xs"
           />
         </div>
@@ -266,6 +283,13 @@ function OverviewPage() {
           onChange={setProvider}
           label="Provider"
           options={providers.map((value) => ({ value, label: value }))}
+        />
+        <Filter
+          value={platform}
+          onChange={setPlatform}
+          label="Platform"
+          options={platformFilterOptions().filter((option) => option.value !== 'all')}
+          allOptionLabel="All platforms"
         />
         {tags.length ? (
           <Filter
@@ -357,6 +381,7 @@ function Filter({
   options,
   allowAll = true,
   allLabel = 'All',
+  allOptionLabel,
 }: {
   value: string
   onChange: (value: string) => void
@@ -364,6 +389,7 @@ function Filter({
   options: Array<{ value: string; label: string }>
   allowAll?: boolean
   allLabel?: string
+  allOptionLabel?: string
 }) {
   return (
     <Select value={value} onValueChange={onChange}>
@@ -372,7 +398,7 @@ function Filter({
       </SelectTrigger>
       <SelectContent>
         <SelectItem value="all">
-          {allowAll ? `${allLabel} ${label.toLowerCase()}` : allLabel}
+          {allOptionLabel ?? (allowAll ? `${allLabel} ${label.toLowerCase()}` : allLabel)}
         </SelectItem>
         {options.map((option) => (
           <SelectItem key={option.value} value={option.value}>
@@ -391,6 +417,7 @@ function filterMachines(
     status: string
     category: string
     provider: string
+    platform: string
     tag: string
     sort: SortKey
   },
@@ -400,6 +427,7 @@ function filterMachines(
     .filter((machine) => filters.status === 'all' || machine.status === filters.status)
     .filter((machine) => filters.category === 'all' || machine.category === filters.category)
     .filter((machine) => filters.provider === 'all' || machine.provider === filters.provider)
+    .filter((machine) => matchesPlatformFilter(machine, filters.platform))
     .filter((machine) => filters.tag === 'all' || machine.tags.includes(filters.tag))
     .filter(
       (machine) =>
@@ -408,6 +436,9 @@ function filterMachines(
           machine.displayName,
           machine.hostname,
           machine.provider,
+          machine.os,
+          machine.osVersion,
+          platformLabel(resolvePlatform(machine)),
           machine.tailscaleDnsName,
           ...machine.tags,
         ].some((value) => value?.toLowerCase().includes(term)),
@@ -450,6 +481,7 @@ function MachineTable({ machines }: { machines: MachineSummary[] }) {
         <thead className="bg-muted/50 text-left text-[10px] uppercase tracking-wider text-muted-foreground">
           <tr>
             <th className="px-3 py-2">Machine</th>
+            <th className="px-3 py-2">OS</th>
             <th className="px-3 py-2">Status</th>
             <th className="px-3 py-2">Provider</th>
             <th className="px-3 py-2">CPU</th>
@@ -472,6 +504,15 @@ function MachineTable({ machines }: { machines: MachineSummary[] }) {
                 </Link>
                 <div className="font-mono text-[10px] text-muted-foreground">
                   {machine.hostname}
+                </div>
+              </td>
+              <td className="px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <PlatformIcon
+                    platform={resolvePlatform(machine)}
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <span className="max-w-36 truncate">{formatOsWithVersion(machine)}</span>
                 </div>
               </td>
               <td className="px-3 py-2">

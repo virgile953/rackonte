@@ -70,6 +70,15 @@ function MachinePreviewDetails({
           ))}
         </ul>
       )}
+      {preview.unsupportedCollectors && preview.unsupportedCollectors.length > 0 && (
+        <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-200">
+          <span className="font-medium">
+            Unsupported on this machine — omitted from desired config:
+          </span>{' '}
+          {preview.unsupportedCollectors.join(', ')}. Platform-unsupported collectors are never
+          delivered or enabled by this change.
+        </div>
+      )}
       {preview.warnings.map((warning, index) => (
         <div key={index} className="text-amber-600 dark:text-amber-400">
           {warning}

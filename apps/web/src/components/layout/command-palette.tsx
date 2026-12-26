@@ -21,6 +21,7 @@ import {
   TerminalIcon,
 } from 'lucide-react'
 import { api, type MachineListResponse, queryKeys } from '@/lib/api'
+import { formatOsWithVersion, PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 
 const navigation = [
   { label: 'Overview', to: '/', icon: LayoutDashboardIcon },
@@ -107,12 +108,18 @@ export function CommandPalette({
           {(machines.data?.machines ?? []).map((machine) => (
             <Command.Item
               key={machine.id}
-              value={`${machine.displayName} ${machine.hostname} ${machine.provider ?? ''} ${machine.tags.join(' ')}`}
+              value={`${machine.displayName} ${machine.hostname} ${machine.os ?? ''} ${platformLabel(resolvePlatform(machine))} ${machine.provider ?? ''} ${machine.tags.join(' ')}`}
               onSelect={() => go(`/machines/${machine.id}`)}
               className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-2 text-xs aria-selected:bg-accent aria-selected:text-accent-foreground"
             >
-              <ServerIcon className="size-3.5 text-muted-foreground" />
+              <PlatformIcon
+                platform={resolvePlatform(machine)}
+                className="size-3.5 text-muted-foreground"
+              />
               <span className="flex-1">{machine.displayName}</span>
+              <span className="max-w-40 truncate text-[10px] text-muted-foreground">
+                {formatOsWithVersion(machine)}
+              </span>
               <span className="font-mono text-[10px] text-muted-foreground">
                 {machine.hostname}
               </span>

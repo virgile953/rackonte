@@ -21,6 +21,13 @@ import {
 } from '@/features/machines/detail-parts'
 import type { LatestTelemetryResponse } from '@/lib/api'
 import type { SmoothingStrength } from '@/lib/chart-curve'
+import {
+  buildInfoLabel,
+  formatOsWithVersion,
+  platformLabel,
+  resolvePlatform,
+  type WebPlatform,
+} from '@/lib/platform'
 
 type ChartRows = Array<Record<string, number | null>>
 
@@ -49,6 +56,8 @@ export function OverviewTab({
   chartWindowMs: number
   customDomain: [number, number] | undefined
 }) {
+  const platform = resolvePlatform(machine)
+  const buildLabel = buildInfoLabel(machine)
   return (
     <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
       <ChartCard title="CPU and memory" subtitle={historyLoading ? 'Loading history' : rangeLabel}>
@@ -86,8 +95,14 @@ export function OverviewTab({
       </ChartCard>
       <ChartCard title="System" className="xl:col-span-2">
         <div className="grid grid-cols-2 gap-x-8 gap-y-2 p-3 pt-0 text-xs md:grid-cols-4">
-          <Info label="Distribution" value={`${machine.os ?? '—'} ${machine.osVersion ?? ''}`} />
-          <Info label="Kernel" value={machine.kernel ?? '—'} />
+          <Info label="Platform" value={platformLabel(platform)} />
+          <Info label="Operating system" value={formatOsWithVersion(machine)} />
+          <Info
+            label={platform === 'windows' ? 'Build' : 'Kernel'}
+            value={
+              platform === 'windows' ? (buildLabel ?? '—') : (machine.kernel ?? buildLabel ?? '—')
+            }
+          />
           <Info label="Architecture" value={machine.architecture ?? '—'} />
           <Info label="First seen" value={formatDate(machine.firstSeenAt)} />
           <Info label="Boot ID" value={machine.bootId?.slice(0, 12) ?? '—'} mono />
@@ -112,6 +127,7 @@ export function OverviewTab({
 }
 
 export function HardwareTab({ machine }: { machine: MachineDetail }) {
+  const platform = resolvePlatform(machine)
   return (
     <div className="grid gap-2 md:grid-cols-2">
       <Card>
@@ -136,7 +152,14 @@ export function HardwareTab({ machine }: { machine: MachineDetail }) {
         <CardContent className="space-y-1.5 p-3 pt-1 text-xs">
           <Info label="Motherboard" value={joinHardware(machine.inventory?.hardware.motherboard)} />
           <Info label="BIOS" value={joinHardware(machine.inventory?.hardware.bios)} />
-          <Info label="Kernel" value={machine.kernel ?? '—'} />
+          <Info
+            label={platform === 'windows' ? 'OS build' : 'Kernel'}
+            value={
+              platform === 'windows'
+                ? (buildInfoLabel(machine) ?? machine.kernel ?? '—')
+                : (machine.kernel ?? '—')
+            }
+          />
           <Info label="Boot time" value={formatDate(machine.inventory?.system.bootTime)} />
           <Info label="Timezone" value={machine.inventory?.system.timezone ?? '—'} />
         </CardContent>
@@ -202,6 +225,7 @@ export function StorageTab({
   storageRows,
   diskRows,
   latest,
+  platform = 'linux',
   smoothing,
   smoothingStrength,
   customRangeValid,
@@ -211,6 +235,7 @@ export function StorageTab({
   storageRows: ChartRows
   diskRows: ChartRows
   latest: LatestTelemetryResponse | undefined
+  platform?: WebPlatform
   smoothing: boolean
   smoothingStrength: SmoothingStrength
   customRangeValid: boolean
@@ -253,19 +278,33 @@ export function StorageTab({
       </div>
       <Card className="mt-2">
         <CardHeader className="pb-1">
-          <CardTitle className="text-xs">Mounted filesystems</CardTitle>
+          <CardTitle className="text-xs">
+            {platform === 'windows' ? 'Filesystems and volumes' : 'Mounted filesystems'}
+          </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
           {latest?.filesystems.length ? (
             <Table
-              headers={['Mount', 'Device', 'Type', 'Used', 'Free', 'Capacity', '']}
+              headers={[
+                platform === 'windows' ? 'Volume' : 'Mount',
+                'Device',
+                'Type',
+                'Used',
+                'Free',
+                'Capacity',
+                '',
+              ]}
               rows={latest.filesystems.map((fs) => [
-                fs.mount,
+                fs.label ? `${fs.mount} (${fs.label})` : fs.mount,
                 fs.device,
                 fs.fsType,
                 formatBytes(fs.usedBytes),
                 formatBytes(fs.availableBytes),
-                <CapacityBar key={fs.mount} pct={(fs.usedBytes / fs.totalBytes) * 100} />,
+                fs.totalBytes > 0 ? (
+                  <CapacityBar key={fs.mount} pct={(fs.usedBytes / fs.totalBytes) * 100} />
+                ) : (
+                  '—'
+                ),
                 fs.readOnly ? (
                   <Badge key="ro" variant="outline">
                     read-only
@@ -277,15 +316,17 @@ export function StorageTab({
             />
           ) : (
             <EmptyState
-              title="No filesystem samples"
-              description="Filesystem capacity is collected every 30 seconds."
+              title={platform === 'windows' ? 'No volume samples' : 'No filesystem samples'}
+              description="Filesystem capacity is collected every 30 seconds where available."
             />
           )}
         </CardContent>
       </Card>
       <Card className="mt-2">
         <CardHeader className="pb-1">
-          <CardTitle className="text-xs">Block devices</CardTitle>
+          <CardTitle className="text-xs">
+            {platform === 'windows' ? 'Disks' : 'Block devices'}
+          </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
           {latest?.disks.length ? (
@@ -367,7 +408,9 @@ export function NetworkTab({
             <Table
               headers={['Interface', 'Classification', 'State', 'Speed', 'Addresses', 'Accounting']}
               rows={machine.interfaces.map((iface) => [
-                iface.name,
+                <span key={iface.id} title={iface.description ?? iface.name}>
+                  {iface.displayName || iface.name}
+                </span>,
                 <Badge key={iface.id} variant="secondary">
                   {iface.classification}
                 </Badge>,
@@ -417,7 +460,7 @@ export function NetworkTab({
                 'Rate',
               ]}
               rows={latest.network.map((iface) => [
-                iface.interface,
+                iface.displayName || iface.interface,
                 formatBytes(iface.rxBytes),
                 formatBytes(iface.txBytes),
                 formatNumber(iface.rxErrors),

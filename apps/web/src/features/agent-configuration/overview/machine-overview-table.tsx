@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { EmptyState } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { formatOsWithVersion, PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 import { formatTimestamp, StatusBadge } from '../shared'
 
 export function MachineOverviewTable({
@@ -40,7 +41,7 @@ export function MachineOverviewTable({
               </th>
             )}
             <th className="py-2">Machine</th>
-            <th className="py-2">Platform / agent</th>
+            <th className="py-2">OS / platform / agent</th>
             <th className="py-2">Ownership</th>
             <th className="py-2">Profile</th>
             <th className="py-2">Desired</th>
@@ -77,11 +78,31 @@ export function MachineOverviewTable({
                 </div>
               </td>
               <td className="py-2 pr-2 text-[11px] text-muted-foreground">
-                <div>
-                  {row.platform.os ?? 'Unknown OS'} · {row.platform.architecture ?? '—'}
+                <div className="flex items-center gap-1.5 text-foreground">
+                  <PlatformIcon
+                    platform={resolvePlatform({
+                      platform: row.platform.platform,
+                      os: row.platform.os,
+                    })}
+                    className="size-3.5 shrink-0"
+                  />
+                  <span>
+                    {formatOsWithVersion({
+                      platform: row.platform.platform,
+                      os: row.platform.os,
+                      architecture: row.platform.architecture,
+                    })}{' '}
+                    · {row.platform.architecture ?? '—'}
+                  </span>
                 </div>
                 <div>
-                  Agent {row.agentVersion ?? 'unknown'}
+                  {platformLabel(
+                    resolvePlatform({
+                      platform: row.platform.platform,
+                      os: row.platform.os,
+                    }),
+                  )}{' '}
+                  · Agent {row.agentVersion ?? 'unknown'}
                   {row.protocolVersion ? ` · protocol ${row.protocolVersion}` : ''}
                 </div>
               </td>

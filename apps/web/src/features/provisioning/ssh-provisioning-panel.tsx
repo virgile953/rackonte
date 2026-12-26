@@ -166,15 +166,29 @@ export function SshProvisioning() {
     setForm((current) => ({ ...current, [key]: value }))
   return (
     <div className="grid gap-3 lg:grid-cols-2">
+      <div className="lg:col-span-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+        <div className="font-medium">SSH provisioning supports Linux machines only</div>
+        <p className="mt-1 text-muted-foreground">
+          The restricted provisioner installs signed agents over SSH on Ubuntu/Debian Linux hosts
+          (amd64 or arm64). Windows machines cannot be provisioned over SSH and fail fast with{' '}
+          <code>unsupported_platform</code> / <code>manual_installation_required</code>; use Manual
+          enrollment → Windows for the PowerShell installer instead.
+        </p>
+      </div>
       <div className="lg:col-span-2">
         <ProvisioningKeysPanel />
       </div>
       <Card>
         <CardHeader>
-          <CardTitle>Provision a machine over SSH</CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle>Provision a machine over SSH</CardTitle>
+            <span className="rounded-full border px-2 py-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
+              Linux only
+            </span>
+          </div>
           <CardDescription>
             Queues a persistent job for the restricted provisioner. The server process never
-            performs SSH itself.
+            performs SSH itself. Ubuntu and Debian amd64/arm64 hosts are supported.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3">
@@ -402,8 +416,9 @@ export function SshProvisioning() {
           <DialogHeader>
             <DialogTitle>Queue provisioning job</DialogTitle>
             <DialogDescription>
-              This will install a signed agent, systemd unit and enrollment configuration on{' '}
-              {form.host} as {form.username}. The job is audited and idempotent.
+              This will install a signed Linux agent, systemd unit and enrollment configuration on{' '}
+              {form.host} as {form.username}. The job is audited and idempotent. SSH provisioning is
+              not available for Windows hosts.
             </DialogDescription>
           </DialogHeader>
           <div className="rounded-md bg-muted/40 p-3 text-[11px]">

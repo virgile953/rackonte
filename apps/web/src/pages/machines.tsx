@@ -25,6 +25,14 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { api, type MachineListResponse, queryKeys } from '@/lib/api'
+import {
+  formatOsWithVersion,
+  matchesPlatformFilter,
+  PlatformIcon,
+  platformFilterOptions,
+  platformLabel,
+  resolvePlatform,
+} from '@/lib/platform'
 import { rootRoute } from '@/routes/root'
 
 export const machinesRoute = createRoute({
@@ -43,6 +51,7 @@ function MachinesPage() {
   const [status, setStatus] = useState('all')
   const [category, setCategory] = useState('all')
   const [provider, setProvider] = useState('all')
+  const [platform, setPlatform] = useState('all')
   const [view, setView] = useState(
     () => localStorage.getItem('monitoring-machines-view') ?? 'table',
   )
@@ -59,10 +68,17 @@ function MachinesPage() {
       (status === 'all' || machine.status === status) &&
       (category === 'all' || machine.category === category) &&
       (provider === 'all' || machine.provider === provider) &&
+      matchesPlatformFilter(machine, platform) &&
       (!term ||
-        [machine.displayName, machine.hostname, machine.provider, ...machine.tags].some((value) =>
-          value?.toLowerCase().includes(term),
-        )),
+        [
+          machine.displayName,
+          machine.hostname,
+          machine.provider,
+          machine.os,
+          machine.osVersion,
+          platformLabel(resolvePlatform(machine)),
+          ...machine.tags,
+        ].some((value) => value?.toLowerCase().includes(term))),
   )
 
   function changeView(next: string) {
@@ -102,10 +118,22 @@ function MachinesPage() {
           <Input
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Search machines"
+            placeholder="Search machines, OS or tags"
             className="h-8 pl-7 text-xs"
           />
         </div>
+        <Select value={platform} onValueChange={setPlatform}>
+          <SelectTrigger className="h-8 w-36" aria-label="Filter by platform">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {platformFilterOptions().map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <Select value={status} onValueChange={setStatus}>
           <SelectTrigger className="h-8 w-32">
             <SelectValue />
@@ -182,6 +210,7 @@ function MachineTable({ machines }: { machines: MachineSummary[] }) {
           <tr>
             {[
               'Machine',
+              'OS',
               'Status',
               'Category',
               'Provider',
@@ -212,6 +241,18 @@ function MachineTable({ machines }: { machines: MachineSummary[] }) {
                 <div className="font-mono text-[10px] text-muted-foreground">
                   {machine.hostname}
                 </div>
+              </td>
+              <td className="px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <PlatformIcon
+                    platform={resolvePlatform(machine)}
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <span className="max-w-36 truncate">{formatOsWithVersion(machine)}</span>
+                </div>
+                {machine.architecture ? (
+                  <div className="text-[10px] text-muted-foreground">{machine.architecture}</div>
+                ) : null}
               </td>
               <td className="px-3 py-2">
                 <MachineStatusBadge

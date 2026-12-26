@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { api } from '@/lib/api'
+import { packageUpdatesSupportNote, resolvePlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 function riskVariant(risk: string): 'secondary' | 'warning' | 'destructive' | 'outline' {
@@ -53,7 +54,18 @@ export function OperationsPanel({
   const [action, setAction] = useState<MachineActionDTO | null>(null)
   const [target, setTarget] = useState('')
   const [confirm, setConfirm] = useState('')
-  const groups = [...new Set(machine.actions.map((item) => item.group))]
+  const platform = resolvePlatform(machine)
+  // Linux-only SSH, package and systemd controls are not presented for Windows.
+  // Capability and server authorization still govern the remaining actions.
+  const visibleActions = machine.actions.filter((item) => {
+    if (platform === 'windows') {
+      if (item.executor === 'ssh') return false
+      if (item.group === 'package') return false
+      if (item.id === 'agent.refresh_updates') return false
+    }
+    return true
+  })
+  const groups = [...new Set(visibleActions.map((item) => item.group))]
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -116,13 +128,20 @@ export function OperationsPanel({
         <CardHeader className="pb-2">
           <CardTitle className="text-xs">Controlled actions</CardTitle>
           <CardDescription>
-            Actions run only through approved SSH management or the authenticated agent. Destructive
-            actions suppress availability alerts for the operation window.
+            Actions run only through approved remote management or the authenticated agent.
+            Destructive actions suppress availability alerts for the operation window.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 p-3 pt-0">
           {!isAdmin ? (
             <p className="text-xs text-muted-foreground">Administrator access is required.</p>
+          ) : null}
+          {platform === 'windows' ? (
+            <p className="rounded-md border bg-muted/20 p-2 text-[11px] text-muted-foreground">
+              SSH management, OS package updates, service-manager and container actions are not
+              available for Windows machines. Only authenticated agent actions are shown.{' '}
+              {packageUpdatesSupportNote(platform)}
+            </p>
           ) : null}
           {groups.map((group) => (
             <div key={group}>
@@ -130,7 +149,7 @@ export function OperationsPanel({
                 {group}
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {machine.actions
+                {visibleActions
                   .filter((item) => item.group === group)
                   .map((item) => (
                     <Button
@@ -147,7 +166,7 @@ export function OperationsPanel({
               </div>
             </div>
           ))}
-          {!machine.actions.length ? (
+          {!visibleActions.length ? (
             <p className="text-xs text-muted-foreground">No actions are available.</p>
           ) : null}
         </CardContent>
@@ -222,7 +241,9 @@ export function OperationsPanel({
                 </Select>
                 {!targetOptions.length ? (
                   <p className="text-[10px] text-muted-foreground">
-                    Add an authorization in the Agent & SSH tab first.
+                    {platform === 'windows'
+                      ? 'Add an authorization in the Agent tab first.'
+                      : 'Add an authorization in the Agent & SSH tab first.'}
                   </p>
                 ) : null}
               </div>

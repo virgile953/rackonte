@@ -13,6 +13,13 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { api, queryKeys } from '@/lib/api'
+import {
+  formatOsWithVersion,
+  matchesPlatformFilter,
+  PlatformIcon,
+  platformLabel,
+  resolvePlatform,
+} from '@/lib/platform'
 import { useSessionQuery } from '@/lib/session'
 import { SettingsTabs } from '@/pages/settings/settings-layout'
 import { AgentConfigurationNav, ViewerNotice } from './nav'
@@ -42,6 +49,7 @@ export function SynchronizationPage() {
   const isAdmin = session.data?.user.role === 'admin'
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [platformFilter, setPlatformFilter] = useState('all')
   const [actionError, setActionError] = useState<string | null>(null)
 
   const overview = useQuery({
@@ -79,15 +87,27 @@ export function SynchronizationPage() {
     const needle = search.trim().toLowerCase()
     return (overview.data?.machines ?? [])
       .filter((machine) => matches(machine, filter))
+      .filter((machine) =>
+        matchesPlatformFilter(
+          { platform: machine.platform.platform, os: machine.platform.os },
+          platformFilter,
+        ),
+      )
       .filter(
         (machine) =>
           !needle ||
           machine.machineName.toLowerCase().includes(needle) ||
           machine.hostname.toLowerCase().includes(needle) ||
+          (machine.platform.os ?? '').toLowerCase().includes(needle) ||
+          platformLabel(
+            resolvePlatform({ platform: machine.platform.platform, os: machine.platform.os }),
+          )
+            .toLowerCase()
+            .includes(needle) ||
           (machine.profileName ?? '').toLowerCase().includes(needle),
       )
       .sort((left, right) => left.machineName.localeCompare(right.machineName))
-  }, [overview.data, search, filter])
+  }, [overview.data, search, filter, platformFilter])
 
   if (overview.isLoading) return <LoadingState />
   if (overview.error) {
@@ -138,10 +158,20 @@ export function SynchronizationPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Input
               className="h-8 w-48"
-              placeholder="Search machines or profiles"
+              placeholder="Search machines, OS or profiles"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
+            <select
+              aria-label="Filter by platform"
+              className="h-8 rounded-md border bg-background px-2 text-xs"
+              value={platformFilter}
+              onChange={(event) => setPlatformFilter(event.target.value)}
+            >
+              <option value="all">All platforms</option>
+              <option value="linux">Linux</option>
+              <option value="windows">Windows</option>
+            </select>
             <select
               className="h-8 rounded-md border bg-background px-2 text-xs"
               value={filter}
@@ -173,7 +203,7 @@ export function SynchronizationPage() {
                 <thead className="text-muted-foreground">
                   <tr className="border-b">
                     <th className="py-2 pr-3 font-medium">Machine</th>
-                    <th className="py-2 pr-3 font-medium">Platform / agent</th>
+                    <th className="py-2 pr-3 font-medium">OS / platform / agent</th>
                     <th className="py-2 pr-3 font-medium">Ownership / profile</th>
                     <th className="py-2 pr-3 font-medium">Desired</th>
                     <th className="py-2 pr-3 font-medium">Applied</th>
@@ -196,12 +226,31 @@ export function SynchronizationPage() {
                         <div className="text-muted-foreground">{machine.hostname}</div>
                       </td>
                       <td className="py-2 pr-3">
-                        <div>
-                          {machine.platform.os ?? 'Unknown'} ·{' '}
-                          {machine.platform.architecture ?? '—'}
+                        <div className="flex items-center gap-1.5">
+                          <PlatformIcon
+                            platform={resolvePlatform({
+                              platform: machine.platform.platform,
+                              os: machine.platform.os,
+                            })}
+                            className="size-3.5 shrink-0"
+                          />
+                          <span>
+                            {formatOsWithVersion({
+                              platform: machine.platform.platform,
+                              os: machine.platform.os,
+                              architecture: machine.platform.architecture,
+                            })}{' '}
+                            · {machine.platform.architecture ?? '—'}
+                          </span>
                         </div>
                         <div className="text-muted-foreground">
-                          {machine.agentVersion ?? 'unknown version'}
+                          {platformLabel(
+                            resolvePlatform({
+                              platform: machine.platform.platform,
+                              os: machine.platform.os,
+                            }),
+                          )}{' '}
+                          · {machine.agentVersion ?? 'unknown version'}
                           {!machine.supportsManagement && ' · no centralized config capability'}
                         </div>
                       </td>

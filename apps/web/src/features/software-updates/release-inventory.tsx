@@ -1,5 +1,6 @@
 import type {
   ArtifactDownloadDTO,
+  ReleaseDownloadTarget,
   SoftwareUpdateOverviewDTO,
   SoftwareUpdateReleaseDTO,
   UpdatePreferencesDTO,
@@ -28,6 +29,13 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { api, queryKeys } from '@/lib/api'
+import {
+  artifactKey,
+  normalizePlatform,
+  PlatformIcon,
+  platformLabel,
+  type WebPlatform,
+} from '@/lib/platform'
 import { useSoftwareUpdateActions } from './mutations'
 import { ReleaseMarkdown } from './release-markdown'
 import { DownloadStatusBadge, UpdateStatusBadge } from './update-status-badge'
@@ -41,6 +49,7 @@ export function ReleaseInventory({
 }) {
   const actions = useSoftwareUpdateActions()
   const [componentFilter, setComponentFilter] = useState<'all' | 'server' | 'agent'>('all')
+  const [platformFilter, setPlatformFilter] = useState<'all' | 'linux' | 'windows'>('all')
   const [versionSearch, setVersionSearch] = useState('')
   const [selectedRelease, setSelectedRelease] = useState<SoftwareUpdateReleaseDTO | null>(null)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
@@ -54,15 +63,24 @@ export function ReleaseInventory({
     return data.releases.filter((release) => {
       if (componentFilter !== 'all' && release.component !== componentFilter) return false
       if (
+        platformFilter !== 'all' &&
+        !release.platforms.includes(platformFilter) &&
+        !release.artifacts.some(
+          (artifact) => (normalizePlatform(artifact.platform) ?? 'linux') === platformFilter,
+        )
+      ) {
+        return false
+      }
+      if (
         term &&
-        !`${release.version} ${release.notes ?? ''} ${release.sourceName}`
+        !`${release.version} ${release.notes ?? ''} ${release.sourceName} ${release.platforms.join(' ')} ${release.artifacts.map((item) => `${item.platform}/${item.architecture} ${item.artifactName}`).join(' ')}`
           .toLowerCase()
           .includes(term)
       )
         return false
       return true
     })
-  }, [data.releases, componentFilter, versionSearch])
+  }, [data.releases, componentFilter, platformFilter, versionSearch])
 
   const currentSelected = selectedRelease
     ? (data.releases.find((release) => release.id === selectedRelease.id) ?? selectedRelease)
@@ -123,6 +141,22 @@ export function ReleaseInventory({
                 </SelectContent>
               </Select>
             </div>
+            <div className="min-w-[140px]">
+              <Label className="text-[10px]">Platform</Label>
+              <Select
+                value={platformFilter}
+                onValueChange={(value) => setPlatformFilter(value as typeof platformFilter)}
+              >
+                <SelectTrigger className="h-8 text-xs" aria-label="Platform filter">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All platforms</SelectItem>
+                  <SelectItem value="linux">Linux</SelectItem>
+                  <SelectItem value="windows">Windows</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <div className="min-w-[180px] flex-1">
               <Label htmlFor="release-search" className="text-[10px]">
                 Search releases
@@ -152,6 +186,7 @@ export function ReleaseInventory({
                     <th className="px-2 py-2">Channel</th>
                     <th className="px-2 py-2">Published</th>
                     <th className="px-2 py-2">Source</th>
+                    <th className="px-2 py-2">Platforms</th>
                     <th className="px-2 py-2">Architectures</th>
                     <th className="px-2 py-2">Download / cache</th>
                     <th className="px-2 py-2">Verification</th>
@@ -182,19 +217,47 @@ export function ReleaseInventory({
                             {release.sourceRevision ?? 'unknown revision'}
                           </div>
                         </td>
+                        <td className="px-2 py-2 text-[11px]">
+                          <div className="flex flex-wrap gap-1">
+                            {release.platforms.map((item) => {
+                              const platform: WebPlatform = normalizePlatform(item) ?? 'unknown'
+                              return (
+                                <Badge key={item} variant="outline">
+                                  <PlatformIcon platform={platform} className="size-3" />{' '}
+                                  {platformLabel(platform)}
+                                </Badge>
+                              )
+                            })}
+                          </div>
+                        </td>
                         <td className="px-2 py-2 font-mono text-[11px]">
-                          {release.architectures.join(', ')} · {formatBytes(size)}
+                          <div>
+                            {release.artifacts
+                              .map((item) =>
+                                artifactKey(
+                                  normalizePlatform(item.platform) ?? 'linux',
+                                  item.architecture,
+                                ),
+                              )
+                              .join(', ') || release.architectures.join(', ')}
+                          </div>
+                          <div className="text-[10px] text-muted-foreground">
+                            {release.architectures.join(', ')} · {formatBytes(size)}
+                          </div>
                         </td>
                         <td className="px-2 py-2">
                           <div className="flex flex-wrap gap-1">
-                            {release.artifacts.map((artifact) => (
-                              <span
-                                key={artifact.id}
-                                title={`${artifact.architecture}: ${artifact.status}`}
-                              >
-                                <DownloadStatusBadge status={artifact.status} />
-                              </span>
-                            ))}
+                            {release.artifacts.map((artifact) => {
+                              const key = artifactKey(
+                                normalizePlatform(artifact.platform) ?? 'linux',
+                                artifact.architecture,
+                              )
+                              return (
+                                <span key={artifact.id} title={`${key}: ${artifact.status}`}>
+                                  <DownloadStatusBadge status={artifact.status} />
+                                </span>
+                              )
+                            })}
                           </div>
                           <div className="mt-1 text-[10px] text-muted-foreground">
                             {ready} ready · {failed} failed
@@ -294,7 +357,12 @@ function ReleaseDetails({
       </DialogHeader>
       <div className="space-y-3 text-xs">
         <div className="grid gap-2 sm:grid-cols-3">
-          <Field label="Platforms" value={release.platforms.join(', ')} />
+          <Field
+            label="Platforms"
+            value={release.platforms
+              .map((item) => platformLabel(normalizePlatform(item) ?? 'unknown'))
+              .join(', ')}
+          />
           <Field label="Architectures" value={release.architectures.join(', ')} />
           <Field label="Minimum server" value={release.minimumServerVersion ?? '—'} />
           <Field
@@ -386,9 +454,13 @@ function ReleaseAcquisition({
   actions: ReturnType<typeof useSoftwareUpdateActions>
   preferences?: UpdatePreferencesDTO
 }) {
-  const [architectures, setArchitectures] = useState<Array<'amd64' | 'arm64'>>([
-    ...release.architectures,
-  ])
+  const artifactTarget = (artifact: ArtifactDownloadDTO): ReleaseDownloadTarget => ({
+    platform: normalizePlatform(artifact.platform) === 'windows' ? 'windows' : 'linux',
+    architecture: artifact.architecture === 'arm64' ? 'arm64' : 'amd64',
+  })
+  const [targets, setTargets] = useState<ReleaseDownloadTarget[]>(() =>
+    release.artifacts.map(artifactTarget),
+  )
   const [confirming, setConfirming] = useState(false)
   const releaseKey = `${release.component}:${release.version}`
   const skipped = preferences?.skippedReleases.includes(releaseKey) ?? false
@@ -396,8 +468,22 @@ function ReleaseAcquisition({
   const reminderActive = Boolean(reminderAt && reminderAt > Date.now())
   const ready = release.artifacts.filter((artifact) => artifact.status === 'ready')
   const failed = release.artifacts.filter((artifact) => artifact.status === 'failed')
+  const targetKey = (target: ReleaseDownloadTarget) =>
+    artifactKey(target.platform, target.architecture)
+  const isSelected = (target: ReleaseDownloadTarget) =>
+    targets.some((item) => targetKey(item) === targetKey(target))
+  const toggleTarget = (target: ReleaseDownloadTarget, checked: boolean) => {
+    const key = targetKey(target)
+    setTargets((current) =>
+      checked
+        ? current.some((item) => targetKey(item) === key)
+          ? current
+          : [...current, target]
+        : current.filter((item) => targetKey(item) !== key),
+    )
+  }
   const totalBytes = release.artifacts
-    .filter((artifact) => architectures.includes(artifact.architecture as 'amd64' | 'arm64'))
+    .filter((artifact) => isSelected(artifactTarget(artifact)))
     .reduce((sum, artifact) => sum + artifact.sizeBytes, 0)
   return (
     <div className="rounded-md border p-2.5">
@@ -458,26 +544,27 @@ function ReleaseAcquisition({
         </p>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px]">
-        {release.artifacts.map((artifact) => (
-          <label
-            key={artifact.architecture}
-            className="flex items-center gap-1.5"
-            title={artifact.status}
-          >
-            <input
-              type="checkbox"
-              checked={architectures.includes(artifact.architecture as 'amd64' | 'arm64')}
-              onChange={(event) =>
-                setArchitectures((current) =>
-                  event.target.checked
-                    ? [...new Set([...current, artifact.architecture as 'amd64' | 'arm64'])]
-                    : current.filter((item) => item !== artifact.architecture),
-                )
-              }
-            />
-            {artifact.architecture} · {formatBytes(artifact.sizeBytes)} · {artifact.status}
-          </label>
-        ))}
+        {release.artifacts.map((artifact) => {
+          const target = artifactTarget(artifact)
+          const platform: WebPlatform = target.platform
+          return (
+            <label
+              key={artifact.id}
+              className="flex items-center gap-1.5"
+              title={`${targetKey(target)}: ${artifact.status}`}
+            >
+              <input
+                type="checkbox"
+                aria-label={`${platformLabel(platform)} ${target.architecture}`}
+                checked={isSelected(target)}
+                onChange={(event) => toggleTarget(target, event.target.checked)}
+              />
+              <PlatformIcon platform={platform} className="size-3" />
+              {platformLabel(platform)} {target.architecture} · {formatBytes(artifact.sizeBytes)} ·{' '}
+              {artifact.status}
+            </label>
+          )
+        })}
       </div>
       {confirming ? (
         <div
@@ -491,19 +578,38 @@ function ReleaseAcquisition({
               : 'Downloading this release will not install it.'}
           </p>
           <p className="mt-0.5 text-muted-foreground">
-            {formatBytes(totalBytes)} · {architectures.join(', ')} · artifacts will be downloaded,
-            checksum-verified and cached only for later reviewed actions.
+            {formatBytes(totalBytes)} ·{' '}
+            {targets
+              .map((target) => `${platformLabel(target.platform)} ${target.architecture}`)
+              .join(', ')}{' '}
+            · artifacts will be downloaded, checksum-verified and cached only for later reviewed
+            actions.
           </p>
           <div className="mt-2 flex gap-2">
             <Button
               size="sm"
               disabled={actions.downloadRelease.isPending}
               onClick={() => {
-                actions.downloadRelease.mutate({
-                  component: release.component,
-                  version: release.version,
-                  architectures,
-                })
+                const linuxOnly = targets.every((target) => target.platform === 'linux')
+                actions.downloadRelease.mutate(
+                  linuxOnly
+                    ? {
+                        component: release.component,
+                        version: release.version,
+                        architectures: [
+                          ...new Set(
+                            targets.map((target) =>
+                              target.architecture === 'arm64' ? 'arm64' : 'amd64',
+                            ),
+                          ),
+                        ],
+                      }
+                    : {
+                        component: release.component,
+                        version: release.version,
+                        targets,
+                      },
+                )
                 setConfirming(false)
               }}
             >
@@ -519,10 +625,7 @@ function ReleaseAcquisition({
           <Button
             size="sm"
             disabled={
-              !isAdmin ||
-              demoMode ||
-              architectures.length === 0 ||
-              actions.downloadRelease.isPending
+              !isAdmin || demoMode || targets.length === 0 || actions.downloadRelease.isPending
             }
             onClick={() => setConfirming(true)}
           >
@@ -589,7 +692,17 @@ function ArtifactCard({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="font-mono text-[11px]">{artifact.artifactName}</span>
+            <Badge variant="outline">
+              <PlatformIcon
+                platform={normalizePlatform(artifact.platform) ?? 'unknown'}
+                className="size-3"
+              />{' '}
+              {artifact.platform ?? 'linux'}
+            </Badge>
             <Badge variant="outline">{artifact.architecture}</Badge>
+            <Badge variant="secondary" className="font-mono">
+              {artifactKey(normalizePlatform(artifact.platform) ?? 'linux', artifact.architecture)}
+            </Badge>
             <DownloadStatusBadge status={artifact.status} />
             {artifact.operatorSupplied ? (
               <Badge variant="secondary">Operator-supplied · read-only</Badge>

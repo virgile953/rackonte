@@ -44,6 +44,17 @@ import { useMachineTab, useTimeRangePreference } from '@/hooks/use-machine-prefe
 import { api, type HistoryResponse, type LatestTelemetryResponse, queryKeys } from '@/lib/api'
 import { detailSmoothingEnabled } from '@/lib/chart-preferences'
 import { isMachineTab } from '@/lib/machine-preferences'
+import {
+  canSelfUninstallAgent,
+  dockerEmptyDescription,
+  formatOsWithVersion,
+  memorySwapLabel,
+  resolvePlatform,
+  serviceColumnLabels,
+  serviceEmptyTitle,
+  serviceInventoryDescription,
+  uninstallScopeDescription,
+} from '@/lib/platform'
 import { useSessionQuery } from '@/lib/session'
 import { AgentManagementPanel } from '@/pages/machine-management'
 import { OperationsPanel } from '@/pages/machine-operations'
@@ -159,6 +170,11 @@ function MachineDetailPage() {
   const machine = detail.data as MachineDetail
 
   const current = latest.data?.snapshot ?? null
+  const platform = resolvePlatform(machine)
+  const serviceLabels = serviceColumnLabels(platform)
+  const hasLoadSample = Boolean(
+    current && (current.load1 !== null || current.load5 !== null || current.load15 !== null),
+  )
   const statusStale = machine.lastObservationAt
     ? Date.now() - machine.lastObservationAt > 45_000
     : true
@@ -182,9 +198,7 @@ function MachineDetailPage() {
     await queryClient.invalidateQueries({ queryKey: queryKeys.machines })
   }
 
-  const canSelfUninstall =
-    (machine.capabilities ?? []).includes('commands') &&
-    (machine.capabilities ?? []).includes('self-uninstall')
+  const canSelfUninstall = canSelfUninstallAgent(machine.capabilities ?? [])
 
   async function deleteMachine(force: boolean) {
     setDeleting(true)
@@ -270,7 +284,7 @@ function MachineDetailPage() {
               ['services', 'Services'],
               ['operations', 'Operations'],
               ['configuration', 'Configuration'],
-              ['agent', 'Agent & SSH'],
+              ['agent', platform === 'windows' ? 'Agent' : 'Agent & SSH'],
               ['events', 'Events'],
               ['settings', 'Settings'],
             ] as const
@@ -346,9 +360,11 @@ function MachineDetailPage() {
                 <Info
                   label="Load 1 / 5 / 15"
                   value={
-                    current
+                    hasLoadSample && current
                       ? `${current.load1?.toFixed(2) ?? '—'} / ${current.load5?.toFixed(2) ?? '—'} / ${current.load15?.toFixed(2) ?? '—'}`
-                      : '—'
+                      : platform === 'windows'
+                        ? 'Not reported on Windows'
+                        : '—'
                   }
                 />
                 <Info
@@ -359,14 +375,16 @@ function MachineDetailPage() {
                       : '—'
                   }
                 />
-                <Info
-                  label="I/O wait / steal"
-                  value={
-                    current
-                      ? `${formatPercent(current.cpuIowaitPct)} / ${formatPercent(current.cpuStealPct)}`
-                      : '—'
-                  }
-                />
+                {platform !== 'windows' ? (
+                  <Info
+                    label="I/O wait / steal"
+                    value={
+                      current
+                        ? `${formatPercent(current.cpuIowaitPct)} / ${formatPercent(current.cpuStealPct)}`
+                        : '—'
+                    }
+                  />
+                ) : null}
               </CardContent>
             </Card>
             <Card>
@@ -383,11 +401,34 @@ function MachineDetailPage() {
                   value={formatBytes(current?.memoryUsedBytes ?? machine.memoryUsedBytes)}
                 />
                 <Info label="Available" value={formatBytes(current?.memoryAvailableBytes)} />
-                <Info label="Cached" value={formatBytes(current?.memoryCachedBytes)} />
                 <Info
-                  label="Swap used"
-                  value={`${formatBytes(current?.swapUsedBytes)} / ${formatBytes(current?.swapTotalBytes)}`}
+                  label={platform === 'windows' ? 'Cached' : 'Cached / buffers'}
+                  value={
+                    current?.memoryCachedBytes !== null && current?.memoryCachedBytes !== undefined
+                      ? formatBytes(current.memoryCachedBytes)
+                      : '—'
+                  }
                 />
+                <Info
+                  label={memorySwapLabel(platform)}
+                  value={
+                    platform === 'windows' &&
+                    (current?.swapTotalBytes ?? 0) === 0 &&
+                    (current?.swapUsedBytes ?? 0) === 0
+                      ? 'Not reported'
+                      : `${formatBytes(current?.swapUsedBytes)} / ${formatBytes(current?.swapTotalBytes)}`
+                  }
+                />
+                {platform === 'windows' &&
+                current?.memoryCommitUsedBytes !== null &&
+                current?.memoryCommitUsedBytes !== undefined &&
+                current?.memoryCommitLimitBytes !== null &&
+                current?.memoryCommitLimitBytes !== undefined ? (
+                  <Info
+                    label="Commit"
+                    value={`${formatBytes(current.memoryCommitUsedBytes)} / ${formatBytes(current.memoryCommitLimitBytes)}`}
+                  />
+                ) : null}
               </CardContent>
             </Card>
             <Card>
@@ -437,7 +478,11 @@ function MachineDetailPage() {
         </TabsContent>
 
         <TabsContent value="processes">
-          <MachineProcesses machineId={machineId} machineStatus={machine.status} />
+          <MachineProcesses
+            machineId={machineId}
+            machineStatus={machine.status}
+            platform={platform}
+          />
         </TabsContent>
 
         <TabsContent value="storage">
@@ -445,6 +490,7 @@ function MachineDetailPage() {
             storageRows={storageRows}
             diskRows={diskRows}
             latest={latest.data}
+            platform={platform}
             smoothing={storageSmoothing}
             smoothingStrength={chartPreferences.strength}
             customRangeValid={customRangeValid}
@@ -514,7 +560,7 @@ function MachineDetailPage() {
               ) : (
                 <EmptyState
                   title="No containers reported"
-                  description="Docker monitoring is optional and requires a scoped Docker socket proxy on the agent host."
+                  description={dockerEmptyDescription(platform)}
                 />
               )}
             </CardContent>
@@ -526,16 +572,21 @@ function MachineDetailPage() {
             <CardContent className="p-0">
               {machine.services.length ? (
                 <Table
-                  headers={['Service', 'Description', 'Load', 'Active', 'Substate', 'Failed']}
-                  rows={machine.services.map((service) => [
-                    <span key={service.name} className="font-mono text-[10px]">
-                      {service.name}
-                    </span>,
-                    service.description ?? '—',
-                    service.loadState,
-                    service.activeState,
-                    service.subState,
-                    service.failed ? (
+                  headers={
+                    platform === 'windows'
+                      ? ['Service', 'Description', 'State', 'Details', 'Startup type', 'Failed']
+                      : [
+                          'Service',
+                          'Description',
+                          serviceLabels.load,
+                          serviceLabels.active,
+                          serviceLabels.subState,
+                          serviceLabels.unitFile,
+                          'Failed',
+                        ]
+                  }
+                  rows={machine.services.map((service) => {
+                    const failed = service.failed ? (
                       <Badge key="failed" variant="destructive">
                         failed
                       </Badge>
@@ -543,13 +594,35 @@ function MachineDetailPage() {
                       <Badge key="ok" variant="outline">
                         no
                       </Badge>
-                    ),
-                  ])}
+                    )
+                    return platform === 'windows'
+                      ? [
+                          <span key={service.name} className="font-mono text-[10px]">
+                            {service.name}
+                          </span>,
+                          service.description ?? '—',
+                          service.activeState,
+                          service.subState,
+                          service.unitFileState ?? '—',
+                          failed,
+                        ]
+                      : [
+                          <span key={service.name} className="font-mono text-[10px]">
+                            {service.name}
+                          </span>,
+                          service.description ?? '—',
+                          service.loadState,
+                          service.activeState,
+                          service.subState,
+                          service.unitFileState ?? '—',
+                          failed,
+                        ]
+                  })}
                 />
               ) : (
                 <EmptyState
-                  title="No systemd services reported"
-                  description="Service inventory is collected every 30 seconds where systemd is available."
+                  title={serviceEmptyTitle(platform)}
+                  description={serviceInventoryDescription(platform)}
                 />
               )}
             </CardContent>
@@ -623,22 +696,24 @@ function MachineDetailPage() {
             <DialogDescription>
               This permanently deletes {machine.displayName} ({machine.hostname}) and all of its
               telemetry, history, incidents, credentials, operations, and configuration from this
-              server. This cannot be undone.
+              server. This cannot be undone. Deleting the machine record is separate from
+              uninstalling the agent software on the host.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
             {canSelfUninstall ? (
               <p className="text-xs text-muted-foreground">
-                The agent will be asked to uninstall itself from the host, including its systemd
-                service, binary, helper, configuration, and local data.
+                {uninstallScopeDescription(platform)} If you only want to remove this machine from
+                Rackonte while keeping the agent installed, choose “Delete locally only”.
               </p>
             ) : (
               <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]">
                 <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
                 <span>
                   This agent has not reported self-uninstall support. It may be offline, older, or
-                  locally restricted. Removing it locally deletes the database record and history
-                  but leaves the agent installed on the host.
+                  locally restricted. Deleting the record removes this machine and its history from
+                  Rackonte but leaves the agent installed on the host. Uninstall the agent locally
+                  on {formatOsWithVersion(machine)} if needed.
                 </span>
               </div>
             )}

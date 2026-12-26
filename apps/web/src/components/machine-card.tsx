@@ -17,6 +17,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { useChartPreferences } from '@/hooks/use-chart-preferences'
 import { useLiveTelemetry } from '@/hooks/use-live'
 import { cardSmoothingEnabled } from '@/lib/chart-preferences'
+import { formatOsWithVersion, PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
 import { mergeSparklinePoints } from '@/lib/sparkline'
 import { cn } from '@/lib/utils'
 
@@ -40,6 +41,7 @@ export function MachineCard({ machine }: { machine: MachineSummary }) {
   const liveNet = live.length ? live[live.length - 1] : null
   const rx = liveNet?.netRx ?? machine.netRxBps
   const tx = liveNet?.netTx ?? machine.netTxBps
+  const platform = resolvePlatform(machine)
   return (
     <Card
       className={cn(
@@ -54,6 +56,12 @@ export function MachineCard({ machine }: { machine: MachineSummary }) {
               <div className="flex items-center gap-1.5">
                 <StatusDot status={machine.status} />
                 <span className="truncate text-sm font-medium">{machine.displayName}</span>
+                <span
+                  className="inline-flex shrink-0 items-center text-muted-foreground"
+                  title={platformLabel(platform)}
+                >
+                  <PlatformIcon platform={platform} className="size-3.5" />
+                </span>
                 {machine.activeIncidents > 0 ? (
                   <span className="inline-flex items-center gap-0.5 text-[10px] text-destructive">
                     <AlertTriangleIcon className="size-3" /> {machine.activeIncidents}
@@ -63,6 +71,7 @@ export function MachineCard({ machine }: { machine: MachineSummary }) {
               <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
                 {machine.hostname}
                 {machine.provider ? ` · ${machine.provider}` : ''}
+                {machine.os ? ` · ${formatOsWithVersion(machine)}` : ''}
                 {machine.architecture ? ` · ${machine.architecture}` : ''}
               </div>
             </div>

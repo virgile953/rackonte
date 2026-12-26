@@ -24,6 +24,7 @@ import { ACTIVE_STATUSES, sourceUnavailableReason } from '@/features/speedtests/
 import { SpeedtestAdvancedOptions } from '@/features/speedtests/start-dialog-options'
 import { validateSpeedtestStart } from '@/features/speedtests/start-validation'
 import { api, type MachineListResponse, queryKeys } from '@/lib/api'
+import { iperf3BinName, resolvePlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 export function SpeedtestStartDialog({
@@ -305,8 +306,12 @@ export function SpeedtestStartDialog({
 
         <p className="text-[10px] text-muted-foreground">
           External servers are shared infrastructure and may rate-limit repeated runs. The source
-          agent needs the <code className="rounded bg-black/10 px-1">iperf3</code> binary installed.
-          UDP requires a configured bitrate and never runs at maximum bandwidth.
+          agent needs the{' '}
+          <code className="rounded bg-black/10 px-1">
+            {iperf3BinName(resolvePlatform(source ?? machine))}
+          </code>{' '}
+          binary installed; Rackonte never downloads it automatically. UDP requires a configured
+          bitrate and never runs at maximum bandwidth.
         </p>
 
         <div>

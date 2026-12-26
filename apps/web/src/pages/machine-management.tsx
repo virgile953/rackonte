@@ -35,6 +35,14 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { HostDiscoveryStatus, useProvisioningOptions } from '@/features/provisioning/host-discovery'
 import { api, type MachineListResponse, queryKeys, type ScannedHostKey } from '@/lib/api'
+import {
+  agentUpdateRequirementNote,
+  hasAgentUpdateTransport,
+  hasCapability,
+  PlatformIcon,
+  platformLabel,
+  resolvePlatform,
+} from '@/lib/platform'
 
 const CUSTOM_HOST = '__custom_host__'
 
@@ -48,6 +56,13 @@ export function AgentManagementPanel({
   onChanged: () => void
 }) {
   const releases = machine.availableAgentReleases
+  const platform = resolvePlatform(machine)
+  const isWindows = platform === 'windows'
+  const updateTransportReady = isWindows
+    ? machine.management.enabled &&
+      machine.status === 'online' &&
+      hasAgentUpdateTransport(machine.capabilities)
+    : machine.management.enabled && machine.management.hostKeyApproved
   const [releaseId, setReleaseId] = useState(
     machine.latestAgentRelease?.id ?? releases[0]?.id ?? '',
   )
@@ -62,20 +77,45 @@ export function AgentManagementPanel({
         previousReleaseId: previousRelease?.id ?? null,
       }),
     onSuccess: () => {
-      toast.success('Agent update queued')
+      toast.success(
+        isWindows ? 'Signed Windows agent update request queued' : 'Agent update queued',
+      )
       onChanged()
     },
     onError: (error) => toast.error(error.message),
   })
 
+  const updateDisabledReason = !isAdmin
+    ? 'Administrator access is required'
+    : !releaseId
+      ? 'No compatible release is available for this machine'
+      : isWindows
+        ? !machine.management.enabled
+          ? 'Enable remote management below before updating'
+          : machine.status !== 'online'
+            ? 'Agent must be online before updating'
+            : updateTransportReady
+              ? null
+              : agentUpdateRequirementNote('windows')
+        : !machine.management.enabled
+          ? 'Enable remote management below before updating'
+          : !machine.management.hostKeyApproved
+            ? 'Approve the SSH host key below before updating'
+            : null
+  const updateDisabled = Boolean(updateDisabledReason)
+
   return (
     <div className="grid gap-2 xl:grid-cols-2">
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="text-xs">Agent lifecycle</CardTitle>
+          <CardTitle className="flex items-center gap-1.5 text-xs">
+            <PlatformIcon platform={platform} className="size-3.5" /> Agent lifecycle ·{' '}
+            {platformLabel(platform)}
+          </CardTitle>
           <CardDescription>
-            Updates verify checksum, architecture and protocol, then require a new authenticated
-            session and fresh telemetry. Failure attempts rollback to the retained binary.
+            {isWindows
+              ? 'Signed Windows updates are verified by the agent and updater helper, then require a new authenticated session and fresh telemetry.'
+              : 'Updates verify checksum, architecture and protocol, then require a new authenticated session and fresh telemetry. Failure attempts rollback to the retained binary.'}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 p-3 pt-0 text-xs">
@@ -98,7 +138,9 @@ export function AgentManagementPanel({
               <SelectContent>
                 {releases.map((release) => (
                   <SelectItem key={release.id} value={release.id}>
-                    {release.version} · {release.arch} · protocol {release.protocolVersion}
+                    {release.version} ·{' '}
+                    {platformLabel(resolvePlatform({ platform: release.platform }))} {release.arch}{' '}
+                    · protocol {release.protocolVersion}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -107,12 +149,8 @@ export function AgentManagementPanel({
           <div className="flex flex-wrap gap-1.5">
             <Button
               size="sm"
-              disabled={
-                !isAdmin ||
-                !releaseId ||
-                !machine.management.enabled ||
-                !machine.management.hostKeyApproved
-              }
+              disabled={updateDisabled}
+              title={updateDisabledReason ?? undefined}
               onClick={() => update.mutate('agent.update')}
             >
               <RefreshCwIcon /> Update
@@ -120,12 +158,8 @@ export function AgentManagementPanel({
             <Button
               size="sm"
               variant="outline"
-              disabled={
-                !isAdmin ||
-                !releaseId ||
-                !machine.management.enabled ||
-                !machine.management.hostKeyApproved
-              }
+              disabled={updateDisabled}
+              title={updateDisabledReason ?? undefined}
               onClick={() => update.mutate('agent.reinstall')}
             >
               Reinstall
@@ -133,29 +167,120 @@ export function AgentManagementPanel({
             <Button
               size="sm"
               variant="outline"
-              disabled={
-                !isAdmin ||
-                !previousRelease?.id ||
-                !machine.management.hostKeyApproved ||
-                !machine.management.enabled
+              disabled={updateDisabled || !previousRelease?.id}
+              title={
+                updateDisabledReason ??
+                (!previousRelease?.id ? 'No verified previous release is retained' : undefined)
               }
               onClick={() => update.mutate('agent.rollback')}
             >
               Roll back
             </Button>
           </div>
-          {!machine.management.hostKeyApproved ? (
+          {isWindows && updateTransportReady ? (
             <p className="text-[10px] text-muted-foreground">
-              Approve the SSH host key below before updating.
+              The agent reports <code>agent_update.v1</code> and <code>commands</code>. Updates are
+              delivered through the authenticated agent connection and updater helper; SSH host-key
+              approval is not used.
             </p>
+          ) : null}
+          {isWindows && !updateTransportReady ? (
+            <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[10px]">
+              {agentUpdateRequirementNote('windows')} Reinstall or update using Agent deployments →
+              Manual enrollment → Windows when remote updates are unavailable.
+            </p>
+          ) : null}
+          {!isWindows && updateDisabledReason ? (
+            <p className="text-[10px] text-muted-foreground">{updateDisabledReason}.</p>
           ) : null}
         </CardContent>
       </Card>
 
-      <ManagementForm machine={machine} isAdmin={isAdmin} onChanged={onChanged} />
-      <AuthorizationsCard machine={machine} isAdmin={isAdmin} onChanged={onChanged} />
+      {isWindows ? (
+        <WindowsManagementCard machine={machine} />
+      ) : (
+        <ManagementForm machine={machine} isAdmin={isAdmin} onChanged={onChanged} />
+      )}
+      {isWindows ? (
+        <WindowsAuthorizationsCard machine={machine} />
+      ) : (
+        <AuthorizationsCard machine={machine} isAdmin={isAdmin} onChanged={onChanged} />
+      )}
       <WolCard machine={machine} isAdmin={isAdmin} onChanged={onChanged} />
     </div>
+  )
+}
+
+function WindowsManagementCard({ machine }: { machine: MachineDetail }) {
+  const capabilities = machine.capabilities ?? []
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-xs">Remote management</CardTitle>
+        <CardDescription>
+          Windows agents connect outbound and authenticate with their machine credential. SSH remote
+          management and SSH provisioning are Linux-only; the server rejects SSH management requests
+          for Windows with <code>unsupported_platform</code>.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2 p-3 pt-0 text-xs">
+        <p className="text-muted-foreground">
+          Local service control, installer upgrades and diagnostics run on the Windows host (for
+          example PowerShell as Administrator or <code>monitoring-agent.exe doctor</code>).
+        </p>
+        <div className="flex flex-wrap gap-1.5 text-[10px]">
+          <Badge variant={hasCapability(capabilities, 'commands') ? 'success' : 'outline'}>
+            commands {hasCapability(capabilities, 'commands') ? 'advertised' : 'not advertised'}
+          </Badge>
+          <Badge variant={hasCapability(capabilities, 'agent_update.v1') ? 'success' : 'outline'}>
+            agent_update.v1{' '}
+            {hasCapability(capabilities, 'agent_update.v1') ? 'advertised' : 'not advertised'}
+          </Badge>
+          <Badge variant={hasCapability(capabilities, 'self-uninstall') ? 'success' : 'outline'}>
+            self-uninstall{' '}
+            {hasCapability(capabilities, 'self-uninstall') ? 'advertised' : 'not advertised'}
+          </Badge>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {Object.entries(machine.management.capabilities)
+            .slice(0, 12)
+            .map(([key, value]) => (
+              <span key={key} className="rounded border px-1 py-0.5 font-mono text-[9px]">
+                {key}={String(value)}
+              </span>
+            ))}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function WindowsAuthorizationsCard({ machine }: { machine: MachineDetail }) {
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-xs">Action allowlist</CardTitle>
+        <CardDescription>
+          Service, container and backup SSH action targets are Linux-only and are not used on
+          Windows machines.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-1 p-3 pt-0 text-xs">
+        <p className="text-[10px] text-muted-foreground">
+          Windows services are reported read-only through the Service Control Manager; arbitrary
+          service start/stop, container or backup shell actions are not exposed for this machine.
+        </p>
+        {machine.authorizations.length ? (
+          <div className="flex flex-wrap gap-1">
+            {machine.authorizations.map((auth) => (
+              <Badge key={auth.id} variant="outline">
+                {auth.kind}:{auth.target}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   )
 }
 

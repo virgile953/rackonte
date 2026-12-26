@@ -34,6 +34,12 @@ import { SpeedtestStartDialog } from '@/features/speedtests/start-dialog'
 import { useLiveSpeedtest } from '@/hooks/use-live'
 import { api, queryKeys } from '@/lib/api'
 import { writeMachineTab } from '@/lib/machine-preferences'
+import {
+  formatOsWithVersion,
+  iperf3InstallGuidance,
+  PlatformIcon,
+  resolvePlatform,
+} from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 export function SpeedtestPanel({ machine, isAdmin }: { machine: MachineDetail; isAdmin: boolean }) {
@@ -98,9 +104,12 @@ export function SpeedtestPanel({ machine, isAdmin }: { machine: MachineDetail; i
   const activeTest = isActive(displayed)
   const phase = displayed?.phase ?? 'queued'
   const phaseIndex = LIVE_PHASES.indexOf(phase)
+  const platform = resolvePlatform(machine)
   const iperf3Missing = Boolean(
     displayed?.error &&
-      /iperf3[^\n]*(not installed|not found|install iperf3)/i.test(displayed.error),
+      /iperf3(?:\.exe)?[^\n]*(not installed|not found|missing|unavailable|install iperf3)/i.test(
+        displayed.error,
+      ),
   )
   const selectedPort = displayed?.downloadPort ?? displayed?.uploadPort ?? null
   const endpoint = displayed
@@ -277,17 +286,28 @@ export function SpeedtestPanel({ machine, isAdmin }: { machine: MachineDetail; i
               <span>{displayed.error}</span>
               {iperf3Missing ? (
                 <div className="mt-1 text-[10px] opacity-80">
-                  Install iperf3 on {machine.displayName} (for example{' '}
-                  <code className="rounded bg-black/10 px-1">apt install iperf3</code>) and retry.
+                  {iperf3InstallGuidance(platform)}
+                  {platform === 'linux' ? (
+                    <>
+                      {' '}
+                      On {machine.displayName}, for example{' '}
+                      <code className="rounded bg-black/10 px-1">apt install iperf3</code> and
+                      retry.
+                    </>
+                  ) : null}
                 </div>
               ) : null}
             </div>
           ) : null}
 
           <div className="mt-2 space-y-0.5 text-[10px] text-muted-foreground">
-            <div>
-              <span className="font-medium text-foreground">Source:</span> {machine.displayName}
-              {machine.hostname ? ` · ${machine.hostname}` : ''}
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="font-medium text-foreground">Source:</span>
+              <PlatformIcon platform={platform} className="size-3" />
+              <span>
+                {machine.displayName}
+                {machine.hostname ? ` · ${machine.hostname}` : ''} · {formatOsWithVersion(machine)}
+              </span>
             </div>
             <div>
               <span className="font-medium text-foreground">Server:</span>{' '}

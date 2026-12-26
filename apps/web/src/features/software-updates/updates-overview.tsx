@@ -5,6 +5,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { normalizePlatform, PlatformIcon, platformLabel } from '@/lib/platform'
 import { UpdateStatusBadge } from './update-status-badge'
 
 function timestamp(value: number | null): string {
@@ -128,8 +129,14 @@ export function UpdatesOverview({
             {recent.length ? (
               recent.map((a) => (
                 <div key={a.id} className="flex flex-wrap justify-between gap-1 border-b pb-2">
-                  <span>
-                    {a.component} {a.version} · {a.architecture} · {a.status}
+                  <span className="inline-flex flex-wrap items-center gap-1">
+                    <PlatformIcon
+                      platform={normalizePlatform(a.platform) ?? 'unknown'}
+                      className="size-3"
+                    />
+                    {a.component} {a.version} ·{' '}
+                    {platformLabel(normalizePlatform(a.platform) ?? 'unknown')} {a.architecture} ·{' '}
+                    {a.status}
                   </span>
                   <span className="text-muted-foreground">{timestamp(a.updatedAt)}</span>
                 </div>
@@ -149,7 +156,7 @@ export function UpdatesOverview({
               {artifacts.filter((a) => a.status === 'downloading').length} downloading ·{' '}
               {data.cache.failedArtifacts} failed · {data.cache.pinnedArtifacts} pinned
             </p>
-            <p>Retaining {data.cache.retention} releases per architecture</p>
+            <p>Retaining {data.cache.retention} releases per component/platform/architecture</p>
             <p className="break-all text-muted-foreground">
               {discovery.sourceName} · {discovery.effectiveSource}
               <br />

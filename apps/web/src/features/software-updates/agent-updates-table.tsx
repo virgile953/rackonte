@@ -23,6 +23,15 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import {
+  formatOsWithVersion,
+  matchesPlatformFilter,
+  PlatformIcon,
+  platformFilterOptions,
+  platformLabel,
+  resolvePlatform,
+  type WebPlatform,
+} from '@/lib/platform'
 import type { AgentUpdatePreviewResponse } from './mutations'
 import { useSoftwareUpdateActions } from './mutations'
 import {
@@ -33,6 +42,15 @@ import {
 } from './update-status-badge'
 
 type SortKey = 'machine' | 'installed' | 'latest' | 'state' | 'eligibility' | 'connectivity'
+
+type AgentUpdateRowWithPlatform = AgentUpdateRowDTO & { platform?: string | null }
+
+function rowPlatform(row: AgentUpdateRowDTO): WebPlatform {
+  return resolvePlatform({
+    platform: (row as AgentUpdateRowWithPlatform).platform,
+    os: row.os,
+  })
+}
 
 function versionSort(a: string | null, b: string | null): number {
   if (!a && !b) return 0
@@ -57,6 +75,7 @@ export function AgentUpdatesTable({
   const [search, setSearch] = useState('')
   const [installedFilter, setInstalledFilter] = useState('all')
   const [archFilter, setArchFilter] = useState('all')
+  const [platformFilter, setPlatformFilter] = useState('all')
   const [stateFilter, setStateFilter] = useState('all')
   const [eligibilityFilter, setEligibilityFilter] = useState('all')
   const [sortKey, setSortKey] = useState<SortKey>('machine')
@@ -93,7 +112,7 @@ export function AgentUpdatesTable({
     const list = rows.filter((row) => {
       if (
         term &&
-        !`${row.displayName} ${row.hostname} ${row.installedVersion ?? ''} ${row.os ?? ''} ${row.architecture ?? ''}`
+        !`${row.displayName} ${row.hostname} ${row.installedVersion ?? ''} ${row.os ?? ''} ${platformLabel(rowPlatform(row))} ${row.architecture ?? ''}`
           .toLowerCase()
           .includes(term)
       ) {
@@ -102,6 +121,14 @@ export function AgentUpdatesTable({
       if (installedFilter !== 'all' && (row.installedVersion ?? 'unknown') !== installedFilter)
         return false
       if (archFilter !== 'all' && (row.architecture ?? 'unknown') !== archFilter) return false
+      if (
+        !matchesPlatformFilter(
+          { platform: (row as AgentUpdateRowWithPlatform).platform, os: row.os },
+          platformFilter,
+        )
+      ) {
+        return false
+      }
       if (stateFilter !== 'all' && row.updateState !== stateFilter) return false
       if (eligibilityFilter === 'eligible' && !row.deploymentEligible) return false
       if (eligibilityFilter === 'ineligible' && row.deploymentEligible) return false
@@ -131,6 +158,7 @@ export function AgentUpdatesTable({
     search,
     installedFilter,
     archFilter,
+    platformFilter,
     stateFilter,
     eligibilityFilter,
     sortKey,
@@ -248,6 +276,17 @@ export function AgentUpdatesTable({
               value={archFilter}
               onChange={setArchFilter}
               options={architectures}
+            />
+            <FilterSelect
+              label="Platform"
+              value={platformFilter}
+              onChange={setPlatformFilter}
+              options={platformFilterOptions()
+                .filter((option) => option.value !== 'all')
+                .map((option) => option.value)}
+              labelFor={(value) =>
+                platformFilterOptions().find((option) => option.value === value)?.label ?? value
+              }
             />
             <FilterSelect
               label="Update state"
@@ -437,9 +476,16 @@ export function AgentUpdatesTable({
                       {preview.targets.map((target) => (
                         <tr key={target.machineId} className="border-t">
                           <td className="px-2 py-1.5">
-                            {target.displayName}
+                            <div className="flex items-center gap-1.5 font-medium">
+                              <PlatformIcon platform={rowPlatform(target)} className="size-3.5" />
+                              {target.displayName}
+                            </div>
                             <div className="text-muted-foreground">
-                              {target.os} · {target.architecture}
+                              {formatOsWithVersion({
+                                platform: (target as AgentUpdateRowWithPlatform).platform,
+                                os: target.os,
+                              })}{' '}
+                              · {target.architecture}
                             </div>
                           </td>
                           <td className="px-2 py-1.5 font-mono">
@@ -490,7 +536,8 @@ export function AgentUpdatesTable({
                           className="rounded-md border px-2 py-1.5 text-[11px]"
                         >
                           <span className="font-mono">
-                            {artifact.version} linux/{artifact.architecture}
+                            {artifact.version} {artifact.platform ?? 'linux'}/
+                            {artifact.architecture}
                           </span>{' '}
                           · {formatBytes(artifact.sizeBytes)} ·{' '}
                           <DownloadStatusBadge status={artifact.status} />
@@ -514,10 +561,10 @@ export function AgentUpdatesTable({
                     <div className="mt-1 flex flex-wrap gap-1.5">
                       {preview.rollbackTargets.map((target) => (
                         <span
-                          key={`${target.version}:${target.architecture}`}
+                          key={`${target.version}:${target.platform ?? 'linux'}:${target.architecture}`}
                           className="rounded-md border px-2 py-1 font-mono text-[10px]"
                         >
-                          {target.version} {target.architecture}
+                          {target.version} {target.architecture} · {target.platform ?? 'linux'}
                         </span>
                       ))}
                     </div>
@@ -551,7 +598,9 @@ export function AgentUpdatesTable({
                   <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-[11px]">
                     No eligible machines. In monitoring-only installations or without SSH management
                     configuration, use this page to inspect versions and obtain verified artifacts,
-                    then update agents manually.
+                    then update agents manually. Windows agents cannot use SSH rollouts; update them
+                    with the Windows installer or the signed agent updater when the agent reports{' '}
+                    <code>agent_update.v1</code> and <code>commands</code>.
                   </p>
                 ) : null}
                 {previewError ? (
@@ -601,6 +650,7 @@ function AgentRow({
   selected: boolean
   onToggle: () => void
 }) {
+  const platform = rowPlatform(row)
   return (
     <tr className="border-t align-top">
       <td className="px-2 py-2">
@@ -618,7 +668,18 @@ function AgentRow({
         <div className="text-[10px] text-muted-foreground">{row.hostname}</div>
       </td>
       <td className="px-2 py-2">
-        {row.os ?? 'unknown'} · {row.architecture ?? 'unknown'}
+        <div className="flex items-center gap-1.5">
+          <PlatformIcon platform={platform} className="size-3.5 text-muted-foreground" />
+          <span>
+            {formatOsWithVersion({
+              platform: (row as AgentUpdateRowWithPlatform).platform,
+              os: row.os,
+            })}
+          </span>
+        </div>
+        <div className="text-[10px] text-muted-foreground">
+          {platformLabel(platform)} · {row.architecture ?? 'unknown'}
+        </div>
       </td>
       <td className="px-2 py-2 font-mono">{row.installedVersion ?? '—'}</td>
       <td className="px-2 py-2 font-mono">
