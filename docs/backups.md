@@ -21,6 +21,9 @@ critical incident.
 - Default location: `BACKUP_DIR` (for example `/var/lib/monitoring/backups`).
 - Default schedule: `BACKUP_SCHEDULE_HOURS` (24 hours); retention `BACKUP_RETENTION_DAYS`.
 - Manual backups: **Settings → Backups → Create backup**, or `POST /api/v1/backups`.
+- Configuration can also be saved in the UI (**Settings → Backups → Backup and offsite storage
+  settings**); see [Configuring backups](#configuring-backups). Saved database values override
+  environment defaults.
 - The `BACKUP_LOCAL_KEEP` newest verified backups (default 3) are always kept as local files, even
   when older than retention.
 - Verified backups outside the keep window with a successful offsite copy lose their local file but
@@ -35,10 +38,31 @@ Offsite storage is best-effort and never mandatory for restore: local backups re
 source. Uploads are **not** client-side encrypted — the snapshot is a plain SQLite file, so the
 bucket must be private and access-restricted.
 
+## Configuring backups
+
+Backup schedule, retention, local keep window and S3 destination are configurable from
+**Settings → Backups** by a fresh administrator session, or through
+`PATCH /api/v1/settings/backups`.
+
+- **Environment as defaults:** `BACKUP_*` environment variables provide the initial configuration
+  for every field. They are read at startup and are used as long as no backup settings have been
+  saved in the database.
+- **Database overrides environment:** the first successful save stores the merged configuration in
+  `app_settings`. From then on the stored configuration replaces the environment defaults
+  entirely, including when environment variables change later. Saving the schedule updates the
+  running scheduler without a server restart.
+- **Write-only S3 secret:** the UI/API never returns `BACKUP_S3_SECRET_ACCESS_KEY`. GET responses
+  only report `s3SecretAccessKeyConfigured`. The secret is encrypted with `ENCRYPTION_KEY` before
+  being stored in SQLite. Leave the secret field blank when saving to keep the existing effective
+  secret; sending `null` for `s3SecretAccessKey` clears it (disable offsite storage first).
+- **Migration-free:** settings live in the existing `app_settings` JSON table; no database migration
+  is required and existing persisted settings from earlier versions remain untouched.
+- The UI shows whether effective values come from environment defaults or saved database settings.
+
 ## Optional S3 offsite storage
 
-When `BACKUP_S3_ENABLED=true`, each verified backup is uploaded to the configured bucket after
-verification. An upload failure never fails the local backup: it is recorded on the backup row
+When offsite storage is enabled (`BACKUP_S3_ENABLED=true` or the corresponding saved UI setting),
+each verified backup is uploaded to the configured bucket after verification. An upload failure never fails the local backup: it is recorded on the backup row
 (`s3_error`), shown in **Settings → Backups** and raises a warning incident. Offsite objects are
 kept as the long-term archive: pruning frees the local file of backups outside the keep window but
 never deletes the bucket object, and the database row remains so the backup stays restorable from

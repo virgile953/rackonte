@@ -86,19 +86,25 @@ revoked.
 
 ## Backups and retention
 
-| Variable                       | Type | Default | Notes                                                             |
-| ------------------------------ | ---- | ------- | ----------------------------------------------------------------- |
-| `BACKUP_SCHEDULE_HOURS`        | int  | `24`    | Interval between automatic verified backups.                      |
-| `BACKUP_RETENTION_DAYS`        | int  | `14`    | Backups older than this are pruned.                               |
-| `BACKUP_LOCAL_KEEP`            | int  | `3`     | Newest backups kept as local files; see [backups.md](backups.md). |
-| `BACKUP_S3_*`                  | —    | —       | Optional offsite copy; see [backups.md](backups.md).              |
-| `RAW_RETENTION_HOURS`          | int  | `24`    | Raw telemetry retention.                                          |
-| `ROLLUP_1M_RETENTION_DAYS`     | int  | `30`    | One-minute rollups.                                               |
-| `ROLLUP_15M_RETENTION_DAYS`    | int  | `90`    | Fifteen-minute rollups.                                           |
-| `ROLLUP_1H_RETENTION_DAYS`     | int  | `365`   | Hourly rollups.                                                   |
-| `AVAILABILITY_RETENTION_DAYS`  | int  | `365`   | Availability events.                                              |
-| `MONITOR_CHECK_RETENTION_DAYS` | int  | `90`    | Synthetic monitor checks.                                         |
-| `SPEEDTEST_RETENTION_DAYS`     | int  | `365`   | Speedtest history.                                                |
+| Variable                | Type | Default | Notes                                                             |
+| ----------------------- | ---- | ------- | ----------------------------------------------------------------- |
+| `BACKUP_SCHEDULE_HOURS` | int  | `24`    | Interval between automatic verified backups.                      |
+| `BACKUP_RETENTION_DAYS` | int  | `14`    | Backups older than this are pruned.                               |
+| `BACKUP_LOCAL_KEEP`     | int  | `3`     | Newest backups kept as local files; see [backups.md](backups.md). |
+| `BACKUP_S3_*`           | —    | —       | Optional offsite copy; see [backups.md](backups.md).              |
+
+Backup schedule, retention, local keep and S3 destination can also be saved as administrator
+settings in **Settings → Backups** (`PATCH /api/v1/settings/backups`). The `BACKUP_*` variables
+above are defaults: they apply until backup settings are saved in the database, and the stored
+configuration takes precedence afterward. The S3 secret is write-only, encrypted with
+`ENCRYPTION_KEY` at rest, and never returned by the API. See [backups.md](backups.md#configuring-backups).
+| `RAW_RETENTION_HOURS` | int | `24` | Raw telemetry retention. |
+| `ROLLUP_1M_RETENTION_DAYS` | int | `30` | One-minute rollups. |
+| `ROLLUP_15M_RETENTION_DAYS` | int | `90` | Fifteen-minute rollups. |
+| `ROLLUP_1H_RETENTION_DAYS` | int | `365` | Hourly rollups. |
+| `AVAILABILITY_RETENTION_DAYS` | int | `365` | Availability events. |
+| `MONITOR_CHECK_RETENTION_DAYS` | int | `90` | Synthetic monitor checks. |
+| `SPEEDTEST_RETENTION_DAYS` | int | `365` | Speedtest history. |
 
 ## Latency measurements
 
