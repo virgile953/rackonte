@@ -25,9 +25,33 @@ critical incident.
 - Automatic cleanup only removes verified backups recorded in the database; unrecognized files in
   the backup directory are never deleted.
 
-Backups are stored locally only. Optional S3-compatible offsite storage is a documented enhancement
-and is not enabled in this version. If you add it, encrypt client-side and do not make it mandatory
-for restore.
+Backups are stored locally in `BACKUP_DIR` and optionally copied to an S3-compatible bucket.
+Offsite storage is best-effort and never mandatory for restore: local backups remain the restore
+source. Uploads are **not** client-side encrypted — the snapshot is a plain SQLite file, so the
+bucket must be private and access-restricted.
+
+## Optional S3 offsite storage
+
+When `BACKUP_S3_ENABLED=true`, each verified backup is uploaded to the configured bucket after
+verification. An upload failure never fails the local backup: it is recorded on the backup row
+(`s3_error`), shown in **Settings → Backups** and raises a warning incident. Retention pruning
+deletes the offsite object together with the local backup on a best-effort basis.
+
+| Variable                         | Purpose                                                    |
+| -------------------------------- | ---------------------------------------------------------- |
+| `BACKUP_S3_ENABLED`              | Enable offsite upload (`false` by default).                |
+| `BACKUP_S3_BUCKET`               | Target bucket (required when enabled).                     |
+| `BACKUP_S3_ACCESS_KEY_ID`        | Access key (required when enabled).                        |
+| `BACKUP_S3_SECRET_ACCESS_KEY`    | Secret key (required when enabled).                        |
+| `BACKUP_S3_ENDPOINT`             | Custom endpoint for S3-compatible providers; omit for AWS. |
+| `BACKUP_S3_REGION`               | Region; required by some providers, optional for AWS.      |
+| `BACKUP_S3_PREFIX`               | Optional key prefix, normalized to end with `/`.           |
+| `BACKUP_S3_VIRTUAL_HOSTED_STYLE` | Use virtual-host addressing; path-style is the default.    |
+
+Objects are named `<prefix><local file name>` (for example `backups/monitoring-2026-12-26T….sqlite`).
+Demonstration mode blocks the upload at the execution boundary. Client-side encryption of the
+snapshot is a documented future enhancement; until then rely on a private bucket and server-side
+encryption.
 
 ## Verify a backup
 

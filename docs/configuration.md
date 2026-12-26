@@ -49,13 +49,14 @@ the public origins are advertised to browsers and agents.
 uses and does not require access to `BACKUP_DIR`. Existing paths are checked for the expected
 file/directory type at startup.
 
-| Variable              | Type | Default                    | Notes                                                  |
-| --------------------- | ---- | -------------------------- | ------------------------------------------------------ |
-| `DATA_DIR`            | path | `<repo>/data`              | State root; contains the database and known hosts.     |
-| `DATABASE_PATH`       | path | `<data>/monitoring.sqlite` | SQLite file. Create it with migrations, never by hand. |
-| `BACKUP_DIR`          | path | `<data>/backups`           | Verified local SQLite backups.                         |
-| `STATIC_DIR`          | path | `<repo>/apps/web/dist`     | Compiled dashboard. Missing build returns 503.         |
-| `AGENT_ARTIFACTS_DIR` | path | `<repo>/artifacts/agent`   | Agent binaries and `manifest.json`.                    |
+| Variable              | Type | Default                    | Notes                                                    |
+| --------------------- | ---- | -------------------------- | -------------------------------------------------------- |
+| `DATA_DIR`            | path | `<repo>/data`              | State root; contains the database and known hosts.       |
+| `DATABASE_PATH`       | path | `<data>/monitoring.sqlite` | SQLite file. Create it with migrations, never by hand.   |
+| `BACKUP_DIR`          | path | `<data>/backups`           | Verified local SQLite backups.                           |
+| `BACKUP_S3_ENABLED`   | bool | `false`                    | Optional S3-compatible offsite copy of verified backups. |
+| `STATIC_DIR`          | path | `<repo>/apps/web/dist`     | Compiled dashboard. Missing build returns 503.           |
+| `AGENT_ARTIFACTS_DIR` | path | `<repo>/artifacts/agent`   | Agent binaries and `manifest.json`.                      |
 
 ## Authentication and first administrator
 
@@ -85,17 +86,18 @@ revoked.
 
 ## Backups and retention
 
-| Variable                       | Type | Default | Notes                                        |
-| ------------------------------ | ---- | ------- | -------------------------------------------- |
-| `BACKUP_SCHEDULE_HOURS`        | int  | `24`    | Interval between automatic verified backups. |
-| `BACKUP_RETENTION_DAYS`        | int  | `14`    | Backups older than this are pruned.          |
-| `RAW_RETENTION_HOURS`          | int  | `24`    | Raw telemetry retention.                     |
-| `ROLLUP_1M_RETENTION_DAYS`     | int  | `30`    | One-minute rollups.                          |
-| `ROLLUP_15M_RETENTION_DAYS`    | int  | `90`    | Fifteen-minute rollups.                      |
-| `ROLLUP_1H_RETENTION_DAYS`     | int  | `365`   | Hourly rollups.                              |
-| `AVAILABILITY_RETENTION_DAYS`  | int  | `365`   | Availability events.                         |
-| `MONITOR_CHECK_RETENTION_DAYS` | int  | `90`    | Synthetic monitor checks.                    |
-| `SPEEDTEST_RETENTION_DAYS`     | int  | `365`   | Speedtest history.                           |
+| Variable                       | Type | Default | Notes                                                |
+| ------------------------------ | ---- | ------- | ---------------------------------------------------- |
+| `BACKUP_SCHEDULE_HOURS`        | int  | `24`    | Interval between automatic verified backups.         |
+| `BACKUP_RETENTION_DAYS`        | int  | `14`    | Backups older than this are pruned.                  |
+| `BACKUP_S3_*`                  | —    | —       | Optional offsite copy; see [backups.md](backups.md). |
+| `RAW_RETENTION_HOURS`          | int  | `24`    | Raw telemetry retention.                             |
+| `ROLLUP_1M_RETENTION_DAYS`     | int  | `30`    | One-minute rollups.                                  |
+| `ROLLUP_15M_RETENTION_DAYS`    | int  | `90`    | Fifteen-minute rollups.                              |
+| `ROLLUP_1H_RETENTION_DAYS`     | int  | `365`   | Hourly rollups.                                      |
+| `AVAILABILITY_RETENTION_DAYS`  | int  | `365`   | Availability events.                                 |
+| `MONITOR_CHECK_RETENTION_DAYS` | int  | `90`    | Synthetic monitor checks.                            |
+| `SPEEDTEST_RETENTION_DAYS`     | int  | `365`   | Speedtest history.                                   |
 
 ## Latency measurements
 
