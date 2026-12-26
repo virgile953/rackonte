@@ -5,24 +5,13 @@ import { toast } from 'sonner'
 import { ErrorState, LoadingState } from '@/components/page'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { api, queryKeys } from '@/lib/api'
-import {
-  type BackupDraft,
-  buildPatch,
-  toDraft,
-  validateBackupDraft,
-} from './backup-settings-form'
 import { useSessionQuery } from '@/lib/session'
+import { type BackupDraft, buildPatch, toDraft, validateBackupDraft } from './backup-settings-form'
 
 function SettingRow({
   id,
@@ -95,7 +84,9 @@ export function BackupSettingsCard() {
             <div className="flex flex-wrap items-center gap-2">
               <CardTitle className="text-sm">Backup and offsite storage settings</CardTitle>
               <Badge variant={current.source === 'database' ? 'default' : 'outline'}>
-                {current.source === 'database' ? 'Using saved settings' : 'Using environment defaults'}
+                {current.source === 'database'
+                  ? 'Using saved settings'
+                  : 'Using environment defaults'}
               </Badge>
             </div>
             <CardDescription>

@@ -38,7 +38,7 @@ export interface EffectiveBackupSettings extends ResolvedBackupSettings {
   source: 'environment' | 'database'
 }
 
-/** Write-only secret field semantics: omitted/blank preserves, null clears, text replaces. */
+/** Patch handling for the write-only S3 credential (omitted/blank keeps, null clears, text replaces). */
 export interface BackupSettingsPatch {
   scheduleHours?: number
   retentionDays?: number

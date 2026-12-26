@@ -14,3 +14,5 @@ apps/agent/internal/enrollment/enrollment_test.go:generic-api-key:83
 apps/agent/internal/enrollment/enrollment_test.go:generic-api-key:119
 scripts/compatibility-test.ts:generic-api-key:33
 scripts/soak.ts:generic-api-key:43
+# Reviewed false positive: backup settings patch documentation comment matched generic-api-key.
+e62616b240ebbb7d18ac7b959b63bd98d7e955ad:apps/server/src/services/backup-settings.ts:generic-api-key:41
