@@ -71,7 +71,7 @@ export function MachineCard({ machine }: { machine: MachineSummary }) {
               <div className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
                 {machine.hostname}
                 {machine.provider ? ` · ${machine.provider}` : ''}
-                {machine.os ? ` · ${formatOsWithVersion(machine)}` : ''}
+                {machine.os || platform === 'windows' ? ` · ${formatOsWithVersion(machine)}` : ''}
                 {machine.architecture ? ` · ${machine.architecture}` : ''}
               </div>
             </div>

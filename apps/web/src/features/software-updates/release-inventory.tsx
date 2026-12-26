@@ -694,10 +694,10 @@ function ArtifactCard({
             <span className="font-mono text-[11px]">{artifact.artifactName}</span>
             <Badge variant="outline">
               <PlatformIcon
-                platform={normalizePlatform(artifact.platform) ?? 'unknown'}
+                platform={normalizePlatform(artifact.platform) ?? 'linux'}
                 className="size-3"
               />{' '}
-              {artifact.platform ?? 'linux'}
+              {platformLabel(normalizePlatform(artifact.platform) ?? 'linux')}
             </Badge>
             <Badge variant="outline">{artifact.architecture}</Badge>
             <Badge variant="secondary" className="font-mono">

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { api, queryKeys } from '@/lib/api'
+import { platformLabel, resolvePlatform } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 
 function relative(value: number | null): string {
@@ -87,21 +88,26 @@ export function UpdatesMenu({ data }: { data: SoftwareUpdateOverviewDTO }) {
       !suppressed(serverKey!)
     const agentGroups = new Map<
       string,
-      { version: string; machines: number; downloaded: boolean; skipped: boolean }
+      { version: string; platform: string; machines: number; downloaded: boolean; skipped: boolean }
     >()
     for (const row of data.agents.rows) {
       if (!row.availableVersion || !isOutdated(row.installedVersion, row.availableVersion)) continue
       if (row.updateState !== 'update_available' && row.updateState !== 'artifact_not_downloaded')
         continue
-      const group = agentGroups.get(row.availableVersion) ?? {
+      // Artifact readiness and update transport are per platform, so keep Linux
+      // and Windows rows as separate groups even when they share a version.
+      const platform = resolvePlatform({ platform: row.platform, os: row.os })
+      const groupKey = `${row.availableVersion}:${platform}`
+      const group = agentGroups.get(groupKey) ?? {
         version: row.availableVersion,
+        platform: platformLabel(platform),
         machines: 0,
         downloaded: false,
         skipped: suppressed(`agent:${row.availableVersion}`),
       }
       group.machines += 1
       group.downloaded ||= row.artifactDownloadStatus === 'ready'
-      agentGroups.set(row.availableVersion, group)
+      agentGroups.set(groupKey, group)
     }
     const allAgents = [...agentGroups.values()]
     const actionableAgents = allAgents.filter((group) => !group.skipped)
@@ -197,11 +203,11 @@ export function UpdatesMenu({ data }: { data: SoftwareUpdateOverviewDTO }) {
               </div>
             ) : null}
             {model.agentGroups.map((group) => (
-              <div key={group.version} className="rounded-md border p-2">
+              <div key={`${group.version}:${group.platform}`} className="rounded-md border p-2">
                 <div className="font-medium">Rackonte Agent {group.version}</div>
                 <div className="text-muted-foreground">
-                  {group.machines} machine{group.machines === 1 ? '' : 's'} affected ·{' '}
-                  {group.downloaded ? 'Artifact downloaded' : 'Artifact not downloaded'}
+                  {group.platform} · {group.machines} machine{group.machines === 1 ? '' : 's'}{' '}
+                  affected · {group.downloaded ? 'Artifact downloaded' : 'Artifact not downloaded'}
                   {group.skipped ? ' · Skipped' : ''}
                 </div>
                 <div className="mt-1 flex flex-wrap gap-1.5">

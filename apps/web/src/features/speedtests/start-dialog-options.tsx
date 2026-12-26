@@ -15,7 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { sourceUnavailableReason } from '@/features/speedtests/format'
+import { type SpeedtestSourcePolicy, sourceUnavailableReason } from '@/features/speedtests/format'
 import { NumberInput } from '@/features/speedtests/settings-fields'
 
 type Provider = 'external-iperf3' | 'internal-http' | 'custom'
@@ -60,6 +60,7 @@ export function SpeedtestAdvancedOptions({
   setConnectionTimeout,
   interfaceName,
   setInterfaceName,
+  sourcePolicy,
 }: {
   provider: Provider
   setProvider: (value: Provider) => void
@@ -99,6 +100,7 @@ export function SpeedtestAdvancedOptions({
   setConnectionTimeout: (value: string) => void
   interfaceName: string
   setInterfaceName: (value: string) => void
+  sourcePolicy?: SpeedtestSourcePolicy
 }) {
   return (
     <div
@@ -132,7 +134,7 @@ export function SpeedtestAdvancedOptions({
             </SelectTrigger>
             <SelectContent>
               {machines.map((candidate) => {
-                const reason = sourceUnavailableReason(candidate)
+                const reason = sourceUnavailableReason(candidate, sourcePolicy)
                 return (
                   <SelectItem
                     key={candidate.id}

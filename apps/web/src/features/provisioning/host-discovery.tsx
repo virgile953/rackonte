@@ -26,7 +26,8 @@ export function useProvisioningOptions() {
 export function HostDiscoveryStatus({
   options,
   refresh,
-}: ReturnType<typeof useProvisioningOptions>) {
+  disabled = false,
+}: ReturnType<typeof useProvisioningOptions> & { disabled?: boolean }) {
   const tailscale = options.data?.tailscale
   const statusText = !tailscale?.enabled
     ? 'Using the configured SSH allowlist. Enable PROVISIONING_TAILSCALE_DISCOVERY to discover Tailscale peers automatically.'
@@ -54,7 +55,7 @@ export function HostDiscoveryStatus({
         size="sm"
         className="h-6 shrink-0 px-2 text-[10px]"
         onClick={() => refresh.mutate()}
-        disabled={refresh.isPending}
+        disabled={refresh.isPending || disabled}
       >
         {refresh.isPending ? (
           <Loader2Icon className="size-3 animate-spin" />

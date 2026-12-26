@@ -838,9 +838,17 @@ test('expected restart reconnects and verifies installed version after completio
   }
   await page.getByRole('button', { name: 'Retry' }).click()
   await expect
-    .poll(() => page.evaluate(() => sessionStorage.getItem('rackonte-server-request')), {
-      timeout: 15_000,
-    })
+    .poll(
+      async () => {
+        try {
+          return await page.evaluate(() => sessionStorage.getItem('rackonte-server-request'))
+        } catch {
+          // The retry reloads the page; the execution context can be destroyed mid-poll.
+          return 'navigating'
+        }
+      },
+      { timeout: 15_000 },
+    )
     .toBeNull()
   await expect(page.getByRole('tab', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByText('0.2.1').first()).toBeVisible()

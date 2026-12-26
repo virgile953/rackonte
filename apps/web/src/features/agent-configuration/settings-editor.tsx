@@ -486,7 +486,9 @@ export function SettingsEditor({
               </Button>
             </div>
             <CardDescription>
-              One interface name per line. Replaces inherited arrays.
+              {platform === 'windows'
+                ? 'One Windows interface identifier per line as reported by the agent (the raw identifier shown on the Network page, typically a GUID). Replaces inherited arrays.'
+                : 'One interface name per line. Replaces inherited arrays.'}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-1">
@@ -510,7 +512,9 @@ export function SettingsEditor({
                   draft.accountingInterfaces = list
                 })
               }}
-              placeholder={'eth0\nens18'}
+              placeholder={
+                platform === 'windows' ? '{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}' : 'eth0\nens18'
+              }
             />
           </CardContent>
         </Card>

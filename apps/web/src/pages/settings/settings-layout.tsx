@@ -12,6 +12,7 @@ import { Switch } from '@/components/ui/switch'
 import { RackySettingsCard } from '@/features/racky-settings-card'
 import { ApiError, api, queryKeys } from '@/lib/api'
 import { useSessionQuery } from '@/lib/session'
+import { useSystemMode } from '@/lib/system-mode'
 import { cn } from '@/lib/utils'
 
 export type SettingsSection = keyof AppSettingsDTO
@@ -175,29 +176,8 @@ const FIELDS: Record<SettingsSection, FieldDef[]> = {
   backups: [],
 }
 
-interface SystemModeSummary {
-  operatingMode: 'monitoring' | 'managed' | 'provisioning'
-  managementEnabled: boolean
-  demoMode: boolean
-  speedtestEnabled: boolean
-  features: {
-    telemetry: boolean
-    alerts: boolean
-    remoteOperations: boolean
-    sshManagement: boolean
-    provisioning: boolean
-    agentUpdates: boolean
-    speedtests: boolean
-    syntheticMonitors: boolean
-  }
-}
-
 function OperatingModeCard() {
-  const mode = useQuery({
-    queryKey: queryKeys.systemMode,
-    queryFn: () => api.get<SystemModeSummary>('/system/mode'),
-    staleTime: Number.POSITIVE_INFINITY,
-  })
+  const mode = useSystemMode()
   if (!mode.data) return null
   const data = mode.data
   const enabled: string[] = []
@@ -206,7 +186,8 @@ function OperatingModeCard() {
   if (data.features.remoteOperations) enabled.push('Machine operations')
   if (data.features.sshManagement) enabled.push('SSH management worker')
   if (data.features.provisioning) enabled.push('Agent provisioning and updates')
-  if (data.features.agentUpdates) enabled.push('Rollout-based agent updates')
+  if (data.features.agentUpdates)
+    enabled.push('Linux SSH rollouts and Windows agent_update.v1 agent updates')
   if (data.features.speedtests) enabled.push('Speedtests')
   if (data.features.syntheticMonitors) enabled.push('Synthetic monitors')
   return (

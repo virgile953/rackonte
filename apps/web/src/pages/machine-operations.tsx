@@ -26,6 +26,11 @@ import {
 } from '@/components/ui/select'
 import { api } from '@/lib/api'
 import { packageUpdatesSupportNote, resolvePlatform } from '@/lib/platform'
+import {
+  remoteOperationsDisabledReason,
+  systemRemoteOperationsAllowed,
+  useSystemMode,
+} from '@/lib/system-mode'
 import { cn } from '@/lib/utils'
 
 function riskVariant(risk: string): 'secondary' | 'warning' | 'destructive' | 'outline' {
@@ -55,11 +60,18 @@ export function OperationsPanel({
   const [target, setTarget] = useState('')
   const [confirm, setConfirm] = useState('')
   const platform = resolvePlatform(machine)
+  const systemMode = useSystemMode()
+  const remoteOperationsAllowed = systemRemoteOperationsAllowed(systemMode.data)
+  const remoteOperationsBlockedReason = remoteOperationsAllowed
+    ? null
+    : remoteOperationsDisabledReason(systemMode.data)
   // Linux-only SSH, package and systemd controls are not presented for Windows.
-  // Capability and server authorization still govern the remaining actions.
+  // Wake-on-LAN is executed by an approved Linux relay, so it remains visible
+  // when the server has authorized a relay for this target. Capability and
+  // server authorization still govern every remaining action.
   const visibleActions = machine.actions.filter((item) => {
     if (platform === 'windows') {
-      if (item.executor === 'ssh') return false
+      if (item.executor === 'ssh' && item.id !== 'wol.wake') return false
       if (item.group === 'package') return false
       if (item.id === 'agent.refresh_updates') return false
     }
@@ -70,6 +82,12 @@ export function OperationsPanel({
   const mutation = useMutation({
     mutationFn: () => {
       if (!action) throw new Error('No action selected')
+      if (!remoteOperationsAllowed) {
+        throw new Error(
+          remoteOperationsBlockedReason ??
+            'Remote operations are disabled by the server configuration.',
+        )
+      }
       const params: Record<string, unknown> = {}
       if (action.group === 'service') params.name = target
       if (action.group === 'container') params.containerId = target
@@ -136,10 +154,26 @@ export function OperationsPanel({
           {!isAdmin ? (
             <p className="text-xs text-muted-foreground">Administrator access is required.</p>
           ) : null}
+          {!remoteOperationsAllowed ? (
+            <p
+              role="status"
+              className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]"
+            >
+              {remoteOperationsBlockedReason ??
+                'Remote operations are disabled by the server configuration.'}{' '}
+              Controlled actions cannot run until server remote operations are enabled.
+            </p>
+          ) : null}
           {platform === 'windows' ? (
             <p className="rounded-md border bg-muted/20 p-2 text-[11px] text-muted-foreground">
-              SSH management, OS package updates, service-manager and container actions are not
-              available for Windows machines. Only authenticated agent actions are shown.{' '}
+              SSH management, OS package updates, systemd and container actions are not available
+              for Windows machines. Only authenticated agent actions and approved Wake-on-LAN relays
+              are shown.
+              {!machine.management.enabled
+                ? remoteOperationsAllowed
+                  ? ' Agent command actions are disabled while per-machine remote management is off; enable it in the Agent tab.'
+                  : ' Per-machine remote management controls are unavailable until server remote operations are enabled.'
+                : ''}{' '}
               {packageUpdatesSupportNote(platform)}
             </p>
           ) : null}
@@ -156,8 +190,12 @@ export function OperationsPanel({
                       key={item.id}
                       size="sm"
                       variant={item.risk === 'high' ? 'destructive' : 'outline'}
-                      disabled={!isAdmin || !item.available}
-                      title={item.reason ?? item.description}
+                      disabled={!isAdmin || !item.available || !remoteOperationsAllowed}
+                      title={
+                        !remoteOperationsAllowed
+                          ? (remoteOperationsBlockedReason ?? item.reason ?? item.description)
+                          : (item.reason ?? item.description)
+                      }
                       onClick={() => open(item)}
                     >
                       <PlayIcon /> {item.name}

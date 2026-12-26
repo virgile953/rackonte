@@ -15,6 +15,7 @@ import {
   CapacityBar,
   ChartCard,
   EventList,
+  hasNumericSeries,
   Info,
   joinHardware,
   Table,
@@ -30,6 +31,11 @@ import {
 } from '@/lib/platform'
 
 type ChartRows = Array<Record<string, number | null>>
+
+function formatLatencyMs(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return `${value.toFixed(2)} ms`
+}
 
 export function OverviewTab({
   machine,
@@ -130,7 +136,7 @@ export function HardwareTab({ machine }: { machine: MachineDetail }) {
   const platform = resolvePlatform(machine)
   return (
     <div className="grid gap-2 md:grid-cols-2">
-      <Card>
+      <Card className="min-w-0">
         <CardHeader className="pb-1">
           <CardTitle className="text-xs">CPU</CardTitle>
         </CardHeader>
@@ -145,7 +151,7 @@ export function HardwareTab({ machine }: { machine: MachineDetail }) {
           <Info label="Virtualization" value={machine.inventory?.hardware.virtualization ?? '—'} />
         </CardContent>
       </Card>
-      <Card>
+      <Card className="min-w-0">
         <CardHeader className="pb-1">
           <CardTitle className="text-xs">System board</CardTitle>
         </CardHeader>
@@ -164,7 +170,7 @@ export function HardwareTab({ machine }: { machine: MachineDetail }) {
           <Info label="Timezone" value={machine.inventory?.system.timezone ?? '—'} />
         </CardContent>
       </Card>
-      <Card>
+      <Card className="min-w-0">
         <CardHeader className="pb-1">
           <CardTitle className="text-xs">Storage devices</CardTitle>
         </CardHeader>
@@ -189,7 +195,7 @@ export function HardwareTab({ machine }: { machine: MachineDetail }) {
           )}
         </CardContent>
       </Card>
-      <Card>
+      <Card className="min-w-0">
         <CardHeader className="pb-1">
           <CardTitle className="text-xs">GPUs and sensors</CardTitle>
         </CardHeader>
@@ -208,7 +214,7 @@ export function HardwareTab({ machine }: { machine: MachineDetail }) {
           )}
           <div>
             <span className="text-muted-foreground">Thermal sensors:</span>{' '}
-            {(machine.inventory?.hardware.thermalSensors ?? []).join(', ') || 'none'}
+            {(machine.inventory?.hardware.thermalSensors ?? []).join(', ') || 'none reported'}
           </div>
           {machine.inventory ? (
             <div className="text-[10px] text-muted-foreground">
@@ -242,38 +248,81 @@ export function StorageTab({
   chartWindowMs: number
   customDomain: [number, number] | undefined
 }) {
+  const storageChartAvailable = hasNumericSeries(storageRows, ['storage'])
+  const latestHasDiskRate = (latest?.disks ?? []).some(
+    (disk) =>
+      (typeof disk.readBps === 'number' && Number.isFinite(disk.readBps)) ||
+      (typeof disk.writeBps === 'number' && Number.isFinite(disk.writeBps)),
+  )
+  // The latest sample is authoritative: if it has disk rows but every live
+  // throughput rate is null, disk I/O is unavailable (or still primed) and a
+  // chart would fabricate zeros/gaps. Only fall back to historical rows while
+  // the latest snapshot is still loading.
+  const diskChartAvailable =
+    latest !== undefined ? latestHasDiskRate : hasNumericSeries(diskRows, ['read', 'write'])
+  const hasSplitDiskLatency = Boolean(
+    latest?.disks.some(
+      (disk) =>
+        (typeof disk.readLatencyMs === 'number' && Number.isFinite(disk.readLatencyMs)) ||
+        (typeof disk.writeLatencyMs === 'number' && Number.isFinite(disk.writeLatencyMs)),
+    ),
+  )
+  const diskHeaders = [
+    'Device',
+    'Read B/s',
+    'Write B/s',
+    'Read IOPS',
+    'Write IOPS',
+    'Utilization',
+    ...(hasSplitDiskLatency ? ['Read latency', 'Write latency'] : ['Latency']),
+    'Queue',
+    'Read total',
+    'Write total',
+  ]
   return (
     <>
       <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
         <ChartCard title="Filesystem utilization">
-          <MetricChart
-            data={storageRows}
-            series={[{ key: 'storage', label: 'Capacity used %', color: 'var(--chart-3)' }]}
-            yDomain={[0, 100]}
-            yLabel="Percent"
-            ariaLabel="Storage history"
-            smoothing={smoothing}
-            smoothingStrength={smoothingStrength}
-            xWindowMs={customRangeValid ? undefined : chartWindowMs}
-            xDomain={customDomain}
-            height={240}
-          />
+          {storageChartAvailable ? (
+            <MetricChart
+              data={storageRows}
+              series={[{ key: 'storage', label: 'Capacity used %', color: 'var(--chart-3)' }]}
+              yDomain={[0, 100]}
+              yLabel="Percent"
+              ariaLabel="Storage history"
+              smoothing={smoothing}
+              smoothingStrength={smoothingStrength}
+              xWindowMs={customRangeValid ? undefined : chartWindowMs}
+              xDomain={customDomain}
+              height={240}
+            />
+          ) : (
+            <p className="flex h-[240px] items-center justify-center rounded-md border border-dashed text-[11px] text-muted-foreground">
+              No filesystem utilization samples reported.
+            </p>
+          )}
         </ChartCard>
         <ChartCard title="Disk I/O">
-          <MetricChart
-            data={diskRows}
-            series={[
-              { key: 'read', label: 'Read', color: 'var(--chart-2)' },
-              { key: 'write', label: 'Write', color: 'var(--chart-4)' },
-            ]}
-            yLabel="Bytes/s"
-            ariaLabel="Disk I/O history"
-            smoothing={smoothing}
-            smoothingStrength={smoothingStrength}
-            xWindowMs={customRangeValid ? undefined : chartWindowMs}
-            xDomain={customDomain}
-            height={240}
-          />
+          {diskChartAvailable ? (
+            <MetricChart
+              data={diskRows}
+              series={[
+                { key: 'read', label: 'Read', color: 'var(--chart-2)' },
+                { key: 'write', label: 'Write', color: 'var(--chart-4)' },
+              ]}
+              yLabel="Bytes/s"
+              ariaLabel="Disk I/O history"
+              smoothing={smoothing}
+              smoothingStrength={smoothingStrength}
+              xWindowMs={customRangeValid ? undefined : chartWindowMs}
+              xDomain={customDomain}
+              height={240}
+            />
+          ) : (
+            <p className="flex h-[240px] items-center justify-center rounded-md border border-dashed text-[11px] text-muted-foreground">
+              No disk counter samples reported; disk I/O may be unavailable on this machine.
+            </p>
+          )}
         </ChartCard>
       </div>
       <Card className="mt-2">
@@ -331,29 +380,38 @@ export function StorageTab({
         <CardContent className="p-0">
           {latest?.disks.length ? (
             <Table
-              headers={[
-                'Device',
-                'Read total',
-                'Write total',
-                'Read IOPS',
-                'Write IOPS',
-                'Utilization',
-                'Latency',
-              ]}
+              headers={diskHeaders}
               rows={latest.disks.map((disk) => [
-                disk.device,
-                formatBytes(disk.readBytes),
-                formatBytes(disk.writeBytes),
-                formatNumber(disk.readOps),
-                formatNumber(disk.writeOps),
+                <span key={`${disk.device}-name`} className="font-mono">
+                  {disk.device}
+                </span>,
+                formatBytesPerSecond(disk.readBps),
+                formatBytesPerSecond(disk.writeBps),
+                formatNumber(disk.readIops, 1),
+                formatNumber(disk.writeIops, 1),
                 formatPercent(disk.utilizationPct),
-                disk.latencyMs !== null ? `${disk.latencyMs.toFixed(2)} ms` : '—',
+                ...(hasSplitDiskLatency
+                  ? [formatLatencyMs(disk.readLatencyMs), formatLatencyMs(disk.writeLatencyMs)]
+                  : [formatLatencyMs(disk.latencyMs)]),
+                formatNumber(disk.queueLength, 2),
+                <div key={`${disk.device}-read-total`}>
+                  <div>{formatBytes(disk.readBytes)}</div>
+                  <div className="text-[9px] text-muted-foreground">
+                    {formatNumber(disk.readOps)} ops
+                  </div>
+                </div>,
+                <div key={`${disk.device}-write-total`}>
+                  <div>{formatBytes(disk.writeBytes)}</div>
+                  <div className="text-[9px] text-muted-foreground">
+                    {formatNumber(disk.writeOps)} ops
+                  </div>
+                </div>,
               ])}
             />
           ) : (
             <EmptyState
               title="No disk counters"
-              description="Disk I/O is sampled every 5 seconds."
+              description="Disk I/O counters appear after the agent reports disk samples; unavailable metrics are shown as —."
             />
           )}
         </CardContent>
@@ -381,23 +439,32 @@ export function NetworkTab({
   chartWindowMs: number
   customDomain: [number, number] | undefined
 }) {
+  const networkChartAvailable =
+    (latest?.network.length ?? 0) > 0 ||
+    networkRows.some((row) => (row.rx ?? 0) > 0 || (row.tx ?? 0) > 0)
   return (
     <>
       <ChartCard title="Throughput">
-        <MetricChart
-          data={networkRows}
-          series={[
-            { key: 'rx', label: 'Download', color: 'var(--chart-2)' },
-            { key: 'tx', label: 'Upload', color: 'var(--chart-1)' },
-          ]}
-          yLabel="Bytes/s"
-          ariaLabel="Network history"
-          smoothing={smoothing}
-          smoothingStrength={smoothingStrength}
-          xWindowMs={customRangeValid ? undefined : chartWindowMs}
-          xDomain={customDomain}
-          height={260}
-        />
+        {networkChartAvailable ? (
+          <MetricChart
+            data={networkRows}
+            series={[
+              { key: 'rx', label: 'Download', color: 'var(--chart-2)' },
+              { key: 'tx', label: 'Upload', color: 'var(--chart-1)' },
+            ]}
+            yLabel="Bytes/s"
+            ariaLabel="Network history"
+            smoothing={smoothing}
+            smoothingStrength={smoothingStrength}
+            xWindowMs={customRangeValid ? undefined : chartWindowMs}
+            xDomain={customDomain}
+            height={260}
+          />
+        ) : (
+          <p className="flex h-[260px] items-center justify-center rounded-md border border-dashed text-[11px] text-muted-foreground">
+            No interface throughput samples reported.
+          </p>
+        )}
       </ChartCard>
       <Card className="mt-2">
         <CardHeader className="pb-1">
@@ -406,12 +473,26 @@ export function NetworkTab({
         <CardContent className="p-0">
           {machine.interfaces.length ? (
             <Table
-              headers={['Interface', 'Classification', 'State', 'Speed', 'Addresses', 'Accounting']}
+              headers={[
+                'Interface',
+                'Description',
+                'Classification',
+                'State',
+                'Speed',
+                'MAC',
+                'MTU',
+                'Addresses',
+                'Accounting',
+              ]}
               rows={machine.interfaces.map((iface) => [
-                <span key={iface.id} title={iface.description ?? iface.name}>
-                  {iface.displayName || iface.name}
-                </span>,
-                <Badge key={iface.id} variant="secondary">
+                <div key={`name-${iface.id}`} title={iface.name}>
+                  <div>{iface.displayName || iface.name}</div>
+                  {iface.displayName && iface.displayName !== iface.name ? (
+                    <div className="font-mono text-[9px] text-muted-foreground">{iface.name}</div>
+                  ) : null}
+                </div>,
+                iface.description ?? '—',
+                <Badge key={`class-${iface.id}`} variant="secondary">
                   {iface.classification}
                 </Badge>,
                 iface.linkUp === null ? (
@@ -428,6 +509,8 @@ export function NetworkTab({
                   </span>
                 ),
                 iface.speedMbps ? `${iface.speedMbps} Mbps` : '—',
+                iface.mac ?? '—',
+                iface.mtu ? `${iface.mtu}` : '—',
                 iface.addresses.join(', ') || '—',
                 iface.accounting ? (
                   <Badge key="a" variant="success">
@@ -460,7 +543,16 @@ export function NetworkTab({
                 'Rate',
               ]}
               rows={latest.network.map((iface) => [
-                iface.displayName || iface.interface,
+                <div key={`latest-${iface.interface}`} title={iface.description ?? iface.interface}>
+                  <div>{iface.displayName || iface.interface}</div>
+                  {iface.mac || iface.mtu ? (
+                    <div className="font-mono text-[9px] text-muted-foreground">
+                      {[iface.mac, iface.mtu ? `${iface.mtu} MTU` : null]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  ) : null}
+                </div>,
                 formatBytes(iface.rxBytes),
                 formatBytes(iface.txBytes),
                 formatNumber(iface.rxErrors),
@@ -468,6 +560,11 @@ export function NetworkTab({
                 formatNumber(iface.rxDropped + iface.txDropped),
                 `${formatBytesPerSecond(iface.rxBps)} ↓ / ${formatBytesPerSecond(iface.txBps)} ↑`,
               ])}
+            />
+          ) : latest ? (
+            <EmptyState
+              title="No interface counters reported"
+              description="Interface counters appear after the network collector reports samples."
             />
           ) : null}
         </CardContent>

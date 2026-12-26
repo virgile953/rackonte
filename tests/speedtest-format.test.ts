@@ -107,5 +107,52 @@ describe('speedtest presentation helpers', () => {
         capabilities: ['speedtest', 'commands'],
       }),
     ).toBeNull()
+    expect(
+      sourceUnavailableReason({
+        disabled: false,
+        status: 'online',
+        capabilities: ['speedtest', 'commands'],
+        platform: 'windows',
+        managementEnabled: false,
+      }),
+    ).toBe('per-machine remote management is disabled')
+    expect(
+      sourceUnavailableReason({
+        disabled: false,
+        status: 'online',
+        capabilities: ['speedtest', 'commands'],
+        platform: 'windows',
+        managementEnabled: true,
+      }),
+    ).toBeNull()
+    expect(
+      sourceUnavailableReason({
+        disabled: false,
+        status: 'online',
+        capabilities: ['speedtest', 'commands'],
+        platform: 'linux',
+        managementEnabled: false,
+      }),
+    ).toBeNull()
+    expect(
+      sourceUnavailableReason(
+        {
+          disabled: false,
+          status: 'online',
+          capabilities: ['speedtest', 'commands'],
+        },
+        { remoteOperationsAllowed: false },
+      ),
+    ).toBe('remote operations are disabled on this server')
+    expect(
+      sourceUnavailableReason(
+        {
+          disabled: false,
+          status: 'online',
+          capabilities: ['speedtest', 'commands'],
+        },
+        { speedtestsEnabled: false },
+      ),
+    ).toBe('speedtests are disabled on this server')
   })
 })

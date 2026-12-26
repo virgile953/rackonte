@@ -114,7 +114,9 @@ export function ManualInstall() {
     token: created?.token ?? '<ENROLLMENT_TOKEN>',
     info: info.data,
   })
-  const uninstallCommand = platformInfo?.uninstallCommand ?? info.data?.uninstallCommand ?? ''
+  const uninstallCommand =
+    platformInfo?.uninstallCommand ??
+    (platform === 'linux' ? (info.data?.uninstallCommand ?? '') : '')
   const architectures = platformInfo?.architectures ?? guidance.architectures
   const installerUrl = publicInstallerUrl(platform)
 
@@ -359,7 +361,9 @@ export function ManualInstall() {
             </code>
             <p className="text-[10px] text-muted-foreground">
               {platform === 'windows'
-                ? 'Run from an elevated PowerShell. The command removes the Windows services and binary; --purge also removes local configuration and data.'
+                ? uninstallCommand
+                  ? 'Run from an elevated PowerShell. This command includes --purge, which removes local configuration and data as well as the Windows services and binary; omit --purge to keep local configuration.'
+                  : 'Use the Windows installer with -Uninstall (add -Purge to remove local configuration and data) or run monitoring-agent.exe service uninstall from an elevated PowerShell.'
                 : 'Run on the Linux host with sudo. The command removes the agent service, binary, helper, configuration and local data.'}
             </p>
           </div>

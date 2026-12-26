@@ -1,5 +1,6 @@
 import type { MachineSummary, SpeedtestDTO, SpeedtestPhase } from '@monitoring/protocol'
 import { SPEEDTEST_ERROR_LABELS, speedtestProviderLabel } from '@monitoring/protocol'
+import { resolvePlatform } from '@/lib/platform'
 
 export const ACTIVE_STATUSES = new Set(['queued', 'running', 'cancel_requested'])
 export const LIVE_PHASES: SpeedtestPhase[] = ['selecting', 'latency', 'download', 'upload']
@@ -53,11 +54,28 @@ export function serverLabel(
   return speedtestProviderLabel(test.provider)
 }
 
+export interface SpeedtestSourcePolicy {
+  remoteOperationsAllowed?: boolean
+  speedtestsEnabled?: boolean
+}
+
 export function sourceUnavailableReason(
-  machine: Pick<MachineSummary, 'disabled' | 'status' | 'capabilities'>,
+  machine: Pick<MachineSummary, 'disabled' | 'status' | 'capabilities'> &
+    Partial<Pick<MachineSummary, 'platform' | 'os' | 'managementEnabled'>>,
+  policy?: SpeedtestSourcePolicy,
 ): string | null {
+  if (policy?.speedtestsEnabled === false) return 'speedtests are disabled on this server'
+  if (policy?.remoteOperationsAllowed === false) {
+    return 'remote operations are disabled on this server'
+  }
   if (machine.disabled) return 'monitoring disabled'
   if (machine.status !== 'online' && machine.status !== 'degraded') return machine.status
+  if (
+    resolvePlatform({ platform: machine.platform, os: machine.os }) === 'windows' &&
+    machine.managementEnabled === false
+  ) {
+    return 'per-machine remote management is disabled'
+  }
   if (!machine.capabilities.includes('speedtest')) return 'no speedtest capability'
   if (!machine.capabilities.includes('commands')) return 'agent does not accept commands'
   return null

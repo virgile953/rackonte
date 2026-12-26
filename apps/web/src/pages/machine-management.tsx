@@ -1,6 +1,6 @@
-import type { MachineDetail, MachineSummary } from '@monitoring/protocol'
+import type { MachineDetail, MachineManagementDTO, MachineSummary } from '@monitoring/protocol'
 import { formatRelativeTime } from '@monitoring/shared'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   KeyRoundIcon,
   LaptopMinimalIcon,
@@ -39,10 +39,18 @@ import {
   agentUpdateRequirementNote,
   hasAgentUpdateTransport,
   hasCapability,
+  isLinuxPlatform,
   PlatformIcon,
   platformLabel,
   resolvePlatform,
 } from '@/lib/platform'
+import {
+  agentUpdatesDisabledReason,
+  remoteOperationsDisabledReason,
+  systemAgentUpdatesAllowed,
+  systemRemoteOperationsAllowed,
+  useSystemMode,
+} from '@/lib/system-mode'
 
 const CUSTOM_HOST = '__custom_host__'
 
@@ -58,24 +66,42 @@ export function AgentManagementPanel({
   const releases = machine.availableAgentReleases
   const platform = resolvePlatform(machine)
   const isWindows = platform === 'windows'
+  const systemMode = useSystemMode()
+  const remoteOperationsAllowed = systemRemoteOperationsAllowed(systemMode.data)
+  const agentUpdatesAllowed = systemAgentUpdatesAllowed(systemMode.data)
+  const remoteOperationsBlockedReason = remoteOperationsAllowed
+    ? null
+    : remoteOperationsDisabledReason(systemMode.data)
   const updateTransportReady = isWindows
-    ? machine.management.enabled &&
+    ? remoteOperationsAllowed &&
+      agentUpdatesAllowed &&
+      machine.management.enabled &&
       machine.status === 'online' &&
       hasAgentUpdateTransport(machine.capabilities)
-    : machine.management.enabled && machine.management.hostKeyApproved
+    : remoteOperationsAllowed && machine.management.enabled && machine.management.hostKeyApproved
   const [releaseId, setReleaseId] = useState(
     machine.latestAgentRelease?.id ?? releases[0]?.id ?? '',
   )
 
   const previousRelease = releases.find((item) => item.version === machine.agentPreviousVersion)
   const update = useMutation({
-    mutationFn: (action: 'agent.update' | 'agent.reinstall' | 'agent.rollback') =>
-      api.post(`/machines/${machine.id}/agent-update`, {
+    mutationFn: (action: 'agent.update' | 'agent.reinstall' | 'agent.rollback') => {
+      if (!remoteOperationsAllowed) {
+        throw new Error(
+          remoteOperationsBlockedReason ??
+            'Remote operations are disabled by the server configuration.',
+        )
+      }
+      if (isWindows && !agentUpdatesAllowed) {
+        throw new Error(agentUpdatesDisabledReason(systemMode.data))
+      }
+      return api.post(`/machines/${machine.id}/agent-update`, {
         releaseId: releaseId,
         action,
         force: action === 'agent.reinstall',
         previousReleaseId: previousRelease?.id ?? null,
-      }),
+      })
+    },
     onSuccess: () => {
       toast.success(
         isWindows ? 'Signed Windows agent update request queued' : 'Agent update queued',
@@ -87,22 +113,34 @@ export function AgentManagementPanel({
 
   const updateDisabledReason = !isAdmin
     ? 'Administrator access is required'
-    : !releaseId
-      ? 'No compatible release is available for this machine'
-      : isWindows
-        ? !machine.management.enabled
-          ? 'Enable remote management below before updating'
-          : machine.status !== 'online'
-            ? 'Agent must be online before updating'
-            : updateTransportReady
-              ? null
-              : agentUpdateRequirementNote('windows')
-        : !machine.management.enabled
-          ? 'Enable remote management below before updating'
-          : !machine.management.hostKeyApproved
-            ? 'Approve the SSH host key below before updating'
-            : null
+    : !remoteOperationsAllowed
+      ? remoteOperationsBlockedReason
+      : isWindows && !agentUpdatesAllowed
+        ? agentUpdatesDisabledReason(systemMode.data)
+        : !releaseId
+          ? 'No compatible release is available for this machine'
+          : isWindows
+            ? !machine.management.enabled
+              ? 'Per-machine remote management is disabled for this agent. Windows agent updates require the signed updater helper (agent_update.v1 and commands) and per-machine remote management; enable it in the Remote management card or use the Windows installer.'
+              : machine.status !== 'online'
+                ? 'Agent must be online before updating'
+                : updateTransportReady
+                  ? null
+                  : agentUpdateRequirementNote('windows')
+            : !machine.management.enabled
+              ? 'Enable remote management below before updating'
+              : !machine.management.hostKeyApproved
+                ? 'Approve the SSH host key below before updating'
+                : null
   const updateDisabled = Boolean(updateDisabledReason)
+  const reinstallDisabledReason = !isAdmin
+    ? 'Administrator access is required'
+    : !remoteOperationsAllowed
+      ? remoteOperationsBlockedReason
+      : isWindows
+        ? 'Windows agent reinstall is not supported over agent_update.v1; re-run the signed Windows installer on the host instead.'
+        : updateDisabledReason
+  const reinstallDisabled = Boolean(reinstallDisabledReason)
 
   return (
     <div className="grid gap-2 xl:grid-cols-2">
@@ -158,8 +196,8 @@ export function AgentManagementPanel({
             <Button
               size="sm"
               variant="outline"
-              disabled={updateDisabled}
-              title={updateDisabledReason ?? undefined}
+              disabled={reinstallDisabled}
+              title={reinstallDisabledReason ?? undefined}
               onClick={() => update.mutate('agent.reinstall')}
             >
               Reinstall
@@ -179,15 +217,17 @@ export function AgentManagementPanel({
           </div>
           {isWindows && updateTransportReady ? (
             <p className="text-[10px] text-muted-foreground">
-              The agent reports <code>agent_update.v1</code> and <code>commands</code>. Updates are
-              delivered through the authenticated agent connection and updater helper; SSH host-key
-              approval is not used.
+              The agent reports <code>agent_update.v1</code> and <code>commands</code>, and
+              per-machine remote management is enabled. Updates are delivered through the
+              authenticated agent connection and updater helper; SSH host-key approval is not used.
+              Roll back using a retained verified previous Windows release.
             </p>
           ) : null}
           {isWindows && !updateTransportReady ? (
             <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[10px]">
-              {agentUpdateRequirementNote('windows')} Reinstall or update using Agent deployments →
-              Manual enrollment → Windows when remote updates are unavailable.
+              {updateDisabledReason ? `${updateDisabledReason} ` : ''}
+              Reinstall or update using Agent deployments → Manual enrollment → Windows when remote
+              updates are unavailable. Reinstall is not supported over agent_update.v1.
             </p>
           ) : null}
           {!isWindows && updateDisabledReason ? (
@@ -197,9 +237,21 @@ export function AgentManagementPanel({
       </Card>
 
       {isWindows ? (
-        <WindowsManagementCard machine={machine} />
+        <WindowsManagementCard
+          machine={machine}
+          isAdmin={isAdmin}
+          onChanged={onChanged}
+          remoteOperationsAllowed={remoteOperationsAllowed}
+          blockedReason={remoteOperationsBlockedReason}
+        />
       ) : (
-        <ManagementForm machine={machine} isAdmin={isAdmin} onChanged={onChanged} />
+        <ManagementForm
+          machine={machine}
+          isAdmin={isAdmin}
+          onChanged={onChanged}
+          remoteOperationsAllowed={remoteOperationsAllowed}
+          blockedReason={remoteOperationsBlockedReason}
+        />
       )}
       {isWindows ? (
         <WindowsAuthorizationsCard machine={machine} />
@@ -211,24 +263,121 @@ export function AgentManagementPanel({
   )
 }
 
-function WindowsManagementCard({ machine }: { machine: MachineDetail }) {
+function WindowsManagementCard({
+  machine,
+  isAdmin,
+  onChanged,
+  remoteOperationsAllowed,
+  blockedReason,
+}: {
+  machine: MachineDetail
+  isAdmin: boolean
+  onChanged: () => void
+  remoteOperationsAllowed: boolean
+  blockedReason: string | null
+}) {
+  const queryClient = useQueryClient()
   const capabilities = machine.capabilities ?? []
+  const toggle = useMutation({
+    // Only the boolean is sent: SSH fields are rejected for Windows by the API
+    // and are never exposed or required in this form.
+    mutationFn: (enabled: boolean) => {
+      if (!remoteOperationsAllowed) {
+        throw new Error(
+          blockedReason ?? 'Remote operations are disabled by the server configuration.',
+        )
+      }
+      return api.patch<MachineManagementDTO>(`/machines/${machine.id}/management`, { enabled })
+    },
+    onSuccess: (_result, enabled) => {
+      toast.success(
+        enabled
+          ? 'Per-machine remote management enabled'
+          : 'Per-machine remote management disabled',
+      )
+      onChanged()
+      void queryClient.invalidateQueries({ queryKey: queryKeys.machine(machine.id) })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.machines })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.overview })
+    },
+    onError: (error) => toast.error(error.message),
+  })
   return (
     <Card>
       <CardHeader className="pb-2">
         <CardTitle className="text-xs">Remote management</CardTitle>
         <CardDescription>
-          Windows agents connect outbound and authenticate with their machine credential. SSH remote
-          management and SSH provisioning are Linux-only; the server rejects SSH management requests
-          for Windows with <code>unsupported_platform</code>.
+          Windows agents connect outbound and authenticate with their machine credential. Enabling
+          per-machine remote management lets the server send authenticated agent commands such as
+          signed updates, command actions and remote self-uninstall; disabling it blocks those
+          server-side actions. SSH remote management and SSH provisioning are Linux-only and are not
+          offered for Windows.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2 p-3 pt-0 text-xs">
-        <p className="text-muted-foreground">
-          Local service control, installer upgrades and diagnostics run on the Windows host (for
-          example PowerShell as Administrator or <code>monitoring-agent.exe doctor</code>).
-        </p>
+        <div className="flex items-start justify-between gap-3 rounded-md border p-2">
+          <div className="min-w-0">
+            <Label htmlFor="windows-remote-management" className="text-xs font-medium">
+              Enable remote management
+            </Label>
+            <p className="mt-0.5 text-[10px] text-muted-foreground">
+              {!isAdmin
+                ? 'Administrator access is required to change remote management.'
+                : !remoteOperationsAllowed
+                  ? `${blockedReason ?? 'Remote operations are disabled by the server configuration.'} Per-machine remote management cannot be changed until server remote operations are enabled.`
+                  : toggle.isPending
+                    ? 'Saving remote management state…'
+                    : machine.management.enabled
+                      ? 'Enabled for this machine. The agent still enforces its local restrictions and advertised capabilities.'
+                      : 'Disabled for this machine. Enable it to allow signed Windows updates, command actions and remote uninstall when the agent supports them.'}
+            </p>
+          </div>
+          <Switch
+            id="windows-remote-management"
+            checked={machine.management.enabled}
+            disabled={!isAdmin || !remoteOperationsAllowed || toggle.isPending}
+            onCheckedChange={(checked) => {
+              if (remoteOperationsAllowed) toggle.mutate(checked)
+            }}
+            aria-label="Enable remote management"
+            title={
+              !isAdmin
+                ? 'Administrator access is required'
+                : !remoteOperationsAllowed
+                  ? (blockedReason ?? 'Remote operations are disabled by the server configuration.')
+                  : undefined
+            }
+          />
+        </div>
+        {!remoteOperationsAllowed ? (
+          <p
+            role="status"
+            className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[10px]"
+          >
+            {blockedReason ?? 'Remote operations are disabled by the server configuration.'}{' '}
+            Per-machine management settings and remote actions are read-only until server remote
+            operations are enabled.
+          </p>
+        ) : null}
+        {toggle.isError ? (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/10 p-2 text-[10px] text-destructive"
+          >
+            {toggle.error.message}
+          </p>
+        ) : null}
+        {!machine.management.enabled ? (
+          <p className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[10px]">
+            Per-machine remote management is disabled. Signed Windows updates, command-based actions
+            and remote uninstall stay unavailable until an administrator enables it and the agent
+            advertises the required capabilities. Local agent restrictions still apply.
+          </p>
+        ) : null}
         <div className="flex flex-wrap gap-1.5 text-[10px]">
+          <Badge variant={machine.management.enabled ? 'success' : 'warning'}>
+            remote management {machine.management.enabled ? 'enabled' : 'disabled'}
+          </Badge>
           <Badge variant={hasCapability(capabilities, 'commands') ? 'success' : 'outline'}>
             commands {hasCapability(capabilities, 'commands') ? 'advertised' : 'not advertised'}
           </Badge>
@@ -241,6 +390,16 @@ function WindowsManagementCard({ machine }: { machine: MachineDetail }) {
             {hasCapability(capabilities, 'self-uninstall') ? 'advertised' : 'not advertised'}
           </Badge>
         </div>
+        <p className="rounded-md border bg-muted/20 p-2 text-[10px] text-muted-foreground">
+          Local agent policy always wins: if <code>localRestrictions.disableRemoteManagement</code>{' '}
+          is set locally, or the signed updater/uninstall helper is unavailable, this server toggle
+          cannot override it. When this toggle is off, the server denies agent-executor command
+          actions and remote self-uninstall; signed updates also require{' '}
+          <code>agent_update.v1</code> and <code>commands</code>, and remote uninstall requires{' '}
+          <code>commands</code> and <code>self-uninstall</code>. Local service control, installer
+          upgrades and diagnostics run on the Windows host (for example PowerShell as Administrator
+          or <code>monitoring-agent.exe doctor</code>).
+        </p>
         <div className="flex flex-wrap gap-1">
           {Object.entries(machine.management.capabilities)
             .slice(0, 12)
@@ -288,11 +447,23 @@ function ManagementForm({
   machine,
   isAdmin,
   onChanged,
+  remoteOperationsAllowed,
+  blockedReason,
 }: {
   machine: MachineDetail
   isAdmin: boolean
   onChanged: () => void
+  remoteOperationsAllowed: boolean
+  blockedReason: string | null
 }) {
+  const controlsDisabled = !isAdmin || !remoteOperationsAllowed
+  const mutationBlocked = () => {
+    if (!remoteOperationsAllowed) {
+      throw new Error(
+        blockedReason ?? 'Remote operations are disabled by the server configuration.',
+      )
+    }
+  }
   const [enabled, setEnabled] = useState(machine.management.enabled)
   const [host, setHost] = useState(machine.management.host ?? '')
   const [customHost, setCustomHost] = useState(false)
@@ -324,15 +495,17 @@ function ManagementForm({
     if (!credentialRef && credentials.length === 1) setCredentialRef(credentials[0] ?? '')
   }, [credentialRef, credentials])
   const save = useMutation({
-    mutationFn: () =>
-      api.patch(`/machines/${machine.id}/management`, {
+    mutationFn: () => {
+      mutationBlocked()
+      return api.patch(`/machines/${machine.id}/management`, {
         enabled,
         host: host || null,
         port: Number(port),
         username: username || null,
         credentialRef: credentialRef || null,
         network,
-      }),
+      })
+    },
     onSuccess: () => {
       toast.success('SSH management settings saved')
       onChanged()
@@ -340,8 +513,13 @@ function ManagementForm({
     onError: (error) => toast.error(error.message),
   })
   const scan = useMutation({
-    mutationFn: () =>
-      api.post<ScannedHostKey[]>('/provisioning/host-keys/scan', { host, port: Number(port) }),
+    mutationFn: () => {
+      mutationBlocked()
+      return api.post<ScannedHostKey[]>('/provisioning/host-keys/scan', {
+        host,
+        port: Number(port),
+      })
+    },
     onSuccess: (rows) => {
       setHostKeys(Array.isArray(rows) ? rows : [])
       toast.success('Host key scanned; compare the fingerprint before approving')
@@ -349,12 +527,14 @@ function ManagementForm({
     onError: (error) => toast.error(error.message),
   })
   const approve = useMutation({
-    mutationFn: (keyType: string) =>
-      api.post('/provisioning/host-keys/approve', {
+    mutationFn: (keyType: string) => {
+      mutationBlocked()
+      return api.post('/provisioning/host-keys/approve', {
         host: host.trim(),
         port: Number(port),
         keyType,
-      }),
+      })
+    },
     onSuccess: (_, keyType) => {
       setHostKeys((current) =>
         current.map((item) =>
@@ -377,6 +557,15 @@ function ManagementForm({
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-2 p-3 pt-0 text-xs md:grid-cols-2">
+        {!remoteOperationsAllowed ? (
+          <p
+            role="status"
+            className="rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[10px] md:col-span-2"
+          >
+            {blockedReason ?? 'Remote operations are disabled by the server configuration.'} SSH
+            management settings are read-only until server remote operations are enabled.
+          </p>
+        ) : null}
         <div className="flex items-center justify-between gap-2 rounded-md border p-2 md:col-span-2">
           <div>
             <div className="font-medium">Enable controlled SSH actions</div>
@@ -384,7 +573,7 @@ function ManagementForm({
               The isolated provisioning worker executes only allowlisted commands.
             </div>
           </div>
-          <Switch checked={enabled} onCheckedChange={setEnabled} disabled={!isAdmin} />
+          <Switch checked={enabled} onCheckedChange={setEnabled} disabled={controlsDisabled} />
         </div>
         <div className="space-y-1">
           <Label>SSH host</Label>
@@ -400,7 +589,7 @@ function ManagementForm({
               setCustomHost(false)
               setHost(value)
             }}
-            disabled={!isAdmin}
+            disabled={controlsDisabled}
           >
             <SelectTrigger className="w-full">
               <SelectValue placeholder="Select an allowlisted target" />
@@ -423,7 +612,7 @@ function ManagementForm({
               }}
               placeholder="host.example.com"
               aria-label="Custom SSH host"
-              disabled={!isAdmin}
+              disabled={controlsDisabled}
             />
           ) : null}
           {options.data?.wildcards.length ? (
@@ -438,7 +627,11 @@ function ManagementForm({
               PROVISIONING_TAILSCALE_DISCOVERY.
             </p>
           ) : null}
-          <HostDiscoveryStatus options={options} refresh={refreshHosts} />
+          <HostDiscoveryStatus
+            options={options}
+            refresh={refreshHosts}
+            disabled={controlsDisabled}
+          />
         </div>
         <div className="space-y-1">
           <Label>Port</Label>
@@ -448,7 +641,7 @@ function ManagementForm({
               setPort(event.target.value)
               setHostKeys([])
             }}
-            disabled={!isAdmin}
+            disabled={controlsDisabled}
           />
         </div>
         <div className="space-y-1">
@@ -456,7 +649,7 @@ function ManagementForm({
           <Input
             value={username}
             onChange={(event) => setUsername(event.target.value)}
-            disabled={!isAdmin}
+            disabled={controlsDisabled}
           />
         </div>
         <div className="space-y-1">
@@ -464,7 +657,7 @@ function ManagementForm({
           <Select
             value={credentialRef}
             onValueChange={setCredentialRef}
-            disabled={!isAdmin || !credentialOptions.length}
+            disabled={controlsDisabled || !credentialOptions.length}
           >
             <SelectTrigger className="w-full">
               <SelectValue placeholder="No provisioning keys installed" />
@@ -490,7 +683,7 @@ function ManagementForm({
         </div>
         <div className="space-y-1">
           <Label>Network path</Label>
-          <Select value={network} onValueChange={setNetwork}>
+          <Select value={network} onValueChange={setNetwork} disabled={controlsDisabled}>
             <SelectTrigger className="w-full">
               <SelectValue />
             </SelectTrigger>
@@ -504,13 +697,19 @@ function ManagementForm({
           </Select>
         </div>
         <div className="flex items-end gap-1.5">
-          <Button size="sm" disabled={!isAdmin || save.isPending} onClick={() => save.mutate()}>
+          <Button
+            size="sm"
+            disabled={controlsDisabled || save.isPending}
+            title={!remoteOperationsAllowed ? (blockedReason ?? undefined) : undefined}
+            onClick={() => save.mutate()}
+          >
             Save
           </Button>
           <Button
             size="sm"
             variant="outline"
-            disabled={!isAdmin || !host || scan.isPending}
+            disabled={controlsDisabled || !host || scan.isPending}
+            title={!remoteOperationsAllowed ? (blockedReason ?? undefined) : undefined}
             onClick={() => scan.mutate()}
           >
             <KeyRoundIcon /> Scan host key
@@ -719,8 +918,10 @@ function WolCard({
     },
     onError: (error) => toast.error(error.message),
   })
+  // Wake relays execute the SSH magic-packet command on the relay host, so only
+  // Linux machines with approved SSH management can act as relays.
   const relays = (machinesQuery.data?.machines ?? []).filter(
-    (item: MachineSummary) => item.id !== machine.id,
+    (item: MachineSummary) => item.id !== machine.id && isLinuxPlatform(item),
   )
 
   return (
@@ -730,8 +931,8 @@ function WolCard({
           <WifiIcon className="size-3.5" /> Wake-on-LAN
         </CardTitle>
         <CardDescription>
-          A wake command is sent by an approved relay over the target network, then verified by a
-          new agent heartbeat.
+          A wake command is sent by an approved Linux SSH relay over the target network, then
+          verified by a new agent heartbeat. Windows agents cannot be selected as relays.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-2 p-3 pt-0 text-xs md:grid-cols-2">

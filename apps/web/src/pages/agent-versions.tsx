@@ -160,14 +160,25 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
   const machines = fleet.data ?? []
   const releasesById = new Map(releases.map((release) => [release.id, release]))
   const selectedRelease = releaseId ? releasesById.get(releaseId) : undefined
-  const compatibleWithSelected = (machine: FleetAgentMachineDTO) => {
-    if (!selectedRelease) return true
-    const machinePlatform = resolvePlatform({ platform: machine.platform })
+  const machinePlatform = (machine: FleetAgentMachineDTO) =>
+    resolvePlatform({ platform: machine.platform })
+  const windowsReleaseSelected =
+    resolvePlatform({ platform: selectedRelease?.platform }) === 'windows'
+  const selectionBlockReason = (machine: FleetAgentMachineDTO): string | null => {
+    if (machinePlatform(machine) === 'windows') {
+      return 'Windows agents update through Settings → Software updates → Agents (signed agent_update.v1 jobs), not this legacy SSH rollout panel.'
+    }
+    if (!selectedRelease) return null
     const releasePlatform = resolvePlatform({ platform: selectedRelease.platform })
-    if (machinePlatform !== releasePlatform) return false
-    return (
-      normalizeArchitecture(machine.architecture) === normalizeArchitecture(selectedRelease.arch)
-    )
+    if (machinePlatform(machine) !== releasePlatform) {
+      return `Requires ${platformLabel(releasePlatform)}/${selectedRelease.arch} agent release`
+    }
+    if (
+      normalizeArchitecture(machine.architecture) !== normalizeArchitecture(selectedRelease.arch)
+    ) {
+      return `Requires ${platformLabel(releasePlatform)}/${selectedRelease.arch} agent release`
+    }
+    return null
   }
 
   const previewMutation = useMutation({
@@ -216,9 +227,9 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
           <CardTitle className="text-xs">Fleet agent state</CardTitle>
           <CardDescription>
             Compatibility checks platform, architecture, protocol, installed version and active
-            jobs. Linux updates use SSH management; Windows machines are not SSH-eligible and use
-            the signed agent updater or Windows installer. Canary is the first eligible machine;
-            updates run sequentially.
+            jobs. This legacy rollout panel manages Linux SSH updates only. Windows agents update
+            through Settings → Software updates → Agents (signed agent_update.v1 jobs) or the
+            Windows installer. Canary is the first eligible Linux machine; updates run sequentially.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 p-3 pt-0">
@@ -273,12 +284,30 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
             </div>
             <Button
               variant="outline"
-              disabled={!isAdmin || !releaseId || !selected.size || previewMutation.isPending}
+              disabled={
+                !isAdmin ||
+                !releaseId ||
+                !selected.size ||
+                previewMutation.isPending ||
+                windowsReleaseSelected
+              }
+              title={
+                windowsReleaseSelected
+                  ? 'Windows agent updates are delivered from Settings → Software updates → Agents'
+                  : undefined
+              }
               onClick={() => previewMutation.mutate()}
             >
               <ShieldCheckIcon /> Preview
             </Button>
           </div>
+          {windowsReleaseSelected ? (
+            <p className="rounded-md border bg-muted/20 p-2 text-[11px] text-muted-foreground">
+              The selected release targets Windows. Legacy fleet rollouts only manage Linux SSH
+              updates; open Settings → Software updates → Agents to preview and queue signed Windows
+              agent_update.v1 update jobs.
+            </p>
+          ) : null}
           <div className="overflow-x-auto">
             <table className="w-full min-w-[760px] text-left text-xs">
               <thead className="border-b text-[10px] uppercase text-muted-foreground">
@@ -295,72 +324,69 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
                 </tr>
               </thead>
               <tbody>
-                {machines.map((machine) => (
-                  <tr key={machine.machineId} className="border-b border-border/40 last:border-0">
-                    <td className="py-1.5">
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${machine.displayName}`}
-                        checked={selected.has(machine.machineId)}
-                        disabled={!compatibleWithSelected(machine)}
-                        title={
-                          compatibleWithSelected(machine)
-                            ? undefined
-                            : selectedRelease
-                              ? `Requires ${platformLabel(resolvePlatform({ platform: selectedRelease.platform }))}/${selectedRelease.arch} agent release`
-                              : undefined
-                        }
-                        onChange={() => toggle(machine.machineId)}
-                      />
-                    </td>
-                    <td className="py-1.5">
-                      <div className="font-medium">{machine.displayName}</div>
-                      <div className="text-[10px] text-muted-foreground">{machine.hostname}</div>
-                    </td>
-                    <td>
-                      <span className="inline-flex items-center gap-1.5">
-                        <PlatformIcon
-                          platform={resolvePlatform({ platform: machine.platform })}
-                          className="size-3.5 text-muted-foreground"
+                {machines.map((machine) => {
+                  const blockReason = selectionBlockReason(machine)
+                  return (
+                    <tr key={machine.machineId} className="border-b border-border/40 last:border-0">
+                      <td className="py-1.5">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${machine.displayName}`}
+                          checked={selected.has(machine.machineId)}
+                          disabled={blockReason !== null}
+                          title={blockReason ?? undefined}
+                          onChange={() => toggle(machine.machineId)}
                         />
-                        {platformLabel(resolvePlatform({ platform: machine.platform }))}
-                      </span>
-                    </td>
-                    <td className="font-mono">{machine.agentVersion ?? '—'}</td>
-                    <td>{machine.architecture ?? '—'}</td>
-                    <td className="font-mono">
-                      {machine.latestCompatibleVersion ?? '—'}
-                      {machine.updateAvailable ? <Badge variant="warning">update</Badge> : null}
-                    </td>
-                    <td>
-                      {resolvePlatform({ platform: machine.platform }) === 'windows' ? (
-                        <Badge variant="outline">Manual / agent update</Badge>
-                      ) : (
-                        <Badge variant={machine.sshConfigured ? 'success' : 'outline'}>
-                          {machine.sshConfigured
-                            ? 'SSH managed'
-                            : machine.managementEnabled
-                              ? 'SSH incomplete'
-                              : 'SSH unset'}
-                        </Badge>
-                      )}
-                    </td>
-                    <td>
-                      <Badge variant={machine.status === 'online' ? 'success' : 'secondary'}>
-                        {machine.status}
-                      </Badge>
-                    </td>
-                    <td className="text-[10px]">
-                      {machine.activeJobStatus ? (
-                        <span>
-                          {machine.activeJobStatus} · {machine.activeJobId?.slice(0, 8)}
+                      </td>
+                      <td className="py-1.5">
+                        <div className="font-medium">{machine.displayName}</div>
+                        <div className="text-[10px] text-muted-foreground">{machine.hostname}</div>
+                      </td>
+                      <td>
+                        <span className="inline-flex items-center gap-1.5">
+                          <PlatformIcon
+                            platform={resolvePlatform({ platform: machine.platform })}
+                            className="size-3.5 text-muted-foreground"
+                          />
+                          {platformLabel(resolvePlatform({ platform: machine.platform }))}
                         </span>
-                      ) : (
-                        '—'
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="font-mono">{machine.agentVersion ?? '—'}</td>
+                      <td>{machine.architecture ?? '—'}</td>
+                      <td className="font-mono">
+                        {machine.latestCompatibleVersion ?? '—'}
+                        {machine.updateAvailable ? <Badge variant="warning">update</Badge> : null}
+                      </td>
+                      <td>
+                        {machinePlatform(machine) === 'windows' ? (
+                          <Badge variant="outline">Software updates → Agents</Badge>
+                        ) : (
+                          <Badge variant={machine.sshConfigured ? 'success' : 'outline'}>
+                            {machine.sshConfigured
+                              ? 'SSH managed'
+                              : machine.managementEnabled
+                                ? 'SSH incomplete'
+                                : 'SSH unset'}
+                          </Badge>
+                        )}
+                      </td>
+                      <td>
+                        <Badge variant={machine.status === 'online' ? 'success' : 'secondary'}>
+                          {machine.status}
+                        </Badge>
+                      </td>
+                      <td className="text-[10px]">
+                        {machine.activeJobStatus ? (
+                          <span>
+                            {machine.activeJobStatus} · {machine.activeJobId?.slice(0, 8)}
+                          </span>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -400,12 +426,27 @@ function FleetPanel({ releases }: { releases: AgentReleaseDTO[] }) {
                 <Button
                   size="sm"
                   className="ml-auto"
-                  disabled={!isAdmin || rollout.isPending || !preview.eligible.length}
+                  disabled={
+                    !isAdmin ||
+                    rollout.isPending ||
+                    !preview.eligible.length ||
+                    preview.eligible.some(
+                      (item) => resolvePlatform({ platform: item.platform }) !== 'linux',
+                    )
+                  }
                   onClick={() => rollout.mutate()}
                 >
                   <PlayIcon /> Start rollout
                 </Button>
               </div>
+              {preview.eligible.some(
+                (item) => resolvePlatform({ platform: item.platform }) !== 'linux',
+              ) ? (
+                <p className="text-[11px] text-muted-foreground">
+                  This legacy rollout endpoint supports Linux targets only. Use Settings → Software
+                  updates → Agents for Windows agent update jobs.
+                </p>
+              ) : null}
             </div>
           ) : null}
           {releaseId && releasesById.get(releaseId) ? (

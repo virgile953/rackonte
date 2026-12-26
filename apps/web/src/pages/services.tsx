@@ -103,14 +103,23 @@ function ServicesPage() {
       : platformValues.length > 1
         ? 'unknown'
         : 'linux'
+  const serviceNoun = services.length === 1 ? 'service' : 'services'
+  const tablePlatform: WebPlatform =
+    platformFilter === 'windows' || platformFilter === 'linux' ? platformFilter : fleetPlatform
+  const columns =
+    tablePlatform === 'windows'
+      ? ['Monitor', 'Service', 'Machine', 'State', 'Details', 'Startup type', 'Last change']
+      : tablePlatform === 'linux'
+        ? ['Monitor', 'Service', 'Machine', 'Active', 'Substate', 'Startup / unit', 'Last change']
+        : ['Monitor', 'Service', 'Machine', 'State', 'Details', 'Startup / unit', 'Last change']
   const description =
     services.length === 0
       ? 'No services reported yet'
       : platformValues.length > 1
         ? `${services.length} services reported (Linux systemd and Windows services) · ${failed} failed · inactive services are not treated as failures unless monitored`
         : fleetPlatform === 'unknown'
-          ? `${services.length} services reported · ${failed} failed · inactive services are not treated as failures unless monitored`
-          : `${services.length} ${serviceManagerName(fleetPlatform)} services reported · ${failed} failed · inactive services are not treated as failures unless monitored`
+          ? `${services.length} ${serviceNoun} reported · ${failed} failed · inactive services are not treated as failures unless monitored`
+          : `${services.length} ${serviceManagerName(fleetPlatform)} ${serviceNoun} reported · ${failed} failed · inactive services are not treated as failures unless monitored`
   return (
     <div>
       <PageHeader title="Services" description={description} />
@@ -160,15 +169,7 @@ function ServicesPage() {
           <table className="w-full text-xs">
             <thead className="bg-muted/40 text-left text-[10px] uppercase tracking-wider text-muted-foreground">
               <tr>
-                {[
-                  'Monitor',
-                  'Service',
-                  'Machine',
-                  'Active',
-                  'Substate',
-                  'Startup / unit',
-                  'Last change',
-                ].map((header) => (
+                {columns.map((header) => (
                   <th key={header} className="px-3 py-2 font-medium">
                     {header}
                   </th>

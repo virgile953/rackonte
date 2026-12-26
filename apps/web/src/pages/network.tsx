@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { api, type MachineListResponse, type NetworkPageResponse, queryKeys } from '@/lib/api'
-import { PlatformIcon, platformLabel, resolvePlatform } from '@/lib/platform'
+import { formatOsWithVersion, PlatformIcon, resolvePlatform } from '@/lib/platform'
 import { rootRoute } from '@/routes/root'
 
 export const networkRoute = createRoute({
@@ -212,45 +212,62 @@ function NetworkPage() {
                     <th className="px-3 py-2">Machine</th>
                     <th className="px-3 py-2">OS</th>
                     <th className="px-3 py-2">Class</th>
+                    <th className="px-3 py-2">MAC / MTU</th>
                     <th className="px-3 py-2">Speed</th>
                     <th className="px-3 py-2">Last seen</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.interfaces.map((item) => (
-                    <tr key={`${item.machineId}:${item.name}`} className="border-t">
-                      <td className="px-3 py-2 font-mono">{item.name}</td>
-                      <td className="px-3 py-2">
-                        <div className="flex items-center gap-1.5">
-                          {machineById.get(item.machineId) ? (
-                            <PlatformIcon
-                              platform={resolvePlatform(machineById.get(item.machineId)!)}
-                              className="size-3.5 text-muted-foreground"
-                            />
+                  {data.interfaces.map((item) => {
+                    const machine = machineById.get(item.machineId)
+                    return (
+                      <tr key={`${item.machineId}:${item.name}`} className="border-t">
+                        <td className="px-3 py-2">
+                          <div className="font-mono">{item.displayName || item.name}</div>
+                          {item.displayName && item.displayName !== item.name ? (
+                            <div
+                              className="max-w-64 truncate font-mono text-[9px] text-muted-foreground"
+                              title={item.name}
+                            >
+                              {item.name}
+                            </div>
                           ) : null}
-                          <span>
-                            {machineById.get(item.machineId)?.displayName ??
-                              item.machineId.slice(0, 8)}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">
-                        {machineById.get(item.machineId)?.os ??
-                          (machineById.get(item.machineId)
-                            ? platformLabel(resolvePlatform(machineById.get(item.machineId)!))
-                            : '—')}
-                      </td>
-                      <td className="px-3 py-2">
-                        <Badge variant="secondary">{item.classification}</Badge>
-                      </td>
-                      <td className="px-3 py-2">
-                        {item.speedMbps ? `${item.speedMbps} Mbps` : '—'}
-                      </td>
-                      <td className="px-3 py-2 text-muted-foreground">
-                        {formatDate(item.lastSeenAt)}
-                      </td>
-                    </tr>
-                  ))}
+                          {item.description ? (
+                            <div className="max-w-64 truncate text-[10px] text-muted-foreground">
+                              {item.description}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-1.5">
+                            {machine ? (
+                              <PlatformIcon
+                                platform={resolvePlatform(machine)}
+                                className="size-3.5 text-muted-foreground"
+                              />
+                            ) : null}
+                            <span>{machine?.displayName ?? item.machineId.slice(0, 8)}</span>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-muted-foreground">
+                          {machine ? formatOsWithVersion(machine) : '—'}
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge variant="secondary">{item.classification}</Badge>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 font-mono text-[10px] text-muted-foreground">
+                          {item.mac ?? '—'}
+                          {item.mtu ? ` · ${item.mtu} MTU` : ''}
+                        </td>
+                        <td className="px-3 py-2">
+                          {item.speedMbps ? `${item.speedMbps} Mbps` : '—'}
+                        </td>
+                        <td className="px-3 py-2 text-muted-foreground">
+                          {formatDate(item.lastSeenAt)}
+                        </td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

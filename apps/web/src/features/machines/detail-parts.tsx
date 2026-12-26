@@ -358,6 +358,19 @@ export function dedupeRows(rows: Array<Record<string, number | null>>) {
   return [...map.values()].sort((a, b) => (a.t ?? 0) - (b.t ?? 0)).slice(-800)
 }
 
+/** True when at least one of the requested series contains a finite sample. */
+export function hasNumericSeries(
+  rows: Array<Record<string, number | null>>,
+  keys: readonly string[],
+): boolean {
+  return rows.some((row) =>
+    keys.some((key) => {
+      const value = row[key]
+      return typeof value === 'number' && Number.isFinite(value)
+    }),
+  )
+}
+
 export function joinHardware(value: Record<string, unknown> | null | undefined) {
   if (!value) return '—'
   return Object.values(value).filter(Boolean).join(' · ') || '—'

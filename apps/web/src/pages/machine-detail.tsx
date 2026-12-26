@@ -32,6 +32,7 @@ import {
   ChartCard,
   dedupeRows,
   EventList,
+  hasNumericSeries,
   Info,
   MachineSettings,
   rowsFor,
@@ -46,6 +47,7 @@ import { detailSmoothingEnabled } from '@/lib/chart-preferences'
 import { isMachineTab } from '@/lib/machine-preferences'
 import {
   canSelfUninstallAgent,
+  canSelfUninstallMachine,
   dockerEmptyDescription,
   formatOsWithVersion,
   memorySwapLabel,
@@ -56,6 +58,11 @@ import {
   uninstallScopeDescription,
 } from '@/lib/platform'
 import { useSessionQuery } from '@/lib/session'
+import {
+  remoteOperationsDisabledReason,
+  systemRemoteOperationsAllowed,
+  useSystemMode,
+} from '@/lib/system-mode'
 import { AgentManagementPanel } from '@/pages/machine-management'
 import { OperationsPanel } from '@/pages/machine-operations'
 import { MachineProcesses } from '@/pages/machine-processes'
@@ -75,6 +82,7 @@ function MachineDetailPage() {
   const [deleteConfirm, setDeleteConfirm] = useState('')
   const [deleting, setDeleting] = useState(false)
   const session = useSessionQuery()
+  const systemMode = useSystemMode()
   const isAdmin = session.data?.user.role === 'admin'
   const { preference, globalScope, updatePreference, setGlobalScope } =
     useTimeRangePreference(machineId)
@@ -164,6 +172,10 @@ function MachineDetailPage() {
       history.data ? rowsFor(history.data, [{ key: 'temperature', source: 'temperature' }]) : [],
     [history.data],
   )
+  const hasTemperatureSample = useMemo(
+    () => hasNumericSeries(temperatureRows, ['temperature']),
+    [temperatureRows],
+  )
 
   if (detail.isLoading) return <LoadingState label="Loading machine" />
   if (detail.error) return <ErrorState error={detail.error} onRetry={() => detail.refetch()} />
@@ -198,7 +210,18 @@ function MachineDetailPage() {
     await queryClient.invalidateQueries({ queryKey: queryKeys.machines })
   }
 
-  const canSelfUninstall = canSelfUninstallAgent(machine.capabilities ?? [])
+  const remoteOperationsAllowed = systemRemoteOperationsAllowed(systemMode.data)
+  const selfUninstallAdvertised = canSelfUninstallAgent(machine.capabilities ?? [])
+  const canSelfUninstall =
+    remoteOperationsAllowed &&
+    canSelfUninstallMachine({
+      capabilities: machine.capabilities ?? [],
+      platform,
+      managementEnabled: machine.management.enabled,
+    })
+  const serverModeBlocksUninstall = selfUninstallAdvertised && !remoteOperationsAllowed
+  const windowsManagementBlocksUninstall =
+    platform === 'windows' && !machine.management.enabled && selfUninstallAdvertised
 
   async function deleteMachine(force: boolean) {
     setDeleting(true)
@@ -460,7 +483,7 @@ function MachineDetailPage() {
               </CardContent>
             </Card>
           </div>
-          {temperatureRows.length ? (
+          {hasTemperatureSample ? (
             <ChartCard title="Temperature" className="mt-2">
               <MetricChart
                 data={temperatureRows}
@@ -706,6 +729,27 @@ function MachineDetailPage() {
                 {uninstallScopeDescription(platform)} If you only want to remove this machine from
                 Rackonte while keeping the agent installed, choose “Delete locally only”.
               </p>
+            ) : serverModeBlocksUninstall ? (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]">
+                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                <span>
+                  {remoteOperationsDisabledReason(systemMode.data)} Remote self-uninstall is
+                  unavailable; deleting the record removes this machine and its history from
+                  Rackonte but leaves the agent installed on the host. Uninstall the agent locally
+                  on {formatOsWithVersion(machine)} if needed.
+                </span>
+              </div>
+            ) : windowsManagementBlocksUninstall ? (
+              <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]">
+                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                <span>
+                  This agent reports self-uninstall support, but remote uninstall is disabled while
+                  per-machine remote management is off. Enable remote management in the Agent tab,
+                  or uninstall the agent locally on {formatOsWithVersion(machine)}. Deleting the
+                  record removes this machine and its history from Rackonte but leaves the agent
+                  installed on the host.
+                </span>
+              </div>
             ) : (
               <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-2 text-[11px]">
                 <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-500" />

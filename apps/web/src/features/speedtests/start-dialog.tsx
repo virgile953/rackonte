@@ -20,11 +20,20 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { ACTIVE_STATUSES, sourceUnavailableReason } from '@/features/speedtests/format'
+import {
+  ACTIVE_STATUSES,
+  type SpeedtestSourcePolicy,
+  sourceUnavailableReason,
+} from '@/features/speedtests/format'
 import { SpeedtestAdvancedOptions } from '@/features/speedtests/start-dialog-options'
 import { validateSpeedtestStart } from '@/features/speedtests/start-validation'
 import { api, type MachineListResponse, queryKeys } from '@/lib/api'
 import { iperf3BinName, resolvePlatform } from '@/lib/platform'
+import {
+  systemRemoteOperationsAllowed,
+  systemSpeedtestsEnabled,
+  useSystemMode,
+} from '@/lib/system-mode'
 import { cn } from '@/lib/utils'
 
 export function SpeedtestStartDialog({
@@ -39,6 +48,13 @@ export function SpeedtestStartDialog({
   onStarted: (test: SpeedtestDTO) => void
 }) {
   const queryClient = useQueryClient()
+  const systemMode = useSystemMode()
+  const remoteOperationsAllowed = systemRemoteOperationsAllowed(systemMode.data)
+  const speedtestsEnabled = systemSpeedtestsEnabled(systemMode.data)
+  const sourcePolicy = useMemo<SpeedtestSourcePolicy>(
+    () => ({ remoteOperationsAllowed, speedtestsEnabled }),
+    [remoteOperationsAllowed, speedtestsEnabled],
+  )
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [provider, setProvider] = useState<'external-iperf3' | 'internal-http' | 'custom'>(
     'external-iperf3',
@@ -185,14 +201,16 @@ export function SpeedtestStartDialog({
     return [...rows].sort((left, right) => {
       if (left.id === machine.id) return -1
       if (right.id === machine.id) return 1
-      const leftUnavailable = sourceUnavailableReason(left) ? 1 : 0
-      const rightUnavailable = sourceUnavailableReason(right) ? 1 : 0
+      const leftUnavailable = sourceUnavailableReason(left, sourcePolicy) ? 1 : 0
+      const rightUnavailable = sourceUnavailableReason(right, sourcePolicy) ? 1 : 0
       return leftUnavailable - rightUnavailable || left.displayName.localeCompare(right.displayName)
     })
-  }, [machineList.data, machine.id])
+  }, [machineList.data, machine.id, sourcePolicy])
 
   const source = machines.find((candidate) => candidate.id === sourceId)
-  const sourceReason = source ? sourceUnavailableReason(source) : 'machine list is loading'
+  const sourceReason = source
+    ? sourceUnavailableReason(source, sourcePolicy)
+    : 'machine list is loading'
   const sourceActive = sourceHistory.data?.some((test) => ACTIVE_STATUSES.has(test.status)) ?? false
   const parsedPorts = portExpression.trim()
     ? parsePortExpression(portExpression, preview.data?.settings.maxExpandedPorts ?? 128)
@@ -233,6 +251,9 @@ export function SpeedtestStartDialog({
   const start = useMutation({
     mutationFn: () => {
       if (!source) throw new Error('Invalid speedtest configuration')
+      if (!remoteOperationsAllowed || !speedtestsEnabled) {
+        throw new Error(sourceReason ?? 'Speedtests are disabled by the server configuration')
+      }
       return api.post<SpeedtestDTO>(`/machines/${source.id}/speedtests`, {
         ...overrides,
         confirmHighBandwidth,
@@ -369,6 +390,7 @@ export function SpeedtestStartDialog({
               setConnectionTimeout={setConnectionTimeout}
               interfaceName={interfaceName}
               setInterfaceName={setInterfaceName}
+              sourcePolicy={sourcePolicy}
             />
           ) : null}
         </div>

@@ -48,8 +48,10 @@ export function DesiredAppliedCards({
   const unsupportedCatalog = catalog
     ? filterCollectorsForPlatform(catalog.collectors, platform).unsupported
     : []
-  const unsupportedReported = data.reported.collectors.filter(
-    (collector) => collector.supported === false,
+  const reportedLimitations = data.reported.collectors.filter(
+    (collector) =>
+      collector.supported === false ||
+      (collector.reason !== 'disabled' && (!collector.available || Boolean(collector.reason))),
   )
   const dockerDesired = data.resolvedConfig.enabledCollectors.includes('docker')
   const dockerBlocked = data.appliedLimitations.some(
@@ -107,11 +109,11 @@ export function DesiredAppliedCards({
                   <code>unsupportedCollectors</code>.
                 </div>
               ) : null}
-              {unsupportedReported.length > 0 ? (
+              {reportedLimitations.length > 0 ? (
                 <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
                   <div className="font-medium">Agent-reported collector limitations</div>
                   <ul className="mt-1 list-disc pl-4">
-                    {unsupportedReported.map((collector) => (
+                    {reportedLimitations.map((collector) => (
                       <li key={collector.key}>
                         {collectorLabel(collector.key)}: {collectorReasonLabel(collector.reason)}
                         {collector.detail ? ` — ${collector.detail}` : ''}
@@ -174,8 +176,15 @@ export function DesiredAppliedCards({
                   Docker is requested by the desired configuration but is blocked by this
                   machine&apos;s local agent allowlist. Add <code>docker</code> to{' '}
                   <code>localRestrictions.allowedCollectors</code> in the agent&apos;s local{' '}
-                  <code>agent.json</code> and restart <code>monitoring-agent</code>; centralized
-                  settings cannot override a local allowlist.
+                  <code>agent.json</code> and restart{' '}
+                  {platform === 'windows' ? (
+                    <>
+                      the <code>RackonteAgent</code> Windows service
+                    </>
+                  ) : (
+                    <code>monitoring-agent</code>
+                  )}
+                  ; centralized settings cannot override a local allowlist.
                 </div>
               )}
             </>

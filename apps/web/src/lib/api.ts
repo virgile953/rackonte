@@ -306,8 +306,20 @@ export interface LatestTelemetryResponse {
     writeBytes: number
     readOps: number
     writeOps: number
+    /** Live read/write throughput in bytes per second; null/absent when unavailable. */
+    readBps?: number | null
+    writeBps?: number | null
+    /** Live read/write operations per second; null/absent when unavailable. */
+    readIops?: number | null
+    writeIops?: number | null
     utilizationPct: number | null
+    /** Aggregate I/O latency retained for legacy samples and compatibility. */
     latencyMs: number | null
+    /** Per-direction latency in milliseconds; null/absent when unavailable. */
+    readLatencyMs?: number | null
+    writeLatencyMs?: number | null
+    /** Average disk queue length; null/absent when unavailable. */
+    queueLength?: number | null
   }>
   network: Array<{
     interface: string

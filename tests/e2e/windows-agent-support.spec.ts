@@ -7,6 +7,7 @@ import {
 import {
   artifactKey,
   canSelfUninstallAgent,
+  canSelfUninstallMachine,
   collectorReasonLabel,
   filterCollectorsForPlatform,
   formatOsWithVersion,
@@ -96,6 +97,34 @@ test('platform helpers normalize OS identity and gate capabilities without OS in
   expect(hasAgentUpdateTransport(['commands', 'agent_update.v1'])).toBe(true)
   expect(canSelfUninstallAgent(['commands', 'self-uninstall'])).toBe(true)
   expect(canSelfUninstallAgent(['self-uninstall'])).toBe(false)
+  expect(
+    canSelfUninstallMachine({
+      capabilities: ['commands', 'self-uninstall'],
+      platform: 'windows',
+      managementEnabled: false,
+    }),
+  ).toBe(false)
+  expect(
+    canSelfUninstallMachine({
+      capabilities: ['commands', 'self-uninstall'],
+      platform: 'windows',
+      managementEnabled: true,
+    }),
+  ).toBe(true)
+  expect(
+    canSelfUninstallMachine({
+      capabilities: ['commands'],
+      platform: 'windows',
+      managementEnabled: true,
+    }),
+  ).toBe(false)
+  expect(
+    canSelfUninstallMachine({
+      capabilities: ['commands', 'self-uninstall'],
+      platform: 'linux',
+      managementEnabled: false,
+    }),
+  ).toBe(true)
 
   expect(normalizeArchitecture('x64')).toBe('amd64')
   expect(normalizeArchitecture('x86_64')).toBe('amd64')
@@ -189,12 +218,23 @@ test('manual enrollment offers Windows PowerShell onboarding with secure token h
   expect(download?.tokenHeader).toBe(token)
 })
 
-function windowsMachineDetail(overrides: { capabilities?: string[]; managementEnabled?: boolean }) {
+function windowsMachineDetail(overrides: {
+  capabilities?: string[]
+  managementEnabled?: boolean
+  includePreviousRelease?: boolean
+}) {
   const capabilities = overrides.capabilities ?? [
     'commands',
     'platform.windows',
     'monitoring_config.v1',
   ]
+  const managementEnabled = overrides.managementEnabled ?? false
+  const agentActionAllowed = managementEnabled && capabilities.includes('commands')
+  const agentActionReason = !managementEnabled
+    ? 'Remote management is not enabled'
+    : !capabilities.includes('commands')
+      ? 'Agent does not accept commands'
+      : null
   const actions = [
     {
       id: 'agent.refresh_inventory',
@@ -204,8 +244,8 @@ function windowsMachineDetail(overrides: { capabilities?: string[]; managementEn
       risk: 'informational',
       executor: 'agent',
       confirmation: 'none',
-      available: true,
-      reason: null,
+      available: agentActionAllowed,
+      reason: agentActionReason,
     },
     {
       id: 'agent.refresh_updates',
@@ -215,8 +255,8 @@ function windowsMachineDetail(overrides: { capabilities?: string[]; managementEn
       risk: 'informational',
       executor: 'agent',
       confirmation: 'none',
-      available: true,
-      reason: null,
+      available: agentActionAllowed,
+      reason: agentActionReason,
     },
     {
       id: 'system.apply_updates',
@@ -250,6 +290,18 @@ function windowsMachineDetail(overrides: { capabilities?: string[]; managementEn
       confirmation: 'confirm',
       available: false,
       reason: 'SSH management operations are supported only for Linux machines',
+    },
+    {
+      id: 'wol.wake',
+      name: 'Wake machine',
+      description:
+        'Send a Wake-on-LAN magic packet through an authorized relay and wait for the agent.',
+      group: 'wol',
+      risk: 'low',
+      executor: 'ssh',
+      confirmation: 'confirm',
+      available: true,
+      reason: null,
     },
   ]
   return {
@@ -299,7 +351,7 @@ function windowsMachineDetail(overrides: { capabilities?: string[]; managementEn
     passwordlessSudo: null,
     sshLastCheckedAt: null,
     sshLastSuccessAt: null,
-    agentPreviousVersion: null,
+    agentPreviousVersion: overrides.includePreviousRelease ? '0.7.0' : null,
     pendingUpdateCount: null,
     rebootRequired: null,
     activeOperation: null,
@@ -350,6 +402,10 @@ function windowsMachineDetail(overrides: { capabilities?: string[]; managementEn
         id: 1,
         machineId: 'win-1',
         name: 'Ethernet',
+        displayName: 'Ethernet',
+        description: 'Intel(R) Ethernet Controller',
+        mac: 'AA:BB:CC:DD:EE:FF',
+        mtu: 1500,
         classification: 'ethernet',
         addresses: ['10.0.0.50'],
         speedMbps: 1000,
@@ -383,6 +439,27 @@ function windowsMachineDetail(overrides: { capabilities?: string[]; managementEn
     wol: null,
     recentOperations: [],
     availableAgentReleases: [
+      ...(overrides.includePreviousRelease
+        ? [
+            {
+              id: 'release-win-070',
+              version: '0.7.0',
+              arch: 'amd64',
+              platform: 'windows',
+              checksum: 'b'.repeat(64),
+              sizeBytes: 11_500_000,
+              protocolVersion: 1,
+              buildTimestamp: now - 172_800_000,
+              notes: null,
+              channel: 'stable',
+              createdAt: now - 172_800_000,
+              installedMachines: 1,
+              verified: true,
+              outdatedMachines: 0,
+              failedUpdates: 0,
+            },
+          ]
+        : []),
       {
         id: 'release-win-080',
         version: '0.8.0',
@@ -421,7 +498,9 @@ function windowsMachineDetail(overrides: { capabilities?: string[]; managementEn
   }
 }
 
-function machineConfigDto(): MachineConfigurationDTO {
+function machineConfigDto(options?: {
+  includeDisabledCollector?: boolean
+}): MachineConfigurationDTO {
   return {
     machineId: 'win-1',
     machineName: 'WIN-Workstation',
@@ -483,6 +562,30 @@ function machineConfigDto(): MachineConfigurationDTO {
           lastErrorAt: null,
           lastError: null,
         },
+        ...(options?.includeDisabledCollector
+          ? [
+              {
+                key: 'network',
+                available: false,
+                supported: true,
+                reason: 'disabled',
+                detail: 'Disabled by configuration',
+                lastSuccessAt: null,
+                lastErrorAt: null,
+                lastError: null,
+              },
+              {
+                key: 'gpu',
+                available: false,
+                supported: true,
+                reason: 'missing-dependency',
+                detail: 'nvidia-smi unavailable',
+                lastSuccessAt: null,
+                lastErrorAt: null,
+                lastError: null,
+              },
+            ]
+          : []),
       ],
       lastAppliedRevision: 2,
       appliedAt: now,
@@ -510,6 +613,12 @@ async function mockWindowsMachine(
   page: Page,
   capabilitiesRef: { current: string[] },
   managementEnabledRef?: { current: boolean },
+  options?: {
+    includePreviousRelease?: boolean
+    legacyDiskLatency?: boolean
+    nullDiskRates?: boolean
+    includeDisabledCollector?: boolean
+  },
 ) {
   await page.route(/\/api\/v1\/machines\/win-1(?:\?.*)?$/, async (route) => {
     const uri = route.request().url()
@@ -521,6 +630,7 @@ async function mockWindowsMachine(
       json: windowsMachineDetail({
         capabilities: capabilitiesRef.current,
         managementEnabled: managementEnabledRef?.current ?? false,
+        includePreviousRelease: options?.includePreviousRelease,
       }),
     })
   })
@@ -567,17 +677,71 @@ async function mockWindowsMachine(
             readOnly: false,
           },
         ],
-        disks: [
-          {
-            device: 'PhysicalDrive0',
-            readBytes: 1_000_000,
-            writeBytes: 500_000,
-            readOps: 100,
-            writeOps: 50,
-            utilizationPct: null,
-            latencyMs: null,
-          },
-        ],
+        disks: options?.legacyDiskLatency
+          ? [
+              {
+                device: 'PhysicalDriveLegacy',
+                readBytes: 1_000_000,
+                writeBytes: 500_000,
+                readOps: 100,
+                writeOps: 50,
+                utilizationPct: 5.5,
+                latencyMs: 3.25,
+              },
+            ]
+          : options?.nullDiskRates
+            ? [
+                {
+                  device: 'PhysicalDrive0',
+                  readBytes: 1_000_000,
+                  writeBytes: 500_000,
+                  readOps: 100,
+                  writeOps: 50,
+                  readBps: null,
+                  writeBps: null,
+                  readIops: null,
+                  writeIops: null,
+                  utilizationPct: null,
+                  latencyMs: null,
+                  readLatencyMs: null,
+                  writeLatencyMs: null,
+                  queueLength: null,
+                },
+              ]
+            : [
+                {
+                  device: 'PhysicalDrive0',
+                  readBytes: 1_000_000,
+                  writeBytes: 500_000,
+                  readOps: 100,
+                  writeOps: 50,
+                  readBps: 50_000,
+                  writeBps: 20_000,
+                  readIops: 12.5,
+                  writeIops: 4.5,
+                  utilizationPct: 12.3,
+                  latencyMs: 1.5,
+                  readLatencyMs: 0.8,
+                  writeLatencyMs: 2.5,
+                  queueLength: 0.75,
+                },
+                {
+                  device: 'PhysicalDrive1',
+                  readBytes: 0,
+                  writeBytes: 0,
+                  readOps: 0,
+                  writeOps: 0,
+                  readBps: null,
+                  writeBps: null,
+                  readIops: null,
+                  writeIops: null,
+                  utilizationPct: null,
+                  latencyMs: null,
+                  readLatencyMs: null,
+                  writeLatencyMs: null,
+                  queueLength: null,
+                },
+              ],
         network: [
           {
             interface: 'Ethernet',
@@ -646,7 +810,11 @@ async function mockWindowsMachine(
   )
   await page.route(/\/api\/v1\/machines\/win-1\/configuration(?:\?.*)?$/, (route) => {
     if (route.request().method() === 'GET') {
-      return route.fulfill({ json: machineConfigDto() })
+      return route.fulfill({
+        json: machineConfigDto({
+          includeDisabledCollector: options?.includeDisabledCollector,
+        }),
+      })
     }
     return route.fallback()
   })
@@ -703,6 +871,124 @@ async function mockWindowsMachine(
         machines: [preview],
       },
     })
+  })
+}
+
+function systemModeFixture(input: {
+  operatingMode: 'monitoring' | 'managed' | 'provisioning'
+  managementEnabled: boolean
+}) {
+  const remote = input.managementEnabled && input.operatingMode !== 'monitoring'
+  return {
+    operatingMode: input.operatingMode,
+    managementEnabled: input.managementEnabled,
+    demoMode: false,
+    simulatorEnabled: false,
+    speedtestEnabled: true,
+    provisioningEnabled: input.operatingMode === 'provisioning',
+    features: {
+      telemetry: true,
+      alerts: true,
+      remoteOperations: remote,
+      sshManagement: remote,
+      provisioning: input.operatingMode === 'provisioning',
+      agentUpdates: remote,
+      speedtests: true,
+      syntheticMonitors: true,
+    },
+  }
+}
+
+test('Settings operating mode status lists Windows agent_update.v1 agent updates', async ({
+  page,
+}) => {
+  await page.route(/\/api\/v1\/system\/mode$/, (route) =>
+    route.fulfill({
+      json: systemModeFixture({ operatingMode: 'managed', managementEnabled: true }),
+    }),
+  )
+  await page.goto('/settings/general')
+  await expect(page.getByText('Operating mode: managed')).toBeVisible()
+  await expect(
+    page.getByText('Linux SSH rollouts and Windows agent_update.v1 agent updates'),
+  ).toBeVisible()
+})
+
+for (const scenario of [
+  {
+    name: 'monitoring-only',
+    operatingMode: 'monitoring' as const,
+    managementEnabled: false,
+    expectedReason: /monitoring-only mode/,
+  },
+  {
+    name: 'global-management-disabled',
+    operatingMode: 'managed' as const,
+    managementEnabled: false,
+    expectedReason: /global remote management is off/,
+  },
+]) {
+  test(`server ${scenario.name} mode gates Windows management, operations, speedtest and self-uninstall`, async ({
+    page,
+  }) => {
+    const capabilities = {
+      current: [
+        'commands',
+        'platform.windows',
+        'monitoring_config.v1',
+        'agent_update.v1',
+        'self-uninstall',
+        'speedtest',
+      ],
+    }
+    const managementEnabled = { current: true }
+    await page.route(/\/api\/v1\/system\/mode$/, (route) =>
+      route.fulfill({
+        json: systemModeFixture({
+          operatingMode: scenario.operatingMode,
+          managementEnabled: scenario.managementEnabled,
+        }),
+      }),
+    )
+    await mockWindowsMachine(page, capabilities, managementEnabled, {
+      includePreviousRelease: true,
+    })
+    await page.goto('/machines/win-1')
+
+    await page.getByRole('tab', { name: 'Agent', exact: true }).click()
+    const toggle = page.getByRole('switch', { name: 'Enable remote management' })
+    await expect(toggle).toBeChecked()
+    await expect(toggle).toBeDisabled()
+    await expect(
+      page.getByText(
+        /Per-machine remote management cannot be changed until server remote operations are enabled/,
+      ),
+    ).toBeVisible()
+    await expect(page.getByText(scenario.expectedReason).first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Update', exact: true })).toBeDisabled()
+    await expect(page.getByRole('button', { name: 'Roll back', exact: true })).toBeDisabled()
+
+    await page.getByRole('button', { name: 'Delete', exact: true }).click()
+    const deleteDialog = page.getByRole('dialog')
+    await expect(deleteDialog.getByText(/Remote self-uninstall is unavailable/)).toBeVisible()
+    await expect(
+      deleteDialog.getByRole('button', { name: 'Uninstall agent & delete' }),
+    ).toHaveCount(0)
+    await expect(deleteDialog.getByRole('button', { name: 'Delete locally only' })).toHaveCount(0)
+    await expect(
+      deleteDialog.getByRole('button', { name: 'Delete local record only' }),
+    ).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await page.getByRole('tab', { name: 'Operations' }).click()
+    const refreshInventory = page.getByRole('button', { name: /Refresh hardware inventory/ })
+    await expect(refreshInventory).toBeDisabled()
+    await expect(
+      page.getByText(/Controlled actions cannot run until server remote operations are enabled/),
+    ).toBeVisible()
+    await page.getByRole('tab', { name: 'Speedtest' }).click()
+    await expect(page.getByRole('button', { name: 'Run speedtest' })).toBeDisabled()
+    await expect(page.getByTestId('speedtest-reason')).toContainText(scenario.expectedReason)
   })
 }
 
@@ -778,10 +1064,12 @@ test('Windows machine pages use native terminology, null-safe metrics and capabi
 
   await page.getByRole('navigation').getByRole('link', { name: 'Services', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Services' })).toBeVisible()
-  await expect(page.getByText(/1 Windows services reported/)).toBeVisible()
+  await expect(page.getByText(/1 Windows service reported/)).toBeVisible()
   await expect(page.getByText('RackonteAgent', { exact: true })).toBeVisible()
   await expect(page.getByText('automatic', { exact: true })).toBeVisible()
-  await expect(page.getByRole('columnheader', { name: 'Startup / unit' })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'Startup type' })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'Details' })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'State' })).toBeVisible()
   await expect(page.getByText(/systemd/)).toHaveCount(0)
 
   await page.getByRole('navigation').getByRole('link', { name: 'Machines', exact: true }).click()
@@ -795,6 +1083,7 @@ test('Windows machine pages use native terminology, null-safe metrics and capabi
   await expect(page.getByText('Not reported', { exact: true })).toBeVisible()
   await expect(page.getByText('Swap used')).toHaveCount(0)
   await expect(page.getByText('I/O wait / steal')).toHaveCount(0)
+  await expect(page.locator('[aria-label="Temperature history"]')).toHaveCount(0)
 
   await page.getByRole('tab', { name: 'Processes' }).click()
   await expect(
@@ -807,6 +1096,50 @@ test('Windows machine pages use native terminology, null-safe metrics and capabi
   await expect(page.getByText('Filesystems and volumes')).toBeVisible()
   await expect(page.getByRole('columnheader', { name: 'Volume' })).toBeVisible()
   await expect(page.getByText('C:\\').first()).toBeVisible()
+  for (const header of [
+    'Read B/s',
+    'Write B/s',
+    'Read IOPS',
+    'Write IOPS',
+    'Utilization',
+    'Read latency',
+    'Write latency',
+    'Queue',
+    'Read total',
+    'Write total',
+  ]) {
+    await expect(page.getByRole('columnheader', { name: header, exact: true })).toBeVisible()
+  }
+  await expect(page.getByRole('columnheader', { name: 'Latency', exact: true })).toHaveCount(0)
+  const liveDiskRow = page.locator('tr').filter({ hasText: 'PhysicalDrive0' })
+  await expect(liveDiskRow.locator('td').nth(1)).toHaveText('48.8 KiB/s')
+  await expect(liveDiskRow.locator('td').nth(2)).toHaveText('19.5 KiB/s')
+  await expect(liveDiskRow.locator('td').nth(3)).toHaveText('12.5')
+  await expect(liveDiskRow.locator('td').nth(4)).toHaveText('4.5')
+  await expect(liveDiskRow.locator('td').nth(5)).toHaveText('12.3%')
+  await expect(liveDiskRow.locator('td').nth(6)).toHaveText('0.80 ms')
+  await expect(liveDiskRow.locator('td').nth(7)).toHaveText('2.50 ms')
+  await expect(liveDiskRow.locator('td').nth(8)).toHaveText('0.75')
+  await expect(liveDiskRow.locator('td').nth(9)).toContainText('976.6 KiB')
+  await expect(liveDiskRow.locator('td').nth(9)).toContainText('100 ops')
+  await expect(liveDiskRow.locator('td').nth(10)).toContainText('488.3 KiB')
+  await expect(liveDiskRow.locator('td').nth(10)).toContainText('50 ops')
+
+  const emptyDiskRow = page.locator('tr').filter({ hasText: 'PhysicalDrive1' })
+  for (const index of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    await expect(emptyDiskRow.locator('td').nth(index)).toHaveText('—')
+  }
+  await expect(emptyDiskRow).not.toContainText('0 B/s')
+  await expect(emptyDiskRow).not.toContainText('0.0%')
+  await expect(emptyDiskRow.locator('td').nth(9)).toContainText('0 B')
+  await expect(emptyDiskRow.locator('td').nth(9)).toContainText('0 ops')
+
+  await page.getByRole('tab', { name: 'Network' }).click()
+  await expect(page.getByRole('columnheader', { name: 'MAC' })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'MTU' })).toBeVisible()
+  await expect(page.getByText('Intel(R) Ethernet Controller').first()).toBeVisible()
+  await expect(page.getByText('AA:BB:CC:DD:EE:FF').first()).toBeVisible()
+  await expect(page.getByText('1500', { exact: true }).first()).toBeVisible()
 
   await page.getByRole('tab', { name: 'Containers' }).click()
   await expect(page.getByText('No containers reported')).toBeVisible()
@@ -819,7 +1152,14 @@ test('Windows machine pages use native terminology, null-safe metrics and capabi
   await expect(page.getByText(/systemd/)).toHaveCount(0)
 
   await page.getByRole('tab', { name: 'Operations' }).click()
-  await expect(page.getByText('Refresh hardware inventory')).toBeVisible()
+  const refreshInventory = page.getByRole('button', { name: /Refresh hardware inventory/ })
+  await expect(refreshInventory).toBeVisible()
+  await expect(refreshInventory).toBeDisabled()
+  await expect(refreshInventory).toHaveAttribute('title', 'Remote management is not enabled')
+  await expect(
+    page.getByText(/Agent command actions are disabled while per-machine remote management is off/),
+  ).toBeVisible()
+  await expect(page.getByRole('button', { name: /Wake machine/ })).toBeVisible()
   await expect(page.getByRole('button', { name: /Refresh update status/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Reboot machine/ })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /Apply package updates/ })).toHaveCount(0)
@@ -831,6 +1171,8 @@ test('Windows machine pages use native terminology, null-safe metrics and capabi
   await expect(page.getByRole('heading', { name: 'SSH management' })).toHaveCount(0)
   await expect(page.getByText('Remote management', { exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Update', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Reinstall', exact: true })).toBeDisabled()
+  await expect(page.getByText(/Per-machine remote management is disabled/).first()).toBeVisible()
   await expect(page.getByText(/require the signed updater helper/).first()).toBeVisible()
   await expect(page.getByText(/agent_update\.v1/).first()).toBeVisible()
 
@@ -856,8 +1198,16 @@ test('Windows machine pages use native terminology, null-safe metrics and capabi
   ]
   managementEnabled.current = true
   await page.reload()
+  await page.getByRole('tab', { name: 'Operations' }).click()
+  await expect(page.getByRole('button', { name: /Refresh hardware inventory/ })).toBeEnabled()
   await page.getByRole('tab', { name: 'Agent', exact: true }).click()
+  await expect(page.getByRole('switch', { name: 'Enable remote management' })).toBeChecked()
   await expect(page.getByRole('button', { name: 'Update', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Reinstall', exact: true })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Reinstall', exact: true })).toHaveAttribute(
+    'title',
+    /not supported over agent_update\.v1/,
+  )
   await expect(page.getByText(/The agent reports/)).toBeVisible()
   await page.getByRole('button', { name: 'Delete', exact: true }).click()
   const updatedDialog = page.getByRole('dialog')
@@ -868,6 +1218,447 @@ test('Windows machine pages use native terminology, null-safe metrics and capabi
     updatedDialog.getByRole('button', { name: 'Uninstall agent & delete' }),
   ).toBeVisible()
   await expect(updatedDialog.getByRole('button', { name: 'Delete locally only' })).toBeVisible()
+})
+
+test('Windows remote management toggle enables and disables without exposing SSH fields', async ({
+  page,
+}) => {
+  const capabilities = {
+    current: [
+      'commands',
+      'platform.windows',
+      'monitoring_config.v1',
+      'agent_update.v1',
+      'self-uninstall',
+      'speedtest',
+    ],
+  }
+  const managementEnabled = { current: false }
+  await mockWindowsMachine(page, capabilities, managementEnabled)
+  const patchBodies: Array<Record<string, unknown>> = []
+  await page.route(/\/api\/v1\/machines\/win-1\/management$/, async (route) => {
+    if (route.request().method() !== 'PATCH') {
+      await route.fallback()
+      return
+    }
+    const body = route.request().postDataJSON() as { enabled: boolean }
+    patchBodies.push(body)
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    managementEnabled.current = body.enabled
+    await route.fulfill({
+      json: {
+        enabled: body.enabled,
+        host: null,
+        port: 22,
+        username: null,
+        credentialRef: null,
+        network: null,
+        hostKeyFingerprint: null,
+        hostKeyApproved: false,
+        passwordlessSudo: null,
+        lastCheckedAt: null,
+        lastSuccessAt: null,
+        capabilities: {},
+      },
+    })
+  })
+
+  await page.goto('/machines/win-1')
+  await page.getByRole('tab', { name: 'Agent', exact: true }).click()
+  const toggle = page.getByRole('switch', { name: 'Enable remote management' })
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await expect(page.getByRole('heading', { name: 'SSH management' })).toHaveCount(0)
+  await expect(page.getByLabel('SSH host', { exact: true })).toHaveCount(0)
+  await expect(page.getByText('Private key file', { exact: true })).toHaveCount(0)
+  await expect(page.getByText(/localRestrictions\.disableRemoteManagement/)).toBeVisible()
+  await expect(page.getByText(/agent_update\.v1/).first()).toBeVisible()
+  await expect(page.getByText(/self-uninstall/).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Update', exact: true })).toBeDisabled()
+
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  const disabledDeleteDialog = page.getByRole('dialog')
+  await expect(
+    disabledDeleteDialog.getByText(
+      /remote uninstall is disabled while per-machine remote management is off/,
+    ),
+  ).toBeVisible()
+  await expect(
+    disabledDeleteDialog.getByRole('button', { name: 'Uninstall agent & delete' }),
+  ).toHaveCount(0)
+  await expect(
+    disabledDeleteDialog.getByRole('button', { name: 'Delete locally only' }),
+  ).toHaveCount(0)
+  await expect(
+    disabledDeleteDialog.getByRole('button', { name: 'Delete local record only' }),
+  ).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('tab', { name: 'Operations' }).click()
+  await expect(page.getByRole('button', { name: /Refresh hardware inventory/ })).toBeDisabled()
+  await expect(
+    page.getByText(/Agent command actions are disabled while per-machine remote management is off/),
+  ).toBeVisible()
+  await page.getByRole('tab', { name: 'Speedtest' }).click()
+  await expect(page.getByTestId('speedtest-reason')).toContainText(
+    'Per-machine remote management is disabled',
+  )
+  await expect(page.getByRole('button', { name: 'Run speedtest' })).toBeDisabled()
+  await page.getByRole('tab', { name: 'Agent', exact: true }).click()
+
+  await toggle.click()
+  await expect(toggle).toBeDisabled()
+  await expect(page.getByText('Saving remote management state…')).toBeVisible()
+  await expect.poll(() => patchBodies.length).toBe(1)
+  expect(patchBodies[0]).toEqual({ enabled: true })
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).toBeChecked()
+  await expect(page.getByRole('button', { name: 'Update', exact: true })).toBeEnabled()
+
+  await page.getByRole('button', { name: 'Delete', exact: true }).click()
+  const enabledDeleteDialog = page.getByRole('dialog')
+  await expect(
+    enabledDeleteDialog.getByRole('button', { name: 'Uninstall agent & delete' }),
+  ).toBeVisible()
+  await expect(
+    enabledDeleteDialog.getByRole('button', { name: 'Delete locally only' }),
+  ).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page.getByRole('tab', { name: 'Operations' }).click()
+  await expect(page.getByRole('button', { name: /Refresh hardware inventory/ })).toBeEnabled()
+  await page.getByRole('tab', { name: 'Speedtest' }).click()
+  await expect(page.getByTestId('speedtest-reason')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Run speedtest' })).toBeEnabled()
+  await page.getByRole('tab', { name: 'Agent', exact: true }).click()
+
+  await toggle.click()
+  await expect.poll(() => patchBodies.length).toBe(2)
+  expect(patchBodies[1]).toEqual({ enabled: false })
+  await expect(toggle).toBeEnabled()
+  await expect(toggle).not.toBeChecked()
+  await expect(page.getByRole('button', { name: 'Update', exact: true })).toBeDisabled()
+  await expect(page.getByText(/Per-machine remote management is disabled/).first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'SSH management' })).toHaveCount(0)
+})
+
+test('Windows remote management toggle is disabled for non-admin viewers', async ({ page }) => {
+  await page.route(/\/api\/v1\/auth\/me$/, (route) =>
+    route.fulfill({
+      json: {
+        user: {
+          id: 'viewer-1',
+          name: 'Viewer',
+          email: 'viewer@example.com',
+          role: 'viewer',
+          twoFactorEnabled: false,
+        },
+        session: { id: 'session-viewer', createdAt: now, expiresAt: now + 3_600_000 },
+      },
+    }),
+  )
+  const capabilities = {
+    current: ['commands', 'platform.windows', 'monitoring_config.v1'],
+  }
+  const managementEnabled = { current: true }
+  await mockWindowsMachine(page, capabilities, managementEnabled)
+  await page.goto('/machines/win-1')
+  await page.getByRole('tab', { name: 'Agent', exact: true }).click()
+  const toggle = page.getByRole('switch', { name: 'Enable remote management' })
+  await expect(toggle).toBeVisible()
+  await expect(toggle).toBeDisabled()
+  await expect(toggle).toBeChecked()
+  await expect(
+    page.getByText('Administrator access is required to change remote management.'),
+  ).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'SSH management' })).toHaveCount(0)
+  await expect(page.getByLabel('SSH host', { exact: true })).toHaveCount(0)
+})
+
+test('Storage tab hides disk throughput chart when every latest disk rate is null', async ({
+  page,
+}) => {
+  const capabilities = {
+    current: ['commands', 'platform.windows', 'monitoring_config.v1'],
+  }
+  await mockWindowsMachine(page, capabilities, undefined, { nullDiskRates: true })
+  await page.goto('/machines/win-1')
+  await page.getByRole('tab', { name: 'Storage' }).click()
+  await expect(page.getByText(/No disk counter samples reported/)).toBeVisible()
+  await expect(page.locator('[aria-label="Disk I/O history"]')).toHaveCount(0)
+  const row = page.locator('tr').filter({ hasText: 'PhysicalDrive0' })
+  await expect(row.locator('td').nth(1)).toHaveText('—')
+  await expect(row.locator('td').nth(2)).toHaveText('—')
+  await expect(row).not.toContainText('0 B/s')
+})
+
+test('Storage tab falls back to aggregate disk latency for older snapshots', async ({ page }) => {
+  const capabilities = {
+    current: ['commands', 'platform.windows', 'monitoring_config.v1'],
+  }
+  await mockWindowsMachine(page, capabilities, undefined, { legacyDiskLatency: true })
+  await page.goto('/machines/win-1')
+  await page.getByRole('tab', { name: 'Storage' }).click()
+  await expect(page.getByRole('columnheader', { name: 'Latency', exact: true })).toBeVisible()
+  await expect(page.getByRole('columnheader', { name: 'Read latency', exact: true })).toHaveCount(0)
+  const row = page.locator('tr').filter({ hasText: 'PhysicalDriveLegacy' })
+  await expect(row.locator('td').nth(1)).toHaveText('—')
+  await expect(row.locator('td').nth(2)).toHaveText('—')
+  await expect(row.locator('td').nth(3)).toHaveText('—')
+  await expect(row.locator('td').nth(4)).toHaveText('—')
+  await expect(row.locator('td').nth(5)).toHaveText('5.5%')
+  await expect(row.locator('td').nth(6)).toHaveText('3.25 ms')
+  await expect(row.locator('td').nth(7)).toHaveText('—')
+  await expect(row).not.toContainText('0 B/s')
+})
+
+test('Windows machine detail tabs remain responsive on a mobile viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const capabilities = {
+    current: [
+      'commands',
+      'platform.windows',
+      'monitoring_config.v1',
+      'agent_update.v1',
+      'self-uninstall',
+    ],
+  }
+  const managementEnabled = { current: true }
+  await mockWindowsMachine(page, capabilities, managementEnabled, {
+    includePreviousRelease: true,
+  })
+  await page.goto('/machines/win-1')
+  await expect(page.getByRole('heading', { name: 'WIN-Workstation' })).toBeVisible()
+  for (const tab of [
+    'CPU & memory',
+    'Processes',
+    'Storage',
+    'Network',
+    'Hardware',
+    'Services',
+    'Operations',
+    'Configuration',
+    'Agent',
+  ]) {
+    await page.getByRole('tab', { name: tab, exact: true }).click()
+    await expect
+      .poll(() =>
+        page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+      )
+      .toBe(true)
+  }
+})
+
+test('Windows agent update and rollback use the existing machine agent-update route', async ({
+  page,
+}) => {
+  const capabilities = {
+    current: [
+      'commands',
+      'platform.windows',
+      'monitoring_config.v1',
+      'agent_update.v1',
+      'self-uninstall',
+    ],
+  }
+  const managementEnabled = { current: true }
+  await mockWindowsMachine(page, capabilities, managementEnabled, {
+    includePreviousRelease: true,
+  })
+  const bodies: Array<Record<string, unknown>> = []
+  await page.route(/\/api\/v1\/machines\/win-1\/agent-update$/, async (route) => {
+    const body = route.request().postDataJSON() as Record<string, unknown>
+    bodies.push(body)
+    const rollback = body.action === 'agent.rollback'
+    await route.fulfill({
+      status: 200,
+      json: {
+        id: `job-win-${bodies.length}`,
+        machineId: 'win-1',
+        operation: rollback ? 'rollback' : 'update',
+        version: rollback ? '0.7.0' : '0.8.0',
+        previousVersion: rollback ? '0.8.0' : '0.7.0',
+        platform: 'windows',
+        arch: 'amd64',
+        state: 'pending',
+      },
+    })
+  })
+
+  await page.goto('/machines/win-1')
+  await page.getByRole('tab', { name: 'Agent', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Reinstall', exact: true })).toBeDisabled()
+  await page.getByRole('button', { name: 'Update', exact: true }).click()
+  await expect(page.getByText('Signed Windows agent update request queued')).toBeVisible()
+  await expect.poll(() => bodies.length).toBe(1)
+  expect(bodies[0]).toEqual({
+    releaseId: 'release-win-080',
+    action: 'agent.update',
+    force: false,
+    previousReleaseId: 'release-win-070',
+  })
+
+  await page.getByRole('button', { name: 'Roll back', exact: true }).click()
+  await expect.poll(() => bodies.length).toBe(2)
+  expect(bodies[1]).toEqual({
+    releaseId: 'release-win-080',
+    action: 'agent.rollback',
+    force: false,
+    previousReleaseId: 'release-win-070',
+  })
+})
+
+test('Windows network page shows friendly interface names and adapter metadata', async ({
+  page,
+}) => {
+  const machine = windowsMachineDetail({})
+  await page.route(/\/api\/v1\/machines(?:\?.*)?$/, (route) =>
+    route.fulfill({ json: { machines: [machine] } }),
+  )
+  await page.route(/\/api\/v1\/network\?.*/, (route) =>
+    route.fulfill({
+      json: {
+        usage: [],
+        quotas: [],
+        interfaces: [
+          {
+            id: 1,
+            machineId: 'win-1',
+            name: '{11111111-2222-3333-4444-555555555555}',
+            displayName: 'Ethernet',
+            description: 'Intel(R) Ethernet Controller',
+            mac: 'AA:BB:CC:DD:EE:FF',
+            mtu: 1500,
+            classification: 'ethernet',
+            addresses: ['10.0.0.50'],
+            speedMbps: 1000,
+            linkUp: true,
+            monitored: true,
+            accounting: true,
+            lastSeenAt: now,
+          },
+        ],
+      },
+    }),
+  )
+  await page.route(/\/api\/v1\/latency\/matrix(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: {
+        serverTime: now,
+        transport: 'tailscale',
+        method: 'tailscale',
+        staleAfterMs: 300_000,
+        machines: [],
+        cells: [],
+        targets: [],
+      },
+    }),
+  )
+
+  await page.goto('/network')
+  await expect(page.getByRole('heading', { name: 'Network' })).toBeVisible()
+  await expect(page.getByText('Ethernet', { exact: true })).toBeVisible()
+  await expect(page.getByText('Intel(R) Ethernet Controller')).toBeVisible()
+  await expect(page.getByText('AA:BB:CC:DD:EE:FF · 1500 MTU')).toBeVisible()
+  await expect(page.getByText('{11111111-2222-3333-4444-555555555555}')).toBeVisible()
+  await expect(page.getByText('Windows 11 Pro · Build 22631')).toBeVisible()
+})
+
+test('Agent versions Fleet disables Windows targets and points to signed agent updates', async ({
+  page,
+}) => {
+  const fixture = windowsMachineDetail({})
+  const windowsRelease = fixture.availableAgentReleases[0]!
+  const linuxRelease = {
+    ...windowsRelease,
+    id: 'release-linux-080',
+    platform: 'linux',
+    arch: 'amd64',
+  }
+  await page.route(/\/api\/v1\/agent-releases(?:\?.*)?$/, (route) =>
+    route.fulfill({ json: [linuxRelease, windowsRelease] }),
+  )
+  await page.route(/\/api\/v1\/agent-releases\/fleet(?:\?.*)?$/, (route) =>
+    route.fulfill({
+      json: [
+        {
+          machineId: 'linux-1',
+          displayName: 'LINUX-Server',
+          hostname: 'linux-srv',
+          status: 'online',
+          provider: null,
+          category: 'server',
+          tags: [],
+          architecture: 'x86_64',
+          platform: 'linux',
+          agentVersion: '0.7.0',
+          protocolVersion: 1,
+          latestCompatibleReleaseId: linuxRelease.id,
+          latestCompatibleVersion: '0.8.0',
+          updateAvailable: true,
+          managementEnabled: true,
+          sshConfigured: true,
+          activeJobId: null,
+          activeJobStatus: null,
+          lastUpdateStatus: null,
+          lastUpdateAt: null,
+        },
+        {
+          machineId: 'win-1',
+          displayName: 'WIN-Workstation',
+          hostname: 'win-ws',
+          status: 'online',
+          provider: 'Contoso',
+          category: 'development-workstation',
+          tags: ['windows'],
+          architecture: 'x86_64',
+          platform: 'windows',
+          agentVersion: '0.7.0',
+          protocolVersion: 1,
+          latestCompatibleReleaseId: windowsRelease.id,
+          latestCompatibleVersion: '0.8.0',
+          updateAvailable: true,
+          managementEnabled: false,
+          sshConfigured: false,
+          activeJobId: null,
+          activeJobStatus: null,
+          lastUpdateStatus: null,
+          lastUpdateAt: null,
+        },
+      ],
+    }),
+  )
+
+  await page.goto('/agent-versions')
+  await page.getByRole('tab', { name: 'Fleet' }).click()
+  await expect(page.getByText('Fleet agent state')).toBeVisible()
+  const windowsCheckbox = page.getByRole('checkbox', { name: 'Select WIN-Workstation' })
+  const linuxCheckbox = page.getByRole('checkbox', { name: 'Select LINUX-Server' })
+  await expect(windowsCheckbox).toBeDisabled()
+  await expect(windowsCheckbox).toHaveAttribute('title', /Software updates → Agents/)
+  await expect(linuxCheckbox).toBeEnabled()
+  await expect(page.getByText('Software updates → Agents', { exact: true })).toBeVisible()
+
+  await page.getByRole('combobox').first().click()
+  await page.getByRole('option', { name: /0\.8\.0 · Windows/ }).click()
+  await expect(page.getByText(/Legacy fleet rollouts only manage Linux SSH updates/)).toBeVisible()
+  await expect(windowsCheckbox).toBeDisabled()
+  await expect(linuxCheckbox).toBeDisabled()
+})
+
+test('Disabled collectors are not listed as agent-reported limitations', async ({ page }) => {
+  const capabilities = {
+    current: ['commands', 'platform.windows', 'monitoring_config.v1'],
+  }
+  await mockWindowsMachine(page, capabilities, undefined, { includeDisabledCollector: true })
+  await page.goto('/machines/win-1')
+  await page.getByRole('tab', { name: 'Configuration' }).click()
+  await expect(page.getByText('Agent-reported collector limitations')).toBeVisible()
+  await expect(page.getByText(/OS package updates: Not supported on this platform/)).toBeVisible()
+  await expect(page.getByText(/GPU: Optional dependency is missing/)).toBeVisible()
+  await expect(page.getByText('Network: Disabled by configuration')).toHaveCount(0)
+  await expect(page.getByText('Disabled by configuration').first()).toBeVisible()
 })
 
 test('Windows machine configuration explains unsupported collectors and preview omissions', async ({
@@ -1042,7 +1833,7 @@ function softwareOverview() {
       channel: 'stable',
       releaseId: 'server-0.3.6',
       apiVersion: 'v1',
-      databaseMigration: '0014_windows_agent_support',
+      databaseMigration: '0017_windows_disk_metrics',
       installationMethod: 'docker-compose',
       development: false,
       verifiedOfficial: true,
@@ -1078,7 +1869,7 @@ function softwareOverview() {
       releaseId: 'server-0.3.6',
       apiVersion: 'v1',
       agentProtocol: { current: 1, minimum: 1, supported: [1] },
-      databaseMigration: '0014_windows_agent_support',
+      databaseMigration: '0017_windows_disk_metrics',
       targetDatabaseMigration: null,
       development: false,
       verifiedOfficial: true,
@@ -1116,6 +1907,8 @@ function softwareOverview() {
           compatible: true,
           deploymentEligible: false,
           eligibilityReasons: ['verified_artifact_not_cached'],
+          agentUpdateCapable: false,
+          deploymentTransport: 'ssh',
           managementEnabled: true,
           sshConfigured: true,
           online: true,
@@ -1138,6 +1931,8 @@ function softwareOverview() {
           compatible: true,
           deploymentEligible: false,
           eligibilityReasons: ['manual_installation_required'],
+          agentUpdateCapable: true,
+          deploymentTransport: 'agent_update',
           managementEnabled: false,
           sshConfigured: false,
           online: true,
@@ -1159,6 +1954,157 @@ function softwareOverview() {
     releases: [release],
   }
 }
+
+function agentUpdatePreviewTarget(
+  row: Record<string, unknown>,
+  overrides: Record<string, unknown> = {},
+) {
+  return {
+    ...row,
+    updateState: 'update_available',
+    deploymentEligible: true,
+    eligibilityReasons: [],
+    activeJobId: null,
+    activeJobStatus: null,
+    lastUpdateFailed: false,
+    ...overrides,
+  }
+}
+
+function agentUpdatePreviewBody(targets: Array<Record<string, unknown>>) {
+  const eligible = targets.filter((target) => Boolean(target.deploymentEligible)).length
+  return {
+    version: '0.8.0',
+    releaseInventoryId: 'release-inventory-1',
+    channel: 'stable',
+    fingerprint: 'e'.repeat(64),
+    generatedAt: now,
+    expiresAt: now + 600_000,
+    targets,
+    summary: {
+      selected: targets.length,
+      eligible,
+      ineligible: targets.length - eligible,
+      offline: 0,
+      upToDate: 0,
+      requiresServerUpgrade: 0,
+      activeConflicts: 0,
+      unsupported: 0,
+    },
+    requiredArtifacts: [],
+    rollbackTargets: [],
+  }
+}
+
+async function openAgentUpdatePreview(page: Page, preview: unknown) {
+  const overview = softwareOverview()
+  const applyBodies: Array<Record<string, unknown>> = []
+  await page.route(/\/api\/v1\/software-updates\/overview$/, (route) =>
+    route.fulfill({ json: overview }),
+  )
+  await page.route(/\/api\/v1\/software-updates\/preferences$/, (route) =>
+    route.fulfill({ json: { skippedReleases: [], reminders: {} } }),
+  )
+  await page.route(/\/api\/v1\/software-updates\/agent-updates\/preview$/, (route) =>
+    route.fulfill({ json: preview }),
+  )
+  await page.route(/\/api\/v1\/software-updates\/agent-updates\/apply$/, async (route) => {
+    applyBodies.push(route.request().postDataJSON() as Record<string, unknown>)
+    await route.fulfill({
+      status: 201,
+      json: { rollout: null, agentUpdateJobs: [{ id: 'job-1' }] },
+    })
+  })
+  await page.goto('/settings/software-updates')
+  await page.getByRole('tab', { name: 'Agents' }).click()
+  await page.getByRole('checkbox', { name: 'Select LINUX-Server' }).check()
+  await page.getByRole('checkbox', { name: 'Select WIN-Workstation' }).check()
+  await page.getByRole('button', { name: 'Preview update for 2 selected' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toBeVisible()
+  return { dialog, applyBodies }
+}
+
+test('mixed-fleet agent update preview limits canary selection to Linux and labels Windows jobs', async ({
+  page,
+}) => {
+  const overview = softwareOverview()
+  const linux = agentUpdatePreviewTarget(overview.agents.rows[0]!, {
+    releaseId: 'release-linux-1',
+  })
+  const linuxCanary = agentUpdatePreviewTarget(overview.agents.rows[0]!, {
+    machineId: 'linux-2',
+    displayName: 'LINUX-Canary',
+    hostname: 'linux-canary',
+    releaseId: 'release-linux-2',
+  })
+  const windows = agentUpdatePreviewTarget(overview.agents.rows[1]!, {
+    releaseId: 'release-win-1',
+    deploymentTransport: 'agent_update',
+    agentUpdateCapable: true,
+  })
+  const { dialog, applyBodies } = await openAgentUpdatePreview(
+    page,
+    agentUpdatePreviewBody([linux, linuxCanary, windows]),
+  )
+
+  const firstRadio = dialog.getByRole('radio', { name: 'Canary LINUX-Server' })
+  const secondRadio = dialog.getByRole('radio', { name: 'Canary LINUX-Canary' })
+  await expect(firstRadio).toBeChecked()
+  await expect(secondRadio).toBeVisible()
+  await expect(dialog.getByRole('radio', { name: 'Canary WIN-Workstation' })).toHaveCount(0)
+  await expect(dialog.getByText('— not eligible for canary')).toBeVisible()
+  await expect(
+    dialog.getByRole('switch', { name: 'Stop Linux rollout on canary failure' }),
+  ).toBeVisible()
+  await expect(
+    dialog
+      .getByText(
+        /Windows update jobs start immediately in parallel and are not gated by the Linux canary/,
+      )
+      .first(),
+  ).toBeVisible()
+  await expect(
+    dialog.getByRole('button', { name: 'Start rollout + Windows updates' }),
+  ).toBeEnabled()
+
+  await secondRadio.check()
+  await dialog.getByRole('button', { name: 'Start rollout + Windows updates' }).click()
+  await expect.poll(() => applyBodies.length).toBe(1)
+  expect(applyBodies[0]).toMatchObject({
+    version: '0.8.0',
+    canaryMachineId: 'linux-2',
+    stopOnFailure: true,
+  })
+  expect(applyBodies[0]?.machineIds).toEqual(['linux-1', 'linux-2', 'win-1'])
+})
+
+test('Windows-only agent update preview sends no canary and starts Windows updates directly', async ({
+  page,
+}) => {
+  const overview = softwareOverview()
+  const windows = agentUpdatePreviewTarget(overview.agents.rows[1]!, {
+    releaseId: 'release-win-1',
+    deploymentTransport: 'agent_update',
+    agentUpdateCapable: true,
+  })
+  const { dialog, applyBodies } = await openAgentUpdatePreview(
+    page,
+    agentUpdatePreviewBody([windows]),
+  )
+  await expect(dialog.locator('input[type="radio"]')).toHaveCount(0)
+  await expect(dialog.getByText(/not eligible for canary/)).toBeVisible()
+  await expect(dialog.getByRole('switch', { name: /Stop.*rollout/ })).toHaveCount(0)
+  await expect(
+    dialog.getByText(/start immediately as independent signed agent_update\.v1 update jobs/),
+  ).toBeVisible()
+  const startButton = dialog.getByRole('button', { name: 'Start Windows updates' })
+  await expect(startButton).toBeEnabled()
+  await startButton.click()
+  await expect.poll(() => applyBodies.length).toBe(1)
+  expect(applyBodies[0]).toMatchObject({ version: '0.8.0', canaryMachineId: null })
+  expect(applyBodies[0]?.machineIds).toEqual(['win-1'])
+})
 
 test('software update UI filters Windows agents, keys artifacts by platform and sends platform targets', async ({
   page,
@@ -1266,6 +2212,7 @@ test('software update UI filters Windows agents, keys artifacts by platform and 
   await expect(page.getByText('Agent compatibility and rollout preparation')).toBeVisible()
   await expect(page.getByText('Windows 11 Pro').first()).toBeVisible()
   await expect(page.getByText('Ubuntu 24.04').first()).toBeVisible()
+  await expect(page.getByText(/Windows · x86_64 · signed updater/)).toBeVisible()
 
   await page.getByLabel('Platform', { exact: true }).click()
   await page.getByRole('option', { name: 'Windows' }).click()

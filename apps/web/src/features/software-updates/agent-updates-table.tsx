@@ -43,13 +43,8 @@ import {
 
 type SortKey = 'machine' | 'installed' | 'latest' | 'state' | 'eligibility' | 'connectivity'
 
-type AgentUpdateRowWithPlatform = AgentUpdateRowDTO & { platform?: string | null }
-
-function rowPlatform(row: AgentUpdateRowDTO): WebPlatform {
-  return resolvePlatform({
-    platform: (row as AgentUpdateRowWithPlatform).platform,
-    os: row.os,
-  })
+function rowPlatform(row: Pick<AgentUpdateRowDTO, 'platform' | 'os'>): WebPlatform {
+  return resolvePlatform({ platform: row.platform, os: row.os })
 }
 
 function versionSort(a: string | null, b: string | null): number {
@@ -121,12 +116,7 @@ export function AgentUpdatesTable({
       if (installedFilter !== 'all' && (row.installedVersion ?? 'unknown') !== installedFilter)
         return false
       if (archFilter !== 'all' && (row.architecture ?? 'unknown') !== archFilter) return false
-      if (
-        !matchesPlatformFilter(
-          { platform: (row as AgentUpdateRowWithPlatform).platform, os: row.os },
-          platformFilter,
-        )
-      ) {
+      if (!matchesPlatformFilter({ platform: row.platform, os: row.os }, platformFilter)) {
         return false
       }
       if (stateFilter !== 'all' && row.updateState !== stateFilter) return false
@@ -204,8 +194,13 @@ export function AgentUpdatesTable({
         machineIds: [...selected],
       })
       setPreview(result)
-      const firstEligible = result.targets.find((target) => target.deploymentEligible)
-      setCanaryMachineId(firstEligible?.machineId ?? null)
+      // Only Linux targets participate in the SSH canary rollout. Windows
+      // targets are dispatched immediately as independent signed agent update
+      // jobs, so they can never be selected as shared canary.
+      const firstLinuxEligible = result.targets.find(
+        (target) => target.deploymentEligible && rowPlatform(target) !== 'windows',
+      )
+      setCanaryMachineId(firstLinuxEligible?.machineId ?? null)
     } catch (error) {
       setPreviewError(error instanceof Error ? error.message : 'Preview failed')
     }
@@ -236,6 +231,25 @@ export function AgentUpdatesTable({
       row.installedVersion &&
       versionSort(row.availableVersion, row.installedVersion) > 0,
   ).length
+  const previewLinuxTargets = preview
+    ? preview.targets.filter(
+        (target) => target.deploymentEligible && rowPlatform(target) !== 'windows',
+      )
+    : []
+  const previewWindowsTargets = preview
+    ? preview.targets.filter(
+        (target) => target.deploymentEligible && rowPlatform(target) === 'windows',
+      )
+    : []
+  const hasLinuxRolloutTargets = previewLinuxTargets.length > 0
+  const hasWindowsUpdateTargets = previewWindowsTargets.length > 0
+  const isMixedPreview = hasLinuxRolloutTargets && hasWindowsUpdateTargets
+  const isWindowsOnlyPreview = hasWindowsUpdateTargets && !hasLinuxRolloutTargets
+  const startButtonLabel = isMixedPreview
+    ? 'Start rollout + Windows updates'
+    : isWindowsOnlyPreview
+      ? 'Start Windows updates'
+      : 'Start canary rollout'
 
   return (
     <div className="space-y-3">
@@ -442,15 +456,20 @@ export function AgentUpdatesTable({
                 <DialogTitle>Update preview — agent {preview.version}</DialogTitle>
                 <DialogDescription>
                   Server-authoritative preview generated{' '}
-                  {new Date(preview.generatedAt).toLocaleTimeString()}. Starting the rollout
-                  revalidates this preview and uses the existing provisioning worker and rollout
-                  controls.
+                  {new Date(preview.generatedAt).toLocaleTimeString()}. Starting the update
+                  revalidates this preview.{' '}
+                  {isMixedPreview
+                    ? 'Eligible Linux targets run as a canary-gated sequential rollout; eligible Windows targets start immediately as independent signed agent_update.v1 jobs and are not gated by the Linux canary.'
+                    : isWindowsOnlyPreview
+                      ? 'Eligible Windows agents start immediately as independent signed agent_update.v1 jobs; there is no Linux rollout or canary for this selection.'
+                      : 'Eligible Linux targets use the existing provisioning rollout worker with a canary; eligible Windows agents, when selected, receive signed agent_update.v1 update jobs.'}
                 </DialogDescription>
               </DialogHeader>
-              <div className="grid gap-2 text-xs sm:grid-cols-4 lg:grid-cols-7">
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4 lg:grid-cols-8">
                 <PreviewCount label="Selected" value={preview.summary.selected} />
                 <PreviewCount label="Eligible" value={preview.summary.eligible} />
                 <PreviewCount label="Ineligible" value={preview.summary.ineligible} />
+                <PreviewCount label="Unsupported" value={preview.summary.unsupported} />
                 <PreviewCount label="Offline" value={preview.summary.offline} />
                 <PreviewCount label="Up to date" value={preview.summary.upToDate} />
                 <PreviewCount
@@ -481,11 +500,8 @@ export function AgentUpdatesTable({
                               {target.displayName}
                             </div>
                             <div className="text-muted-foreground">
-                              {formatOsWithVersion({
-                                platform: (target as AgentUpdateRowWithPlatform).platform,
-                                os: target.os,
-                              })}{' '}
-                              · {target.architecture}
+                              {formatOsWithVersion({ platform: target.platform, os: target.os })} ·{' '}
+                              {target.architecture}
                             </div>
                           </td>
                           <td className="px-2 py-1.5 font-mono">
@@ -507,7 +523,7 @@ export function AgentUpdatesTable({
                             )}
                           </td>
                           <td className="px-2 py-1.5">
-                            {target.deploymentEligible ? (
+                            {target.deploymentEligible && rowPlatform(target) !== 'windows' ? (
                               <input
                                 type="radio"
                                 name="canary-machine"
@@ -515,7 +531,16 @@ export function AgentUpdatesTable({
                                 checked={canaryMachineId === target.machineId}
                                 onChange={() => setCanaryMachineId(target.machineId)}
                               />
-                            ) : null}
+                            ) : target.deploymentEligible && rowPlatform(target) === 'windows' ? (
+                              <span
+                                className="text-[10px] text-muted-foreground"
+                                title="Windows update jobs start immediately in parallel and are not eligible for canary selection"
+                              >
+                                — not eligible for canary
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </td>
                         </tr>
                       ))}
@@ -583,24 +608,45 @@ export function AgentUpdatesTable({
                       placeholder={`Agent ${preview.version} rollout`}
                     />
                   </div>
-                  <div className="flex items-center gap-2 pt-4">
-                    <Switch
-                      id="stop-on-failure"
-                      checked={stopOnFailure}
-                      onCheckedChange={setStopOnFailure}
-                    />
-                    <Label htmlFor="stop-on-failure" className="text-[11px]">
-                      Stop rollout on canary failure
-                    </Label>
-                  </div>
+                  {hasLinuxRolloutTargets ? (
+                    <div className="space-y-1 pt-4">
+                      <div className="flex items-center gap-2">
+                        <Switch
+                          id="stop-on-failure"
+                          checked={stopOnFailure}
+                          onCheckedChange={setStopOnFailure}
+                        />
+                        <Label htmlFor="stop-on-failure" className="text-[11px]">
+                          {isMixedPreview
+                            ? 'Stop Linux rollout on canary failure'
+                            : 'Stop rollout on canary failure'}
+                        </Label>
+                      </div>
+                      {isMixedPreview ? (
+                        <p className="text-[10px] text-muted-foreground">
+                          Windows update jobs start immediately in parallel and are not gated by the
+                          Linux canary or this setting.
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
+                {hasWindowsUpdateTargets ? (
+                  <p className="rounded-md border border-sky-500/30 bg-sky-500/5 p-2 text-[11px]">
+                    Eligible Windows targets start immediately as independent signed{' '}
+                    <code>agent_update.v1</code> update jobs through the authenticated agent
+                    connection. They are not eligible for the Linux canary and are not gated by the
+                    Linux rollout stop-on-failure setting.
+                  </p>
+                ) : null}
                 {preview.summary.eligible === 0 ? (
                   <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-[11px]">
-                    No eligible machines. In monitoring-only installations or without SSH management
-                    configuration, use this page to inspect versions and obtain verified artifacts,
+                    No eligible machines. In monitoring-only installations or without SSH/remote
+                    management, use this page to inspect versions and obtain verified artifacts,
                     then update agents manually. Windows agents cannot use SSH rollouts; update them
-                    with the Windows installer or the signed agent updater when the agent reports{' '}
-                    <code>agent_update.v1</code> and <code>commands</code>.
+                    with the Windows installer, or with signed agent update jobs when per-machine
+                    remote management is enabled and the agent reports <code>agent_update.v1</code>{' '}
+                    and <code>commands</code>.
                   </p>
                 ) : null}
                 {previewError ? (
@@ -622,7 +668,7 @@ export function AgentUpdatesTable({
                     }
                     onClick={() => void startRollout()}
                   >
-                    {actions.applyAgentUpdates.isPending ? 'Starting…' : 'Start canary rollout'}
+                    {actions.applyAgentUpdates.isPending ? 'Starting…' : startButtonLabel}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => setPreview(null)}>
                     Cancel
@@ -670,15 +716,15 @@ function AgentRow({
       <td className="px-2 py-2">
         <div className="flex items-center gap-1.5">
           <PlatformIcon platform={platform} className="size-3.5 text-muted-foreground" />
-          <span>
-            {formatOsWithVersion({
-              platform: (row as AgentUpdateRowWithPlatform).platform,
-              os: row.os,
-            })}
-          </span>
+          <span>{formatOsWithVersion({ platform: row.platform, os: row.os })}</span>
         </div>
         <div className="text-[10px] text-muted-foreground">
           {platformLabel(platform)} · {row.architecture ?? 'unknown'}
+          {row.deploymentTransport === 'agent_update'
+            ? ' · signed updater'
+            : row.deploymentTransport === 'ssh'
+              ? ' · SSH rollout'
+              : ''}
         </div>
       </td>
       <td className="px-2 py-2 font-mono">{row.installedVersion ?? '—'}</td>

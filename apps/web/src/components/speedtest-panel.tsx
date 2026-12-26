@@ -40,11 +40,14 @@ import {
   PlatformIcon,
   resolvePlatform,
 } from '@/lib/platform'
+import { systemSpeedtestBlockedReason, useSystemMode } from '@/lib/system-mode'
 import { cn } from '@/lib/utils'
 
 export function SpeedtestPanel({ machine, isAdmin }: { machine: MachineDetail; isAdmin: boolean }) {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
+  const systemMode = useSystemMode()
+  const speedtestBlockedReason = systemSpeedtestBlockedReason(systemMode.data)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [defaultsOpen, setDefaultsOpen] = useState(false)
   const [selectedTest, setSelectedTest] = useState<SpeedtestDTO | null>(null)
@@ -68,23 +71,34 @@ export function SpeedtestPanel({ machine, isAdmin }: { machine: MachineDetail; i
       ? live
       : active
     : (selectedTest ?? liveCandidate ?? latest)
+  const platform = resolvePlatform(machine)
+  const windowsManagementDisabled = platform === 'windows' && !machine.management.enabled
   const canRun =
     isAdmin &&
+    !speedtestBlockedReason &&
     !machine.disabled &&
     (machine.status === 'online' || machine.status === 'degraded') &&
     machine.capabilities.includes('speedtest') &&
+    machine.capabilities.includes('commands') &&
+    !windowsManagementDisabled &&
     !active
   const runReason = !isAdmin
     ? 'Administrator access is required'
-    : machine.disabled
-      ? 'Monitoring is disabled for this machine'
-      : machine.status !== 'online' && machine.status !== 'degraded'
-        ? 'The agent must be online'
-        : !machine.capabilities.includes('speedtest')
-          ? 'This agent does not advertise the speedtest capability. Update it to a build with speedtest support.'
-          : active
-            ? 'A speedtest is already running'
-            : null
+    : speedtestBlockedReason
+      ? speedtestBlockedReason
+      : machine.disabled
+        ? 'Monitoring is disabled for this machine'
+        : machine.status !== 'online' && machine.status !== 'degraded'
+          ? 'The agent must be online'
+          : !machine.capabilities.includes('speedtest')
+            ? 'This agent does not advertise the speedtest capability. Update it to a build with speedtest support.'
+            : !machine.capabilities.includes('commands')
+              ? 'This agent does not accept commands'
+              : windowsManagementDisabled
+                ? 'Per-machine remote management is disabled for this machine. Enable it in the Agent tab before running a speedtest.'
+                : active
+                  ? 'A speedtest is already running'
+                  : null
 
   const cancel = useMutation({
     mutationFn: (testId: string) =>
@@ -104,7 +118,6 @@ export function SpeedtestPanel({ machine, isAdmin }: { machine: MachineDetail; i
   const activeTest = isActive(displayed)
   const phase = displayed?.phase ?? 'queued'
   const phaseIndex = LIVE_PHASES.indexOf(phase)
-  const platform = resolvePlatform(machine)
   const iperf3Missing = Boolean(
     displayed?.error &&
       /iperf3(?:\.exe)?[^\n]*(not installed|not found|missing|unavailable|install iperf3)/i.test(

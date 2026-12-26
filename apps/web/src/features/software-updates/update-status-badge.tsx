@@ -65,6 +65,8 @@ export function eligibilityLabel(reason: string): string {
     operating_mode_monitoring: 'Monitoring-only installation',
     provisioning_disabled: 'Provisioning worker disabled',
     update_management_disabled: 'Update management disabled',
+    unsupported_platform: 'Unsupported platform',
+    unsupported_architecture: 'Unsupported architecture',
     incompatible_release: 'Incompatible release',
     verified_artifact_not_cached: 'Verified artifact not cached',
     machine_offline: 'Machine offline',

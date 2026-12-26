@@ -236,6 +236,21 @@ export function canSelfUninstallAgent(capabilities: readonly string[] | null | u
   return hasCapability(capabilities, 'commands') && hasCapability(capabilities, 'self-uninstall')
 }
 
+/**
+ * Whether the UI may offer remote self-uninstall for a machine. Windows agents
+ * additionally require per-machine remote management to be enabled; Linux
+ * behavior stays capability-gated without requiring SSH management.
+ */
+export function canSelfUninstallMachine(input: {
+  capabilities: readonly string[] | null | undefined
+  platform: WebPlatform
+  managementEnabled?: boolean | null
+}): boolean {
+  if (!canSelfUninstallAgent(input.capabilities)) return false
+  if (input.platform === 'windows') return input.managementEnabled === true
+  return true
+}
+
 export function supportedCollectorIds(platform: WebPlatform): string[] {
   if (platform === 'unknown') return [...collectorIdsForPlatform(null)]
   return [...collectorIdsForPlatform(platform)]
@@ -278,6 +293,31 @@ export function collectorDisplayForPlatform(
     }
   }
   switch (collector.id) {
+    case 'cpu':
+      return {
+        displayName: collector.displayName,
+        description:
+          'CPU utilization, user/system breakdown and per-core usage. Unix load averages are not reported on Windows.',
+        localPermissions: collector.localPermissions,
+      }
+    case 'memory':
+      return {
+        displayName: collector.displayName,
+        description: 'RAM, standby cache, page file and commit charge usage.',
+        localPermissions: collector.localPermissions,
+      }
+    case 'diskio':
+      return {
+        displayName: collector.displayName,
+        description: 'Physical disk read/write throughput, operations and latency.',
+        localPermissions: collector.localPermissions,
+      }
+    case 'filesystem':
+      return {
+        displayName: collector.displayName,
+        description: 'Mounted volume capacity and usage.',
+        localPermissions: collector.localPermissions,
+      }
     case 'systemd':
       return {
         displayName: 'Windows services',
@@ -299,8 +339,16 @@ export function collectorDisplayForPlatform(
     case 'temperature':
       return {
         displayName: collector.displayName,
-        description: collector.description,
+        description:
+          'Best-effort temperatures from a trusted local provider such as LibreHardwareMonitor WMI; unavailable when no provider exists.',
         localPermissions: 'trusted temperature provider access',
+      }
+    case 'gpu':
+      return {
+        displayName: collector.displayName,
+        description:
+          'GPU inventory via native Windows APIs and optional utilization/metrics from nvidia-smi when installed.',
+        localPermissions: 'GPU driver tooling access',
       }
     case 'updates':
       return {
@@ -424,7 +472,7 @@ export function memorySwapLabel(platform: WebPlatform): string {
 
 export function packageUpdatesSupportNote(platform: WebPlatform): string {
   if (platform === 'windows') {
-    return 'Windows Update and package update inventory are not collected in this phase; the updates collector is unsupported on Windows and is omitted from managed configuration.'
+    return 'Windows Update and OS package update inventory are not collected for Windows agents; the updates collector is unsupported on Windows and is omitted from managed configuration.'
   }
   return 'Package update inventory is available when the updates collector is enabled and its package manager metadata is accessible.'
 }
@@ -435,7 +483,7 @@ export function sshProvisioningSupported(platform: WebPlatform): boolean {
 
 export function agentUpdateRequirementNote(platform: WebPlatform): string {
   if (platform === 'windows') {
-    return 'Remote agent updates on Windows require the signed updater helper and both the agent_update.v1 and commands capabilities reported by the agent. Otherwise re-run the Windows installer or update the agent locally.'
+    return 'Remote agent updates on Windows require managed or provisioning server mode, per-machine remote management, and both the agent_update.v1 and commands capabilities reported by the agent (backed by the signed updater helper). Otherwise re-run the Windows installer or update the agent locally.'
   }
   return 'Agent updates use SSH management. Approve the SSH host key below before updating.'
 }
