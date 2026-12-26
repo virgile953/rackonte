@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 interface ReleaseEntry {
   version: string
+  platform?: 'linux' | 'windows'
   arch: 'amd64' | 'arm64'
   checksum: string
   sizeBytes: number
@@ -63,8 +64,8 @@ async function agentVersion(): Promise<string> {
 async function buildReleases(version: string): Promise<ReleaseEntry[]> {
   const outDir = join(agentDir, 'dist')
   await rm(outDir, { recursive: true, force: true })
-  console.log(`building Go agent ${version} (linux amd64 + arm64)`)
-  const build = Bun.spawnSync(['./scripts/build.sh'], {
+  console.log(`building Go agent ${version} (linux amd64 + arm64, windows amd64)`)
+  const build = Bun.spawnSync(['./scripts/build.sh', 'all'], {
     cwd: agentDir,
     env: { ...Bun.env, VERSION: version, OUT_DIR: outDir },
     stdout: 'inherit',
@@ -73,27 +74,43 @@ async function buildReleases(version: string): Promise<ReleaseEntry[]> {
   if (build.exitCode !== 0) throw new Error('Go agent build failed')
 
   const targets = [
-    { arch: 'amd64', source: `monitoring-agent-go-${version}-linux-amd64` },
-    { arch: 'arm64', source: `monitoring-agent-go-${version}-linux-arm64` },
-  ] as const
+    {
+      platform: 'linux' as const,
+      arch: 'amd64' as const,
+      source: `monitoring-agent-go-${version}-linux-amd64`,
+      artifactFile: `monitoring-agent-${version}-linux-amd64`,
+    },
+    {
+      platform: 'linux' as const,
+      arch: 'arm64' as const,
+      source: `monitoring-agent-go-${version}-linux-arm64`,
+      artifactFile: `monitoring-agent-${version}-linux-arm64`,
+    },
+    {
+      platform: 'windows' as const,
+      arch: 'amd64' as const,
+      source: `monitoring-agent-go-${version}-windows-amd64.exe`,
+      artifactFile: `monitoring-agent-${version}-windows-amd64.exe`,
+    },
+  ]
   const releases: ReleaseEntry[] = []
   for (const target of targets) {
     const source = join(outDir, target.source)
-    const artifactFile = `monitoring-agent-${version}-linux-${target.arch}`
-    const destination = join(artifactsDir, artifactFile)
+    const destination = join(artifactsDir, target.artifactFile)
     await rm(destination, { force: true })
     await copyFile(source, destination)
     const data = await readFile(destination)
     releases.push({
       version,
+      platform: target.platform,
       arch: target.arch,
       checksum: createHash('sha256').update(data).digest('hex'),
       sizeBytes: (await stat(destination)).size,
       protocolVersion: 1,
       buildTimestamp: Date.now(),
-      notes: `Go agent ${version} for linux ${target.arch}`,
+      notes: `Go agent ${version} for ${target.platform} ${target.arch}`,
       channel: 'stable',
-      artifactFile,
+      artifactFile: target.artifactFile,
     })
   }
   return releases
@@ -109,8 +126,12 @@ const built = await buildReleases(version)
 // existing installations can still identify and verify what they run.
 const releases = existing ? [...existing.releases] : []
 for (const release of built) {
+  const platform = release.platform ?? 'linux'
   const index = releases.findIndex(
-    (entry) => entry.version === release.version && entry.arch === release.arch,
+    (entry) =>
+      entry.version === release.version &&
+      (entry.platform ?? 'linux') === platform &&
+      entry.arch === release.arch,
   )
   if (index >= 0) releases[index] = release
   else releases.push(release)
@@ -134,5 +155,5 @@ await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
 console.log(`wrote ${manifestPath}`)
 for (const release of built)
   console.log(
-    `${release.arch} ${release.version} ${release.channel} ${release.checksum} ${release.sizeBytes} bytes`,
+    `${release.platform ?? 'linux'}/${release.arch} ${release.version} ${release.channel} ${release.checksum} ${release.sizeBytes} bytes`,
   )

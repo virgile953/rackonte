@@ -6,7 +6,11 @@ import type {
   ReleaseCatalogPayload,
 } from '../../packages/shared/src/releases.ts'
 import {
+  isReleaseArchitecture,
+  isReleasePlatform,
+  isSupportedReleaseTarget,
   publicKeyFromPrivate,
+  releaseTargetKey,
   signingKeyIdFor,
   signPayload,
   verifyPayloadSignature,
@@ -88,7 +92,6 @@ export function validateCatalogConsistency(envelope: ReleaseCatalogEnvelope): st
     errors.push('Unsupported release catalog schema version')
   }
   const seen = new Set<string>()
-  const architectures = new Set(['amd64', 'arm64'])
   for (const entry of envelope.payload.releases) {
     const key = canonicalEntryKey(entry)
     if (seen.has(key)) errors.push(`Duplicate catalog entry: ${key}`)
@@ -99,27 +102,103 @@ export function validateCatalogConsistency(envelope: ReleaseCatalogEnvelope): st
     if (entry.channel === 'beta' && !entry.version.includes('-')) {
       errors.push(`Stable version ${key} cannot use the beta channel`)
     }
-    if (!entry.architectures.length) errors.push(`${key} has no architectures`)
-    for (const architecture of entry.architectures) {
-      if (!architectures.has(architecture))
-        errors.push(`${key} has unsupported architecture ${architecture}`)
-      const matches = entry.artifacts.filter(
-        (artifact) => artifact.architecture === architecture && artifact.platform === 'linux',
-      )
-      if (matches.length !== 1) {
-        errors.push(`${key} must have exactly one linux/${architecture} artifact`)
+    if (!Array.isArray(entry.platforms) || !entry.platforms.length) {
+      errors.push(`${key} has no platforms`)
+    }
+    if (!Array.isArray(entry.architectures) || !entry.architectures.length) {
+      errors.push(`${key} has no architectures`)
+    }
+    const platforms = Array.isArray(entry.platforms) ? entry.platforms : []
+    const architectures = Array.isArray(entry.architectures) ? entry.architectures : []
+    const declaredPlatforms = new Set<string>()
+    for (const platform of platforms) {
+      if (declaredPlatforms.has(platform)) {
+        errors.push(`${key} lists duplicate platform ${platform}`)
       }
-      for (const artifact of matches) {
-        if (!/^[a-f0-9]{64}$/.test(artifact.checksum)) {
-          errors.push(`${key} artifact ${artifact.name} has invalid checksum`)
-        }
-        if (
-          !Number.isInteger(artifact.sizeBytes) ||
-          artifact.sizeBytes <= 0 ||
-          artifact.sizeBytes > 512 * 1024 * 1024
-        ) {
-          errors.push(`${key} artifact ${artifact.name} has invalid size`)
-        }
+      declaredPlatforms.add(platform)
+      if (!isReleasePlatform(platform)) {
+        errors.push(`${key} has unsupported platform ${String(platform)}`)
+      } else if (entry.component !== 'agent' && platform !== 'linux') {
+        errors.push(`${key} server artifacts must target linux only`)
+      }
+    }
+    const declaredArchitectures = new Set<string>()
+    for (const architecture of architectures) {
+      if (declaredArchitectures.has(architecture)) {
+        errors.push(`${key} lists duplicate architecture ${architecture}`)
+      }
+      declaredArchitectures.add(architecture)
+      if (!isReleaseArchitecture(architecture)) {
+        errors.push(`${key} has unsupported architecture ${architecture}`)
+      }
+    }
+    if (!Array.isArray(entry.artifacts) || entry.artifacts.length === 0) {
+      errors.push(`${key} has no artifacts`)
+    }
+    const artifacts = Array.isArray(entry.artifacts) ? entry.artifacts : []
+    const targets = new Set<string>()
+    const names = new Set<string>()
+    for (const artifact of artifacts) {
+      const platform = String((artifact as { platform?: unknown }).platform ?? '')
+      const architecture = String((artifact as { architecture?: unknown }).architecture ?? '')
+      if (
+        !isSupportedReleaseTarget(entry.component, platform, architecture) ||
+        (entry.component !== 'agent' && platform !== 'linux')
+      ) {
+        errors.push(
+          `${key} artifact ${artifact.name} has unsupported platform/architecture ${platform}/${architecture}`,
+        )
+      }
+      if (!declaredPlatforms.has(platform)) {
+        errors.push(`${key} artifact ${artifact.name} platform ${platform} is not listed`)
+      }
+      if (!declaredArchitectures.has(architecture)) {
+        errors.push(`${key} artifact ${artifact.name} architecture ${architecture} is not listed`)
+      }
+      const targetKey = releaseTargetKey(platform, architecture)
+      if (targets.has(targetKey)) {
+        errors.push(`${key} has duplicate artifact target ${platform}/${architecture}`)
+      }
+      targets.add(targetKey)
+      if (names.has(artifact.name)) {
+        errors.push(`${key} has duplicate artifact name ${artifact.name}`)
+      }
+      names.add(artifact.name)
+      if (typeof artifact.name !== 'string' || !artifact.name) {
+        errors.push(`${key} has an artifact with no name`)
+      } else if (
+        artifact.name.includes('/') ||
+        artifact.name.includes('\\') ||
+        artifact.name.includes('..')
+      ) {
+        errors.push(`${key} has an unsafe artifact filename ${artifact.name}`)
+      } else if (platform === 'windows' && !/\.exe$/i.test(artifact.name)) {
+        errors.push(`${key} Windows artifact ${artifact.name} must end with .exe`)
+      } else if (platform === 'linux' && /\.exe$/i.test(artifact.name)) {
+        errors.push(`${key} Linux artifact ${artifact.name} must not use the Windows .exe suffix`)
+      }
+      if (!/^[a-f0-9]{64}$/.test(artifact.checksum)) {
+        errors.push(`${key} artifact ${artifact.name} has invalid checksum`)
+      }
+      if (
+        !Number.isInteger(artifact.sizeBytes) ||
+        artifact.sizeBytes <= 0 ||
+        artifact.sizeBytes > 512 * 1024 * 1024
+      ) {
+        errors.push(`${key} artifact ${artifact.name} has invalid size`)
+      }
+    }
+    // Sparse coverage is allowed (for example linux/amd64 + windows/amd64
+    // without windows/arm64), but every declared platform and architecture
+    // must be backed by at least one artifact.
+    for (const platform of declaredPlatforms) {
+      if (!artifacts.some((artifact) => String(artifact.platform) === platform)) {
+        errors.push(`${key} lists platform ${platform} without an artifact`)
+      }
+    }
+    for (const architecture of declaredArchitectures) {
+      if (!artifacts.some((artifact) => String(artifact.architecture) === architecture)) {
+        errors.push(`${key} lists architecture ${architecture} without an artifact`)
       }
     }
     const hasRevokedAt = entry.revokedAt !== undefined

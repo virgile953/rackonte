@@ -338,6 +338,106 @@ const KNOWN_DIFFERENCES = [
     prefix: '$.body.actions[',
     reason: 'operating-mode permission reasons use the centralized policy code/message',
   },
+  {
+    caseName: 'machine detail',
+    prefix: '$.body.platform',
+    reason: 'additive machine platform field for Windows support',
+  },
+  {
+    caseName: 'machines list',
+    prefix: '$.body.machines[0].platform',
+    reason: 'additive machine platform field for Windows support',
+  },
+  {
+    caseName: 'overview',
+    prefix: '$.body.machines[0].platform',
+    reason: 'additive machine platform field for Windows support',
+  },
+  {
+    caseName: 'anonymous machines',
+    prefix: '$.body.machines[0].platform',
+    reason: 'additive machine platform field for Windows support',
+  },
+  {
+    caseName: 'machine detail',
+    prefix: '$.body.interfaces[0].displayName',
+    reason: 'additive Windows interface display name',
+  },
+  {
+    caseName: 'machine detail',
+    prefix: '$.body.interfaces[0].description',
+    reason: 'additive Windows interface description',
+  },
+  {
+    caseName: 'machine detail',
+    prefix: '$.body.interfaces[0].mac',
+    reason: 'additive Windows interface MAC address',
+  },
+  {
+    caseName: 'machine detail',
+    prefix: '$.body.interfaces[0].mtu',
+    reason: 'additive Windows interface MTU',
+  },
+  {
+    caseName: 'machine interfaces',
+    prefix: '$.body[0].displayName',
+    reason: 'additive Windows interface display name',
+  },
+  {
+    caseName: 'machine interfaces',
+    prefix: '$.body[0].description',
+    reason: 'additive Windows interface description',
+  },
+  {
+    caseName: 'machine interfaces',
+    prefix: '$.body[0].mac',
+    reason: 'additive Windows interface MAC address',
+  },
+  {
+    caseName: 'machine interfaces',
+    prefix: '$.body[0].mtu',
+    reason: 'additive Windows interface MTU',
+  },
+  {
+    caseName: 'network',
+    prefix: '$.body.interfaces[0].displayName',
+    reason: 'additive Windows interface display name',
+  },
+  {
+    caseName: 'network',
+    prefix: '$.body.interfaces[0].description',
+    reason: 'additive Windows interface description',
+  },
+  {
+    caseName: 'network',
+    prefix: '$.body.interfaces[0].mac',
+    reason: 'additive Windows interface MAC address',
+  },
+  {
+    caseName: 'network',
+    prefix: '$.body.interfaces[0].mtu',
+    reason: 'additive Windows interface MTU',
+  },
+  {
+    caseName: 'machine latest',
+    prefix: '$.body.snapshot.memoryCommitUsedBytes',
+    reason: 'additive Windows commit memory field',
+  },
+  {
+    caseName: 'machine latest',
+    prefix: '$.body.snapshot.memoryCommitLimitBytes',
+    reason: 'additive Windows commit limit field',
+  },
+  {
+    caseName: 'machine latest',
+    prefix: '$.body.snapshot.memoryCommitPeakBytes',
+    reason: 'additive Windows commit peak field',
+  },
+  {
+    caseName: 'machine latest',
+    prefix: '$.body.filesystems[0].label',
+    reason: 'additive Windows filesystem volume label',
+  },
 ]
 
 function makeApp(

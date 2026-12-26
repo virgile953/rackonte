@@ -91,16 +91,172 @@ jobs:
       - name: Race detector
         run: go test -race ./...
 
-      - name: Build linux/amd64 and linux/arm64
-        run: ./scripts/build.sh
+      - name: Build linux/amd64, linux/arm64 and windows/amd64
+        run: ./scripts/build.sh all
         env:
           OUT_DIR: ${{ runner.temp }}/agent-dist
 
-      - name: Verify artifacts
+      - name: Verify artifacts and SHA256SUMS
         run: |
           ls -l "$RUNNER_TEMP/agent-dist"
           test -s "$RUNNER_TEMP/agent-dist/monitoring-agent-go-"*"-linux-amd64"
           test -s "$RUNNER_TEMP/agent-dist/monitoring-agent-go-"*"-linux-arm64"
+          test -s "$RUNNER_TEMP/agent-dist/monitoring-agent-go-"*"-windows-amd64.exe"
+          (cd "$RUNNER_TEMP/agent-dist" && sha256sum -c SHA256SUMS)
+
+  go-windows:
+    name: Go agent (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/agent
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: apps/agent/go.sum
+
+      - name: Native build all packages (CGO disabled)
+        run: go build ./...
+        env:
+          CGO_ENABLED: "0"
+
+      - name: Vet
+        run: go vet ./...
+        env:
+          CGO_ENABLED: "0"
+
+      - name: Tests
+        run: go test ./...
+        env:
+          CGO_ENABLED: "0"
+
+      - name: Windows-specific tests
+        run: go test ./... -run "Windows|windows" -count=1
+        env:
+          CGO_ENABLED: "0"
+
+      - name: Race detector (when a C toolchain is available)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            Write-Host 'gcc is not available on this runner; Windows race detector skipped'
+            exit 0
+          }
+          $env:CGO_ENABLED = '1'
+          go test -race ./...
+
+      - name: Validate Windows installer script (parser, help, syntax only)
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $PWD 'deploy/scripts/install-rackonte.ps1'
+          if (-not (Test-Path $installer)) { throw "Missing Windows installer script: $installer" }
+          $tokens = $null
+          $parseErrors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+            $installer,
+            [ref]$tokens,
+            [ref]$parseErrors
+          )
+          if ($parseErrors.Count -gt 0) {
+            $parseErrors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          if ($null -eq $ast.ParamBlock) { throw 'Installer script must declare a param block' }
+          $help = Get-Help $installer -ErrorAction SilentlyContinue
+          if ($null -eq $help -or [string]::IsNullOrWhiteSpace($help.Synopsis)) {
+            throw 'Installer script must provide comment-based help with a synopsis'
+          }
+          $commands = $ast.FindAll(
+            { param($node) $node -is [System.Management.Automation.Language.CommandAst] },
+            $true
+          )
+          foreach ($command in $commands) {
+            $name = $command.GetCommandName()
+            if ($name -in @('Invoke-Expression', 'iex', 'Set-ExecutionPolicy')) {
+              throw "Installer script must not use $name"
+            }
+          }
+          Write-Host 'Windows installer parser/help/syntax validation passed (no installation performed)'
+
+      - name: Build native Windows executable and verify PE metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content internal/buildinfo/version.go -Raw) -replace '(?s).*var Version = "([^"]+)".*','$1'
+          $module = (go list -m).Trim()
+          New-Item -ItemType Directory -Force -Path dist-ci | Out-Null
+          $exe = Join-Path $PWD "dist-ci/monitoring-agent-go-$version-windows-amd64.exe"
+          $env:CGO_ENABLED = '0'
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          go build -trimpath -buildvcs=false -mod=readonly `
+            -ldflags "-s -w -X $module/internal/buildinfo.Version=$version -X $module/internal/buildinfo.Commit=$env:GITHUB_SHA" `
+            -o $exe ./cmd/monitoring-agent
+          if (-not (Test-Path $exe)) { throw 'Windows executable was not produced' }
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          if ($bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a) { throw 'Executable is missing the MZ header' }
+          $reported = & $exe --version
+          if ($LASTEXITCODE -ne 0 -or $reported -notmatch [regex]::Escape($version)) {
+            throw "Windows executable reported unexpected version: $reported"
+          }
+          $metadata = (go version -m $exe | Out-String)
+          foreach ($expected in @('GOOS=windows', 'GOARCH=amd64', 'CGO_ENABLED=0')) {
+            if ($metadata -notmatch [regex]::Escape($expected)) {
+              throw "Windows executable metadata is missing $expected"
+            }
+          }
+          Write-Host "Windows executable $exe reported version $version and valid PE metadata"
+
+      - name: Cross-build signed release set and verify Windows PE artifact
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content version.json -Raw | ConvertFrom-Json).agent
+          $out = Join-Path $env:RUNNER_TEMP 'agent-release-ci'
+          bun run release:build --component agent --version $version --channel stable --ephemeral-key --allow-dirty --output $out
+          if ($LASTEXITCODE -ne 0) { throw 'release:build failed' }
+          $releaseDir = Join-Path $out "agent/$version"
+          $exe = Join-Path $releaseDir 'monitoring-agent-windows-amd64.exe'
+          foreach ($name in @(
+            'monitoring-agent-linux-amd64',
+            'monitoring-agent-linux-arm64',
+            'monitoring-agent-windows-amd64.exe',
+            'manifest.json',
+            'release-catalog.json',
+            'sbom.spdx.json',
+            'checksums.txt'
+          )) {
+            if (-not (Test-Path (Join-Path $releaseDir $name))) {
+              throw "Release set is missing $name"
+            }
+          }
+          $reported = & $exe --version
+          if ($LASTEXITCODE -ne 0 -or $reported -notmatch [regex]::Escape($version)) {
+            throw "Release Windows artifact reported unexpected version: $reported"
+          }
+          $metadata = (go version -m $exe | Out-String)
+          foreach ($expected in @('GOOS=windows', 'GOARCH=amd64', 'CGO_ENABLED=0')) {
+            if ($metadata -notmatch [regex]::Escape($expected)) {
+              throw "Release Windows artifact metadata is missing $expected"
+            }
+          }
+          bun run release:verify $releaseDir --key (Join-Path $out 'test-public-key.pem')
+          if ($LASTEXITCODE -ne 0) { throw 'release:verify failed for Windows release set' }
 
   e2e:
     name: Browser workflows

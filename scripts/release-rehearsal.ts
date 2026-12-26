@@ -331,6 +331,7 @@ async function main(): Promise<void> {
       token: tokenResponse.token,
       machineId,
       hostname: 'rehearsal-host',
+      platform: 'linux',
       os: 'Ubuntu',
       osVersion: '24.04',
       kernel: '6.8.0-rehearsal',
@@ -368,7 +369,10 @@ async function main(): Promise<void> {
       await agentProcess.exited
     }
     const entry = entriesInitial[index]!
-    const artifact = entry.artifacts.find((a) => a.architecture === 'amd64')!
+    // Rehearsal execution is Linux-only; never launch the Windows PE artifact.
+    const artifact = entry.artifacts.find(
+      (a) => a.platform === 'linux' && a.architecture === 'amd64',
+    )!
     const binary = path.join(index ? agentTarget.directory : agentPrevious.directory, artifact.name)
     if (createHash('sha256').update(readFileSync(binary)).digest('hex') !== artifact.checksum)
       throw new Error('Test binary changed')
@@ -482,23 +486,58 @@ async function main(): Promise<void> {
   if (check.overview.serverUpdate.availableVersion !== '0.1.1') {
     throw new Error('Server release 0.1.1 was not discovered as available')
   }
-  const agentAmd = check.overview.releases
+  const agentArtifacts = check.overview.releases
     .filter((release) => release.component === 'agent')
     .flatMap((release) => release.artifacts)
-    .filter((artifact) => artifact.architecture === 'amd64')
-  for (const artifact of agentAmd) {
+  for (const artifact of agentArtifacts) {
     await client.post(`/api/v1/software-updates/artifacts/${artifact.id}/download`)
   }
-  await waitFor('verified cached artifacts', 15_000, async () => {
+  const cachedOverview = await waitFor('verified cached artifacts', 20_000, async () => {
     const overview = await client.get<SoftwareUpdateOverview>('/api/v1/software-updates/overview')
     const rows = overview.releases
       .filter((release) => release.component === 'agent')
       .flatMap((release) => release.artifacts)
-      .filter((artifact) => artifact.architecture === 'amd64')
-    return rows.length >= 2 && rows.every((row) => row.status === 'ready' && row.filePresent)
+    if (
+      rows.length < agentArtifacts.length ||
+      !rows.every((row) => row.status === 'ready' && row.filePresent)
+    ) {
+      return null
+    }
+    return overview
   })
+  const targetRows =
+    cachedOverview.releases.find(
+      (release) => release.component === 'agent' && release.version === '0.7.0',
+    )?.artifacts ?? []
+  const linuxTargetRow = targetRows.find(
+    (artifact) => artifact.platform === 'linux' && artifact.architecture === 'amd64',
+  )
+  const windowsTargetRow = targetRows.find(
+    (artifact) => artifact.platform === 'windows' && artifact.architecture === 'amd64',
+  )
+  if (
+    !linuxTargetRow ||
+    !windowsTargetRow ||
+    linuxTargetRow.id === windowsTargetRow.id ||
+    !windowsTargetRow.artifactName.endsWith('.exe') ||
+    !linuxTargetRow.cacheFilePath?.includes('/linux-amd64/') ||
+    !windowsTargetRow.cacheFilePath?.includes('/windows-amd64/') ||
+    linuxTargetRow.cacheFilePath === windowsTargetRow.cacheFilePath
+  ) {
+    throw new Error(
+      `Expected distinct linux/amd64 and windows/amd64 cache rows, got ${JSON.stringify(
+        targetRows.map((row) => ({
+          id: row.id,
+          platform: row.platform,
+          architecture: row.architecture,
+          artifactName: row.artifactName,
+          cacheFilePath: row.cacheFilePath,
+        })),
+      )}`,
+    )
+  }
   log(
-    'rehearsal: discovered, downloaded and checksum-verified agent artifacts into persistent cache',
+    'rehearsal: discovered, downloaded and checksum-verified linux, windows and arm64 agent artifacts into distinct platform cache rows',
   )
 
   // 14. Exercise isolated simulated update workflow via the server-authoritative
@@ -603,7 +642,9 @@ async function main(): Promise<void> {
   const current = path.join(root, 'current')
   const previous = path.join(root, 'releases', '0.1.1')
   mkdirSync(previous, { recursive: true })
-  const initial = entriesInitial[2]!.artifacts.find((a) => a.architecture === 'amd64')!
+  const initial = entriesInitial[2]!.artifacts.find(
+    (a) => a.platform === 'linux' && a.architecture === 'amd64',
+  )!
   if (
     !Bun.spawnSync([
       'tar',
@@ -672,7 +713,9 @@ async function main(): Promise<void> {
       })
       const entry = (await readCatalogEnvelope(path.join(next.directory, 'release-catalog.json')))
         .payload.releases[0]!
-      const digest = entry.artifacts.find((a) => a.architecture === 'amd64')!.checksum
+      const digest = entry.artifacts.find(
+        (a) => a.platform === 'linux' && a.architecture === 'amd64',
+      )!.checksum
       const from = version === '0.1.2' ? '0.1.1' : '0.1.2'
       writeFileSync(path.join(next.directory, 'public.pem'), publicKey)
       writeFileSync(
@@ -764,7 +807,10 @@ interface SoftwareUpdateOverview {
     rollbackAvailable: boolean
     artifacts: Array<{
       id: string
+      platform: string
       architecture: string
+      artifactName: string
+      cacheFilePath: string | null
       status: string
       filePresent: boolean
     }>

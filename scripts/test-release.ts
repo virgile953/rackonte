@@ -5,6 +5,7 @@ const result = Bun.spawnSync(
     'test',
     'tests/versioning.test.ts',
     'tests/release-engineering.test.ts',
+    'tests/release-distribution.test.ts',
     'tests/release-integrity.test.ts',
     '--preload',
     './tests/setup.ts',

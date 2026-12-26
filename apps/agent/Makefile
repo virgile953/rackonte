@@ -1,9 +1,17 @@
 APP_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 
-.PHONY: build test race vet fmt fmtcheck check clean
+.PHONY: build build-all build-linux build-windows test race vet fmt fmtcheck check clean
 
-build:
-	VERSION="$(VERSION)" ./scripts/build.sh
+build: build-all
+
+build-all:
+	VERSION="$(VERSION)" ./scripts/build.sh all
+
+build-linux:
+	VERSION="$(VERSION)" ./scripts/build.sh linux
+
+build-windows:
+	VERSION="$(VERSION)" ./scripts/build.sh windows
 
 test:
 	go test ./...

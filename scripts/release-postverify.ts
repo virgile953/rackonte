@@ -7,6 +7,7 @@ import {
   flagString,
   parseCliArgs,
   resolveVerificationPublicKey,
+  validateWindowsPeBytes,
   verifyPayloadSignature,
 } from './lib/release.ts'
 import { validateCatalogConsistency } from './lib/release-catalog.ts'
@@ -39,6 +40,10 @@ if (flagString(flags, 'catalog')) {
   if (Buffer.byteLength(rawText) > 1024 * 1024)
     throw new Error('Catalog response exceeds size limit')
 }
+// Trust model: Rackonte authenticates the catalog with an Ed25519 signature
+// and each artifact with SHA-256 (plus the legacy manifest for agents).
+// No Microsoft Authenticode signature/certificate is claimed for Windows
+// .exe artifacts; their downloaded bytes are verified to be PE32+ AMD64.
 const envelope = JSON.parse(rawText) as ReleaseCatalogEnvelope
 const errors = validateCatalogConsistency(envelope)
 if (errors.length) throw new Error(`Catalog validation failed: ${errors.join('; ')}`)
@@ -46,6 +51,7 @@ const publicKey = resolveVerificationPublicKey(
   Bun.env,
   flagString(flags, 'public-key') ?? flagString(flags, 'key'),
 )
+if (!publicKey) throw new Error('No trusted release catalog public key configured')
 const valid = await verifyPayloadSignature(envelope.payload, envelope.signature, publicKey)
 if (!valid) throw new Error('Catalog signature verification failed')
 const entry = envelope.payload.releases.find(
@@ -74,6 +80,9 @@ if (flags.get('check-assets')) {
     const digest = createHash('sha256').update(bytes).digest('hex')
     if (digest !== artifact.checksum) {
       throw new Error(`Artifact checksum mismatch for ${artifact.name}`)
+    }
+    if (String(artifact.platform) === 'windows') {
+      validateWindowsPeBytes(artifact.name, bytes)
     }
   }
   for (const image of entry.containerImages ?? []) {

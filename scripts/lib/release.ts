@@ -23,10 +23,117 @@ export interface VersionManifest {
 
 export type ReleaseComponentName = 'server' | 'agent' | 'all'
 export type ReleaseArchitecture = 'amd64' | 'arm64'
+export type ReleasePlatform = 'linux' | 'windows'
 export type ReleaseChannelName = 'stable' | 'beta' | 'legacy'
+
+export interface ReleaseTarget {
+  platform: ReleasePlatform
+  architecture: ReleaseArchitecture
+}
 
 export const ROOT = resolve(import.meta.dir, '..', '..')
 export const SUPPORTED_ARCHITECTURES: ReleaseArchitecture[] = ['amd64', 'arm64']
+export const SUPPORTED_RELEASE_PLATFORMS: ReleasePlatform[] = ['linux', 'windows']
+
+/**
+ * Release target matrix.
+ *
+ * - Agent: linux/amd64, linux/arm64 and windows/amd64.
+ * - Server: linux/amd64 and linux/arm64 (native server archives stay Linux-only).
+ *
+ * Trust model: every release catalog and the legacy agent manifest are signed
+ * with Rackonte's Ed25519 release key; every artifact (including the Windows
+ * .exe) is covered by SHA-256 checksums, the SPDX SBOM and the signed catalog.
+ * Rackonte does not claim or require Microsoft Authenticode signatures or
+ * certificates for Windows binaries.
+ */
+export const AGENT_RELEASE_TARGETS: ReleaseTarget[] = [
+  { platform: 'linux', architecture: 'amd64' },
+  { platform: 'linux', architecture: 'arm64' },
+  { platform: 'windows', architecture: 'amd64' },
+]
+export const SERVER_RELEASE_TARGETS: ReleaseTarget[] = [
+  { platform: 'linux', architecture: 'amd64' },
+  { platform: 'linux', architecture: 'arm64' },
+]
+
+export function isReleasePlatform(value: unknown): value is ReleasePlatform {
+  return value === 'linux' || value === 'windows'
+}
+
+export function isReleaseArchitecture(value: unknown): value is ReleaseArchitecture {
+  return value === 'amd64' || value === 'arm64'
+}
+
+export function isSupportedReleaseTarget(
+  component: 'server' | 'agent',
+  platform: unknown,
+  architecture: unknown,
+): boolean {
+  if (!isReleasePlatform(platform) || !isReleaseArchitecture(architecture)) return false
+  const targets = component === 'agent' ? AGENT_RELEASE_TARGETS : SERVER_RELEASE_TARGETS
+  return targets.some(
+    (target) => target.platform === platform && target.architecture === architecture,
+  )
+}
+
+export function releaseTargetKey(platform: string, architecture: string): string {
+  return `${platform}:${architecture}`
+}
+
+export function formatReleaseTarget(
+  target: Pick<ReleaseTarget, 'platform' | 'architecture'>,
+): string {
+  return `${target.platform}/${target.architecture}`
+}
+
+/**
+ * Validates that bytes are a native Windows PE32+ (x86-64) executable rather
+ * than an ELF file or a foreign-architecture/malformed PE wrapped in an .exe
+ * name. Rackonte authenticates Windows binaries with Ed25519 signed metadata
+ * plus SHA-256 checksums; this structural check prevents platform mix-ups.
+ */
+export function validateWindowsPeBytes(label: string, bytes: Uint8Array): void {
+  const fail = (reason: string): never => {
+    throw new Error(`Windows artifact ${label} is not a valid PE32+ AMD64 executable: ${reason}`)
+  }
+  if (bytes.byteLength < 0x40) fail('file is too small for a DOS header')
+  if (bytes[0] !== 0x4d || bytes[1] !== 0x5a) fail('missing MZ DOS header')
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const peOffset = view.getUint32(0x3c, true)
+  if (peOffset < 0x40 || peOffset + 24 > bytes.byteLength) fail('invalid PE header offset')
+  if (
+    bytes[peOffset] !== 0x50 ||
+    bytes[peOffset + 1] !== 0x45 ||
+    bytes[peOffset + 2] !== 0x00 ||
+    bytes[peOffset + 3] !== 0x00
+  ) {
+    fail('missing PE signature')
+  }
+  const machine = view.getUint16(peOffset + 4, true)
+  if (machine !== 0x8664) {
+    fail(`unexpected machine 0x${machine.toString(16)}; expected AMD64 (0x8664)`)
+  }
+  const optionalHeaderSize = view.getUint16(peOffset + 20, true)
+  const characteristics = view.getUint16(peOffset + 22, true)
+  if ((characteristics & 0x2000) !== 0) fail('PE image is a DLL, expected an executable')
+  if ((characteristics & 0x0002) === 0) fail('missing executable image characteristic')
+  if (optionalHeaderSize < 70 || peOffset + 24 + optionalHeaderSize > bytes.byteLength) {
+    fail('truncated optional header')
+  }
+  const optionalMagic = view.getUint16(peOffset + 24, true)
+  if (optionalMagic !== 0x20b) {
+    fail(`optional header magic 0x${optionalMagic.toString(16)} is not PE32+ (0x20b)`)
+  }
+  const subsystem = view.getUint16(peOffset + 24 + 68, true)
+  if (subsystem !== 2 && subsystem !== 3) {
+    fail(`subsystem ${subsystem} is not a Windows GUI or console executable`)
+  }
+}
+
+export async function validateWindowsPeFile(label: string, filePath: string): Promise<void> {
+  validateWindowsPeBytes(label, await readFile(filePath))
+}
 
 export function loadVersionManifest(root = ROOT): VersionManifest {
   const path = join(root, 'version.json')

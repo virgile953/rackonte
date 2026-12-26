@@ -21,8 +21,27 @@ function spdxId(kind: string, index: number): string {
   return `SPDXRef-${kind}-${index}`
 }
 
-function namespaceFor(component: string, version: string, commit: string): string {
-  const digest = createHash('sha256').update(`${component}@${version}:${commit}`).digest('hex')
+export interface SbomTarget {
+  platform: string
+  architecture: string
+}
+
+function targetLabels(targets?: SbomTarget[]): string[] {
+  if (!targets?.length) return []
+  return [...new Set(targets.map((target) => `${target.platform}/${target.architecture}`))].sort()
+}
+
+function namespaceFor(
+  component: string,
+  version: string,
+  commit: string,
+  targets?: SbomTarget[],
+): string {
+  const labels = targetLabels(targets)
+  const targetSuffix = labels.length ? `:${labels.join(',')}` : ''
+  const digest = createHash('sha256')
+    .update(`${component}@${version}:${commit}${targetSuffix}`)
+    .digest('hex')
   return `https://spdx.org/spdxdocs/monitoring-${component}-${version}-${digest.slice(0, 16)}`
 }
 
@@ -32,6 +51,8 @@ export function createSpdxDocument(input: {
   commit: string
   created: string
   packages: Array<{ name: string; version?: string; ecosystem?: 'npm' | 'golang' }>
+  /** Optional platform/architecture matrix covered by this release SBOM. */
+  targets?: SbomTarget[]
 }): Record<string, unknown> {
   const packages: SpdxPackage[] = [
     {
@@ -74,12 +95,14 @@ export function createSpdxDocument(input: {
     }
     packages.push(entry)
   }
+  const labels = targetLabels(input.targets)
   return {
     spdxVersion: 'SPDX-2.3',
     dataLicense: 'CC0-1.0',
     SPDXID: 'SPDXRef-DOCUMENT',
     name: `monitoring-${input.component}-${input.version}`,
-    documentNamespace: namespaceFor(input.component, input.version, input.commit),
+    documentNamespace: namespaceFor(input.component, input.version, input.commit, input.targets),
+    ...(labels.length ? { comment: `Release targets: ${labels.join(', ')}` } : {}),
     creationInfo: {
       created: input.created,
       creators: ['Tool: monitoring-release-scripts'],
@@ -140,11 +163,19 @@ export function serverDependencyPackages(root = ROOT): Array<{
   return packages
 }
 
+/**
+ * Reads Go module metadata from an agent binary. Works for both ELF (Linux) and
+ * PE/.exe (Windows) Go binaries because `go version -m` parses the embedded Go
+ * build info regardless of the host OS or target executable format.
+ */
 export function agentDependencyPackages(binaryPath: string): Array<{
   name: string
   version?: string
   ecosystem: 'golang'
 }> {
+  if (!existsSync(binaryPath)) {
+    throw new Error(`Agent binary is missing for SBOM generation: ${binaryPath}`)
+  }
   const result = Bun.spawnSync(['go', 'version', '-m', binaryPath], {
     stdout: 'pipe',
     stderr: 'pipe',

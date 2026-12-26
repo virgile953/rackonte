@@ -145,7 +145,8 @@ jobs:
             --signing-key "$KEY_FILE" --output "$out"
           bun run release:verify "$out" --key "$PUBLIC_KEY_FILE" --require-official
           release_dir="$out/agent/$VERSION"
-          file "$release_dir/monitoring-agent-linux-amd64" "$release_dir/monitoring-agent-linux-arm64"
+          file "$release_dir/monitoring-agent-linux-amd64" "$release_dir/monitoring-agent-linux-arm64" \
+            "$release_dir/monitoring-agent-windows-amd64.exe"
           for architecture in amd64 arm64; do
             reported=$("$release_dir/monitoring-agent-linux-$architecture" --version)
             echo "$reported" | grep -F "$VERSION" >/dev/null || {
@@ -153,6 +154,26 @@ jobs:
               exit 1
             }
           done
+          test -s "$release_dir/monitoring-agent-windows-amd64.exe"
+          file "$release_dir/monitoring-agent-windows-amd64.exe" | grep -Eq 'PE32\+ executable.*x86-64' || {
+            echo "Windows artifact is not a PE32+ x86-64 executable" >&2
+            exit 1
+          }
+          windows_metadata=$(go version -m "$release_dir/monitoring-agent-windows-amd64.exe")
+          for expected in GOOS=windows GOARCH=amd64 CGO_ENABLED=0; do
+            echo "$windows_metadata" | grep -F "$expected" >/dev/null || {
+              echo "Windows artifact metadata is missing $expected" >&2
+              exit 1
+            }
+          done
+          grep -aF "$VERSION" "$release_dir/monitoring-agent-windows-amd64.exe" >/dev/null || {
+            echo "Windows artifact does not embed version $VERSION" >&2
+            exit 1
+          }
+          grep -F "monitoring-agent-windows-amd64.exe" "$release_dir/checksums.txt" >/dev/null || {
+            echo "Windows artifact is not covered by checksums.txt" >&2
+            exit 1
+          }
       - name: Preflight catalog immutability and version progression
         env:
           RELEASE_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
@@ -203,6 +224,7 @@ jobs:
           mkdir -p "$remote"
           gh release download "$TAG" --dir "$remote" --clobber
           chmod +x "$remote"/monitoring-agent-linux-* 2>/dev/null || true
+          file "$remote/monitoring-agent-windows-amd64.exe" | grep -Eq 'PE32\+ executable.*x86-64'
           bun run release:verify "$remote" --key "$PUBLIC_KEY_FILE" --require-official
       - name: Merge sign and commit catalog to persistent gh-pages branch
         env:

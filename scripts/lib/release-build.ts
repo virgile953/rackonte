@@ -9,6 +9,7 @@ import type {
   ReleaseCatalogPayload,
 } from '../../packages/shared/src/releases.ts'
 import {
+  AGENT_RELEASE_TARGETS,
   channelForVersion,
   copyTreeFiltered,
   deterministicTarGz,
@@ -17,7 +18,10 @@ import {
   publicKeyFromPrivate,
   type ReleaseArchitecture,
   type ReleaseChannelName,
+  type ReleasePlatform,
+  type ReleaseTarget,
   ROOT,
+  SERVER_RELEASE_TARGETS,
   SUPPORTED_ARCHITECTURES,
   sha256File,
   signingKeyIdFor,
@@ -50,10 +54,14 @@ export interface ReleaseArtifactRecord {
   name: string
   component: 'server' | 'agent'
   version: string
-  platform: 'linux'
+  platform: ReleasePlatform
   architecture: ReleaseArchitecture
   sizeBytes: number
   checksum: string
+}
+
+function sharedCatalogPlatform(platform: ReleasePlatform): ReleaseCatalogArtifact['platform'] {
+  return platform
 }
 
 function officialFlag(options: BuildOptions): boolean {
@@ -82,6 +90,7 @@ async function releaseNotes(
 
 function catalogArtifact(
   name: string,
+  platform: ReleasePlatform,
   architecture: ReleaseArchitecture,
   checksum: string,
   sizeBytes: number,
@@ -89,12 +98,36 @@ function catalogArtifact(
   return {
     id: `${basename(name)}-${architecture}`,
     name,
-    platform: 'linux',
+    platform: sharedCatalogPlatform(platform),
     architecture,
     checksum,
     sizeBytes,
     artifactFile: name,
   }
+}
+
+export function catalogArtifactName(
+  component: 'server' | 'agent',
+  platform: ReleasePlatform,
+  architecture: ReleaseArchitecture,
+): string {
+  if (component === 'server') {
+    if (platform !== 'linux') throw new Error('Server releases only target linux')
+    return `monitoring-server-linux-${architecture}.tar.gz`
+  }
+  if (platform === 'windows') {
+    if (architecture !== 'amd64') {
+      throw new Error(`Unsupported Windows agent architecture: ${architecture}`)
+    }
+    return `monitoring-agent-windows-${architecture}.exe`
+  }
+  return `monitoring-agent-linux-${architecture}`
+}
+
+function targetOutputName(component: 'server' | 'agent', target: ReleaseTarget): string {
+  // Agent catalog/installed names match the historical Linux naming and use the
+  // .exe suffix for Windows; server archives stay Linux-only.
+  return catalogArtifactName(component, target.platform, target.architecture)
 }
 
 async function writeCatalog(
@@ -158,10 +191,11 @@ export async function buildAgentRelease(options: BuildOptions): Promise<{
   ].join(' ')
   const artifacts: ReleaseArtifactRecord[] = []
   const catalogArtifacts: ReleaseCatalogArtifact[] = []
-  for (const architecture of SUPPORTED_ARCHITECTURES) {
-    const outputName = `monitoring-agent-linux-${architecture}`
+  for (const target of AGENT_RELEASE_TARGETS) {
+    const { platform, architecture } = target
+    const outputName = targetOutputName('agent', target)
     const destination = join(directory, outputName)
-    console.log(`release: building agent ${options.version} linux/${architecture}`)
+    console.log(`release: building agent ${options.version} ${platform}/${architecture}`)
     runBuild(
       [
         'go',
@@ -178,7 +212,7 @@ export async function buildAgentRelease(options: BuildOptions): Promise<{
       agentDir,
       {
         CGO_ENABLED: '0',
-        GOOS: 'linux',
+        GOOS: platform,
         GOARCH: architecture,
         SOURCE_DATE_EPOCH: String(options.epochSeconds),
         GOTOOLCHAIN: 'local',
@@ -191,12 +225,12 @@ export async function buildAgentRelease(options: BuildOptions): Promise<{
       name: outputName,
       component: 'agent',
       version: options.version,
-      platform: 'linux',
+      platform,
       architecture,
       sizeBytes: stats.size,
       checksum,
     })
-    catalogArtifacts.push(catalogArtifact(outputName, architecture, checksum, stats.size))
+    catalogArtifacts.push(catalogArtifact(outputName, platform, architecture, checksum, stats.size))
   }
 
   const developmentPrefix = officialFlag(options)
@@ -204,15 +238,21 @@ export async function buildAgentRelease(options: BuildOptions): Promise<{
     : 'Development build (not an official release). '
   const releases = artifacts.map((artifact) => ({
     version: options.version,
+    platform: artifact.platform,
     arch: artifact.architecture,
     checksum: artifact.checksum,
     sizeBytes: artifact.sizeBytes,
     protocolVersion: 1,
     buildTimestamp: Date.parse(options.timestampIso),
-    notes: `${developmentPrefix}${notes ?? `Go agent ${options.version} for linux ${artifact.architecture}`}`,
+    notes: `${developmentPrefix}${notes ?? `Go agent ${options.version} for ${artifact.platform} ${artifact.architecture}`}`,
     channel,
     artifactFile: artifact.name,
   }))
+  // Historical compatibility: the legacy manifest signature is Ed25519 over
+  // the exact UTF-8 bytes of JSON.stringify(manifest.releases), including the
+  // optional platform field on every entry. Artifacts themselves (including
+  // the Windows .exe) are authenticated by SHA-256 checksums and the signed
+  // catalog; no Microsoft Authenticode signature is claimed.
   const legacyManifest = {
     version: options.version,
     releases,
@@ -221,12 +261,17 @@ export async function buildAgentRelease(options: BuildOptions): Promise<{
   }
   await writeJson(join(directory, 'manifest.json'), legacyManifest)
 
+  const dependencyPackages = [
+    ...agentDependencyPackages(join(directory, 'monitoring-agent-linux-amd64')),
+    ...agentDependencyPackages(join(directory, 'monitoring-agent-windows-amd64.exe')),
+  ]
   const spdx = createSpdxDocument({
     component: 'agent',
     version: options.version,
     commit: options.commit,
     created: options.timestampIso,
-    packages: agentDependencyPackages(join(directory, 'monitoring-agent-linux-amd64')),
+    packages: dependencyPackages,
+    targets: AGENT_RELEASE_TARGETS,
   })
   await writeJson(join(directory, 'sbom.spdx.json'), spdx)
 
@@ -238,8 +283,8 @@ export async function buildAgentRelease(options: BuildOptions): Promise<{
     publishedAt: Date.parse(options.timestampIso),
     sourceRevision: options.commit,
     notes: notes === null ? developmentPrefix || null : `${developmentPrefix}${notes}`,
-    platforms: ['linux'],
-    architectures: [...SUPPORTED_ARCHITECTURES],
+    platforms: [...new Set(artifacts.map((artifact) => artifact.platform))],
+    architectures: [...new Set(artifacts.map((artifact) => artifact.architecture))],
     artifacts: catalogArtifacts,
     minimumServerVersion: null,
     protocolRange: { minimum: 1, maximum: 1 },
@@ -404,10 +449,11 @@ export async function buildServerRelease(options: BuildOptions): Promise<{
   const artifacts: ReleaseArtifactRecord[] = []
   const catalogArtifacts: ReleaseCatalogArtifact[] = []
   try {
-    for (const architecture of SUPPORTED_ARCHITECTURES) {
+    for (const target of SERVER_RELEASE_TARGETS) {
+      const { platform, architecture } = target
       const stage = await stageServer(stageParent, architecture, options, root)
       const stageName = basename(stage)
-      const archiveName = `monitoring-server-linux-${architecture}.tar.gz`
+      const archiveName = targetOutputName('server', target)
       const archivePath = join(directory, archiveName)
       await deterministicTarGz(stageParent, stageName, archivePath, options.epochSeconds)
       const stats = statSync(archivePath)
@@ -416,12 +462,14 @@ export async function buildServerRelease(options: BuildOptions): Promise<{
         name: archiveName,
         component: 'server',
         version: options.version,
-        platform: 'linux',
+        platform,
         architecture,
         sizeBytes: stats.size,
         checksum,
       })
-      catalogArtifacts.push(catalogArtifact(archiveName, architecture, checksum, stats.size))
+      catalogArtifacts.push(
+        catalogArtifact(archiveName, platform, architecture, checksum, stats.size),
+      )
     }
   } finally {
     if (!existsSync(join(directory, '.staging'))) {

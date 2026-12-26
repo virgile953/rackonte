@@ -3,7 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-export const DEFAULT_BASELINE_REVISION = '6c6c90c'
+// Previous released baseline (server 0.3.6 / agent 0.8.0). Older legacy
+// agent-go revisions predate the protocol v1 shutdown envelope and additive
+// Windows fields; explicit --baseline-revision still selects any revision.
+export const DEFAULT_BASELINE_REVISION = '6fdb18e'
 
 export interface AcquireBaselineOptions {
   root: string

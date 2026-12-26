@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { OFFICIAL_DISTRIBUTION } from '../../packages/shared/src/distribution.ts'
-import { loadVersionManifest, ROOT, resolveGit } from './release.ts'
+import {
+  AGENT_RELEASE_TARGETS,
+  formatReleaseTarget,
+  loadVersionManifest,
+  ROOT,
+  resolveGit,
+  SERVER_RELEASE_TARGETS,
+} from './release.ts'
 import { listMissingReleaseNotes } from './release-notes.ts'
 import { validateVersionManifestConsistency } from './release-prepare.ts'
 
@@ -38,6 +45,16 @@ export function runReleaseDoctor(root = ROOT): DoctorCheck[] {
     'versions',
     'ok',
     `server=${manifest.server} agent=${manifest.agent} api=${manifest.api} protocol=${manifest.agentProtocol} migration=${manifest.databaseMigration}`,
+  )
+  add(
+    'release-targets',
+    'ok',
+    `agent=${AGENT_RELEASE_TARGETS.map(formatReleaseTarget).join(', ')}; server=${SERVER_RELEASE_TARGETS.map(formatReleaseTarget).join(', ')}`,
+  )
+  add(
+    'windows-trust-model',
+    'ok',
+    'Windows agent .exe artifacts are authenticated by Rackonte Ed25519 signed catalog + legacy manifest and SHA-256 checksums (verified as PE32+ AMD64); no Microsoft Authenticode signature or certificate is claimed or required',
   )
   const remote = resolveGit(root, ['remote', 'get-url', 'origin'])
   add(

@@ -3,7 +3,17 @@ import { readFile } from 'node:fs/promises'
 import { join, relative, resolve } from 'node:path'
 import type { ReleaseCatalogEnvelope } from '../../packages/shared/src/releases.ts'
 import { channelForVersion, isSemVer } from '../../packages/shared/src/semver.ts'
-import { readChecksums, sha256File, verifyPayloadSignature } from './release.ts'
+import {
+  isReleaseArchitecture,
+  isReleasePlatform,
+  isSupportedReleaseTarget,
+  readChecksums,
+  releaseTargetKey,
+  sha256File,
+  validateWindowsPeBytes,
+  verifyPayloadSignature,
+} from './release.ts'
+import { validateCatalogConsistency } from './release-catalog.ts'
 
 export interface VerifyOptions {
   allowUnsigned?: boolean
@@ -20,6 +30,19 @@ export interface VerifiedRelease {
   catalogSigned: boolean
   legacyManifestSigned?: boolean
   official: boolean
+  platforms: string[]
+}
+
+interface LegacyAgentReleaseEntry {
+  version: string
+  platform?: string
+  arch: string
+  checksum: string
+  sizeBytes: number
+  protocolVersion: number
+  artifactFile: string
+  channel?: string
+  notes?: string | null
 }
 
 function assertFile(path: string): void {
@@ -32,6 +55,20 @@ function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
 
+const SAFE_ARTIFACT_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+
+function safeArtifactFile(name: string): boolean {
+  return SAFE_ARTIFACT_FILE.test(name) && !name.includes('..')
+}
+
+/**
+ * Verifies a complete release directory. Rackonte's trust model is an Ed25519
+ * signature over the signed catalog payload plus the legacy agent manifest
+ * (exact UTF-8 bytes of JSON.stringify(manifest.releases)) and SHA-256
+ * integrity over every artifact, including the Windows .exe. No Microsoft
+ * Authenticode signature or certificate is required or fabricated; Windows
+ * artifacts are additionally checked to be PE32+ AMD64 executables.
+ */
 export async function verifyReleaseDirectory(
   directory: string,
   options: VerifyOptions,
@@ -89,12 +126,11 @@ export async function verifyReleaseDirectory(
       `Prerelease ${entry.version} must not be classified on the stable channel`,
     )
   }
+  const consistencyErrors = validateCatalogConsistency(envelope)
+  if (consistencyErrors.length > 0) {
+    throw new Error(`Invalid release catalog:\n  - ${consistencyErrors.join('\n  - ')}`)
+  }
   for (const artifact of entry.artifacts) {
-    requireValue(
-      artifact.platform === 'linux' &&
-        (artifact.architecture === 'amd64' || artifact.architecture === 'arm64'),
-      `Unsupported artifact platform or architecture for ${artifact.name}`,
-    )
     requireValue(
       /^[a-f0-9]{64}$/.test(artifact.checksum),
       `Invalid artifact checksum for ${artifact.name}`,
@@ -150,6 +186,12 @@ export async function verifyReleaseDirectory(
     if (actual !== artifact.checksum) {
       throw new Error(`Artifact checksum mismatch for ${artifact.name}`)
     }
+    const artifactPlatform = String(artifact.platform)
+    if (artifactPlatform === 'windows') {
+      // Replace any platform-mixup or non-PE payload even when metadata was
+      // re-signed, because Windows updates execute the native PE binary.
+      validateWindowsPeBytes(artifact.name, await readFile(file))
+    }
   }
   assertFile(join(root, 'sbom.spdx.json'))
   requireValue(
@@ -164,15 +206,7 @@ export async function verifyReleaseDirectory(
     assertFile(manifestPath)
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
       version?: string
-      releases?: Array<{
-        version: string
-        arch: string
-        checksum: string
-        sizeBytes: number
-        protocolVersion: number
-        artifactFile: string
-        channel?: string
-      }>
+      releases?: LegacyAgentReleaseEntry[]
       signature?: string
       signingKey?: string
     }
@@ -180,10 +214,52 @@ export async function verifyReleaseDirectory(
       Array.isArray(manifest.releases) && manifest.releases.length > 0,
       'Agent manifest has no releases',
     )
+    const manifestTargets = new Map<
+      string,
+      LegacyAgentReleaseEntry & { platform: 'linux' | 'windows'; normalizedChecksum: string }
+    >()
     for (const release of manifest.releases) {
+      requireValue(
+        typeof release.version === 'string' && isSemVer(release.version),
+        `Agent manifest has an invalid release version: ${String(release.version)}`,
+      )
       requireValue(
         release.version === entry.version,
         'Agent manifest version does not match catalog',
+      )
+      // Legacy entries predating Windows support omit platform and default to linux.
+      const platform = release.platform ?? 'linux'
+      requireValue(
+        isReleasePlatform(platform),
+        `Agent manifest entry for ${release.artifactFile} has unsupported platform ${String(release.platform)}`,
+      )
+      requireValue(
+        isReleaseArchitecture(release.arch),
+        `Agent manifest entry for ${release.artifactFile} has unsupported architecture ${String(release.arch)}`,
+      )
+      requireValue(
+        isSupportedReleaseTarget('agent', platform, release.arch),
+        `Agent manifest entry for ${release.artifactFile} targets unsupported ${platform}/${release.arch}`,
+      )
+      requireValue(
+        typeof release.artifactFile === 'string' && safeArtifactFile(release.artifactFile),
+        `Agent manifest entry has unsafe artifact filename: ${String(release.artifactFile)}`,
+      )
+      if (platform === 'windows') {
+        requireValue(
+          /\.exe$/i.test(release.artifactFile),
+          `Agent manifest Windows artifact ${release.artifactFile} must end with .exe`,
+        )
+      } else {
+        requireValue(
+          !/\.exe$/i.test(release.artifactFile),
+          `Agent manifest Linux artifact ${release.artifactFile} must not use the Windows .exe suffix`,
+        )
+      }
+      const targetKey = releaseTargetKey(platform, release.arch)
+      requireValue(
+        !manifestTargets.has(targetKey),
+        `Agent manifest has duplicate release identity ${release.version}:${platform}:${release.arch}`,
       )
       const file = join(root, release.artifactFile)
       assertFile(file)
@@ -194,10 +270,40 @@ export async function verifyReleaseDirectory(
       )
       const checksum = await sha256File(file)
       requireValue(
-        checksum === release.checksum,
+        checksum === release.checksum.toLowerCase(),
         `Agent manifest checksum mismatch for ${release.artifactFile}`,
       )
       requireValue(release.protocolVersion === 1, 'Agent manifest protocolVersion must be 1')
+      manifestTargets.set(targetKey, {
+        ...release,
+        platform,
+        normalizedChecksum: checksum,
+      })
+    }
+    requireValue(
+      manifestTargets.size === entry.artifacts.length,
+      'Agent manifest releases do not match release catalog artifacts',
+    )
+    for (const artifact of entry.artifacts) {
+      const platform = String(artifact.platform)
+      const targetKey = releaseTargetKey(platform, artifact.architecture)
+      const manifestEntry = manifestTargets.get(targetKey)
+      requireValue(
+        manifestEntry,
+        `Agent manifest is missing ${platform}/${artifact.architecture} release for ${artifact.name}`,
+      )
+      requireValue(
+        manifestEntry.artifactFile === artifact.name,
+        `Agent manifest artifactFile mismatch for ${platform}/${artifact.architecture}: ${manifestEntry.artifactFile} != ${artifact.name}`,
+      )
+      requireValue(
+        manifestEntry.sizeBytes === artifact.sizeBytes,
+        `Agent manifest size mismatch with catalog for ${artifact.name}`,
+      )
+      requireValue(
+        manifestEntry.normalizedChecksum.toLowerCase() === artifact.checksum.toLowerCase(),
+        `Agent manifest checksum mismatch with catalog for ${artifact.name}`,
+      )
     }
     if (!manifest.signature) {
       if (!options.allowUnsigned) {
@@ -210,6 +316,8 @@ export async function verifyReleaseDirectory(
       if (!options.publicKey) {
         throw new Error('Cannot verify signed agent manifest: no trusted public key configured')
       }
+      // Historical signature bytes: Ed25519 over the exact UTF-8 bytes of
+      // JSON.stringify(manifest.releases), preserving property order from JSON.parse.
       const valid = verifyPayloadSignature(manifest.releases, manifest.signature, options.publicKey)
       if (!valid) {
         throw new Error(
@@ -249,6 +357,7 @@ export async function verifyReleaseDirectory(
     catalogSigned,
     legacyManifestSigned,
     official,
+    platforms: [...entry.platforms],
   }
 }
 

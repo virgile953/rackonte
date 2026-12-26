@@ -103,7 +103,7 @@ function verifyToolchain(component: 'server' | 'agent'): void {
   if (component === 'agent') {
     const goVersion = Bun.spawnSync(['go', 'version'], { stdout: 'pipe', stderr: 'pipe' })
     if (goVersion.exitCode !== 0) {
-      throw new Error('Go >= 1.23 is required to build agent releases (go was not found on PATH)')
+      throw new Error('Go >= 1.27 is required to build agent releases (go was not found on PATH)')
     }
   }
   if (component === 'server' && !existsSync(join(ROOT, 'node_modules'))) {
@@ -576,6 +576,15 @@ try {
   bun run release:catalog merge --release <dir> [--catalog <file>] [--out <file>] [--container-digest <sha256>]
   bun run release:catalog revoke --catalog <file> --component server|agent --version <semver> --reason <text>
   bun run release:publish --tag server-v<version> [--release <dir>]
+
+Agent releases build linux/amd64, linux/arm64 and windows/amd64 with
+CGO_ENABLED=0 -trimpath -buildvcs=false and version/commit timestamp ldflags.
+Catalog names: monitoring-agent-linux-amd64, monitoring-agent-linux-arm64,
+monitoring-agent-windows-amd64.exe. Server releases remain linux-only.
+Trust model: Ed25519 signatures over the signed release catalog and legacy
+agent manifest (exact JSON.stringify(manifest.releases) bytes) plus SHA-256
+checksums and SPDX SBOM cover every artifact, including the Windows .exe.
+Rackonte does not claim or require Microsoft Authenticode signatures/certs.
 `)
       if (command !== 'help') process.exitCode = 1
   }

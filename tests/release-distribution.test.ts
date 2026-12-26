@@ -44,6 +44,7 @@ import {
 import {
   containerImagesForEntry,
   mergeReleaseCatalog,
+  validateCatalogConsistency,
   verifyCatalogEnvelopeWithKeys,
 } from '../scripts/lib/release-catalog.ts'
 import { validateReleaseNotes } from '../scripts/lib/release-notes.ts'
@@ -172,6 +173,14 @@ test('catalog merge preserves other components, rejects mutation and increments 
 })
 
 test('coordinator independently prepares and verifies a dashboard-approved release', async () => {
+  const latestMigration = (
+    JSON.parse(
+      readFileSync(
+        join(import.meta.dir, '..', 'packages/database/migrations/meta/_journal.json'),
+        'utf8',
+      ),
+    ) as { entries: Array<{ tag: string }> }
+  ).entries.at(-1)!.tag
   const dir = mkdtempSync(join(tmpdir(), 'rackonte-prepare-'))
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
   const root = join(dir, 'opt')
@@ -197,7 +206,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     JSON.stringify({
       server: '0.2.0',
       agentProtocol: 1,
-      databaseMigration: '0013_backup_s3',
+      databaseMigration: latestMigration,
     }),
   )
   mkdirSync(join(root, 'releases'), { recursive: true })
@@ -250,7 +259,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     JSON.stringify({
       server: '0.2.1',
       agentProtocol: 1,
-      databaseMigration: '0013_backup_s3',
+      databaseMigration: latestMigration,
     }),
   )
   const archivePath = join(dir, 'monitoring-server-linux-amd64.tar.gz')
@@ -281,7 +290,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     ],
     minimumServerVersion: '0.2.1',
     protocolRange: null,
-    databaseMigration: '0013_backup_s3',
+    databaseMigration: latestMigration,
     upgradeNotes: 'Back up the database before upgrading.',
     rollbackNotes: 'Restore the verified backup if migration fails.',
   }
@@ -1265,4 +1274,188 @@ test('unhealthy fixture helper re-signs metadata and preserves release verificat
     requireOfficialFiles: true,
   })
   expect(after.version).toBe('0.2.2')
+})
+
+test('release platform catalog validation supports sparse Windows agent coverage and rejects server or duplicate targets', () => {
+  const artifact = (
+    platform: 'linux' | 'windows',
+    architecture: 'amd64' | 'arm64',
+    name: string,
+  ) => ({
+    id: `${platform}-${architecture}`,
+    name,
+    platform,
+    architecture,
+    checksum: 'a'.repeat(64),
+    sizeBytes: 10,
+  })
+  const entry = (overrides: Partial<ReleaseCatalogEntry> = {}): ReleaseCatalogEntry => ({
+    component: 'agent',
+    version: '0.8.0',
+    channel: 'stable',
+    releaseId: 'agent-0.8.0-abcdef123456',
+    publishedAt: 1,
+    sourceRevision: 'abcdef123456',
+    notes: 'Release notes.',
+    platforms: ['linux', 'windows'],
+    architectures: ['amd64', 'arm64'],
+    artifacts: [
+      artifact('linux', 'amd64', 'monitoring-agent-linux-amd64'),
+      artifact('linux', 'arm64', 'monitoring-agent-linux-arm64'),
+      artifact('windows', 'amd64', 'monitoring-agent-windows-amd64.exe'),
+    ],
+    minimumServerVersion: null,
+    protocolRange: { minimum: 1, maximum: 1 },
+    databaseMigration: null,
+    upgradeNotes: 'Upgrade notes.',
+    rollbackNotes: 'Rollback notes.',
+    ...overrides,
+  })
+  const envelope = (release: ReleaseCatalogEntry): ReleaseCatalogEnvelope => ({
+    schemaVersion: 1,
+    payload: { schemaVersion: 1, generatedAt: 1, releases: [release] },
+    signature: 'test',
+  })
+  expect(validateCatalogConsistency(envelope(entry()))).toEqual([])
+  // Sparse coverage (linux amd64 + windows amd64) is valid without windows/arm64.
+  expect(
+    validateCatalogConsistency(
+      envelope(
+        entry({
+          architectures: ['amd64'],
+          artifacts: [
+            artifact('linux', 'amd64', 'monitoring-agent-linux-amd64'),
+            artifact('windows', 'amd64', 'monitoring-agent-windows-amd64.exe'),
+          ],
+        }),
+      ),
+    ),
+  ).toEqual([])
+  // Older Linux-only agent releases remain valid.
+  expect(
+    validateCatalogConsistency(
+      envelope(
+        entry({
+          platforms: ['linux'],
+          architectures: ['amd64', 'arm64'],
+          artifacts: [
+            artifact('linux', 'amd64', 'monitoring-agent-linux-amd64'),
+            artifact('linux', 'arm64', 'monitoring-agent-linux-arm64'),
+          ],
+        }),
+      ),
+    ),
+  ).toEqual([])
+  expect(
+    validateCatalogConsistency(
+      envelope(
+        entry({
+          artifacts: [
+            ...entry().artifacts,
+            { ...artifact('windows', 'amd64', 'duplicate.exe'), id: 'duplicate' },
+          ],
+        }),
+      ),
+    ).join('\n'),
+  ).toMatch(/duplicate artifact target windows\/amd64/)
+  expect(
+    validateCatalogConsistency(
+      envelope(
+        entry({
+          component: 'server',
+          platforms: ['linux', 'windows'],
+          artifacts: [
+            artifact('linux', 'amd64', 'monitoring-server-linux-amd64.tar.gz'),
+            artifact('linux', 'arm64', 'monitoring-server-linux-arm64.tar.gz'),
+            { ...artifact('windows', 'amd64', 'monitoring-server-windows-amd64.exe') },
+          ],
+        }),
+      ),
+    ).join('\n'),
+  ).toMatch(
+    /server artifacts must target linux only|unsupported platform\/architecture windows\/amd64/,
+  )
+  // Adding a Windows artifact to an already published version is immutable.
+  const { privateKey } = generateKeyPairSync('ed25519')
+  const signingKey = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+  const existing = mergeReleaseCatalog({ entries: [entry()], signingKey })
+  expect(() =>
+    mergeReleaseCatalog({
+      existing,
+      entries: [
+        entry({
+          artifacts: [
+            ...entry().artifacts,
+            { ...artifact('windows', 'amd64', 'monitoring-agent-windows-amd64.exe'), id: 'other' },
+          ],
+        }),
+      ],
+      signingKey,
+    }),
+  ).toThrow(/immutable release/)
+})
+
+test('Windows agent build scripts and workflows cover cross-build, native CI and PE verification', () => {
+  const fs = require('node:fs') as typeof import('node:fs')
+  const root = join(import.meta.dir, '..')
+  const buildScript = fs.readFileSync(join(root, 'apps/agent/scripts/build.sh'), 'utf8')
+  expect(buildScript).toContain('CGO_ENABLED=0')
+  expect(buildScript).toContain('GOOS="$platform"')
+  expect(buildScript).toContain('-trimpath -buildvcs=false')
+  expect(buildScript).toContain(
+    `monitoring-agent-go-\${version}-\${platform}-\${arch}\${extension}`,
+  )
+  expect(buildScript).toContain('build windows amd64 ".exe"')
+  expect(buildScript).toContain('SHA256SUMS')
+  const makefile = fs.readFileSync(join(root, 'apps/agent/Makefile'), 'utf8')
+  expect(makefile).toContain('build-windows')
+  expect(makefile).toContain('build-linux')
+  expect(makefile).toContain('build-all')
+  const agentBuild = fs.readFileSync(join(root, 'scripts/build-agent.ts'), 'utf8')
+  expect(agentBuild).toContain(`monitoring-agent-\${version}-windows-amd64.exe`)
+  expect(agentBuild).toContain("platform: 'windows'")
+  const releaseBuild = fs.readFileSync(join(root, 'scripts/lib/release-build.ts'), 'utf8')
+  expect(releaseBuild).toContain(`monitoring-agent-windows-\${architecture}.exe`)
+  expect(releaseBuild).toContain('AGENT_RELEASE_TARGETS')
+  expect(releaseBuild).toContain('JSON.stringify(manifest.releases)')
+  const releaseVerify = fs.readFileSync(join(root, 'scripts/lib/release-verify.ts'), 'utf8')
+  expect(releaseVerify).toContain('validateWindowsPeBytes')
+  expect(releaseVerify).toContain("platform ?? 'linux'")
+  const postverify = fs.readFileSync(join(root, 'scripts/release-postverify.ts'), 'utf8')
+  expect(postverify).toContain('validateWindowsPeBytes')
+  expect(postverify).toContain('No Microsoft Authenticode')
+
+  const ci = fs.readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')
+  expect(ci).toContain('runs-on: windows-latest')
+  expect(ci).toContain('go build ./...')
+  expect(ci).toContain('go test ./...')
+  expect(ci).toContain('go vet ./...')
+  expect(ci).toContain('CGO_ENABLED: "0"')
+  expect(ci).toContain('go test -race ./...')
+  expect(ci).toContain('install-rackonte.ps1')
+  expect(ci).toContain('System.Management.Automation.Language.Parser')
+  expect(ci).toContain('release:build --component agent')
+  expect(ci).toContain('release:verify')
+  expect(ci).toContain('monitoring-agent-windows-amd64.exe')
+  expect(ci).toContain('monitoring-agent-go-"*"-windows-amd64.exe')
+  // Existing Linux jobs remain in place.
+  expect(ci).toContain('runs-on: ubuntu-latest')
+  expect(ci).toContain('bun run test:protocol')
+  expect(ci).toContain('Container build and runtime smoke test')
+  expect(ci).toContain('Browser workflows')
+
+  const releaseAgent = fs.readFileSync(join(root, '.github/workflows/release-agent.yml'), 'utf8')
+  expect(releaseAgent).toContain('monitoring-agent-windows-amd64.exe')
+  expect(releaseAgent).toContain("grep -Eq 'PE32\\+ executable.*x86-64'")
+  expect(releaseAgent).toContain('GOOS=windows')
+  expect(releaseAgent).toContain('GOARCH=amd64')
+  expect(releaseAgent).toContain('CGO_ENABLED=0')
+  expect(releaseAgent).toContain('grep -aF "$VERSION"')
+  expect(releaseAgent).toContain('monitoring-agent-windows-amd64.exe')
+  const enforceVerify = fs.readFileSync(join(root, '.github/workflows/release-verify.yml'), 'utf8')
+  expect(enforceVerify).toContain('bun run release:dry-run --component all')
+  expect(enforceVerify).toContain('bun run release:verify')
+  expect(fs.readFileSync(join(root, '.github/workflows/release-dry-run.yml'), 'utf8')).toContain(
+    'bun run release:verify',
+  )
 })
