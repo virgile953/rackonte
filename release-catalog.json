@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1798294808472,
+    "generatedAt": 1798313037683,
     "releases": [
       {
         "component": "agent",
@@ -603,12 +603,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.4.0",
+        "channel": "stable",
+        "releaseId": "server-0.4.0-58547316e5c8",
+        "publishedAt": 1798312896000,
+        "sourceRevision": "58547316e5c81e81680f922979925afbeddf6c6e",
+        "notes": "# Rackonte Server 0.4.0\n\nServer 0.4.0 adds per-backup row actions in the dashboard: retry a failed backup, upload an existing backup to the configured S3 offsite storage, copy its checksum or file path, and delete a backup record together with its local file and offsite object. No database migration is required; agent version `0.8.0` and agent protocol `1` are unchanged from 0.3.6.\n\n## Added\n\n- Backup row actions in **Settings → Backups**: a per-row menu to retry a failed backup, sync a backup that has no offsite copy to S3, copy the backup checksum or file path, and delete a backup. Every action requires an administrator with a fresh session.\n- `POST /api/v1/backups/:id/retry` re-runs a failed backup after clearing its partial file; only failed backups can be retried and a running backup blocks the action.\n- `POST /api/v1/backups/:id/sync` uploads an existing verified backup to the configured offsite storage and records the resulting `s3_key` on the backup row.\n- `DELETE /api/v1/backups/:id` removes the backup record, its local SQLite file and, when an offsite copy exists, the offsite object; deletion fails closed when offsite storage is configured but unreachable.\n\n## Compatibility\n\n- Channel: stable\n- Database migration: `0013_backup_s3` (unchanged from 0.3.6; no new migration)\n\n## Upgrade instructions\n\n- Upgrade in place by replacing the release and restarting the service. The upgrade adds no database migration, so no database backup is required, although taking a fresh backup beforehand remains recommended. Docker Compose and Dokploy installations follow the same image update procedure as 0.3.6.\n\n## Rollback considerations\n\n- Roll back by pointing the installation at the previous 0.3.6 release and restarting; the database schema is unchanged, so no database restore is needed. Backups deleted through the new row-action menu also lose their offsite object, so keep at least one offsite copy before deleting.",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "05cf53b25a5c4834273d812e5a2d3cc906505dfdf93525f7546cc569bb441099",
+            "sizeBytes": 1671844,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.4.0/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "311ecbf56cb7995d735655d0ad18223bd999762eb4b7d44dc3541b8254995ff7",
+            "sizeBytes": 1671838,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.4.0/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.4.0",
+        "protocolRange": null,
+        "databaseMigration": "0013_backup_s3",
+        "upgradeNotes": "# Rackonte Server 0.4.0\n\nServer 0.4.0 adds per-backup row actions in the dashboard: retry a failed backup, upload an existing backup to the configured S3 offsite storage, copy its checksum or file path, and delete a backup record together with its local file and offsite object. No database migration is required; agent version `0.8.0` and agent protocol `1` are unchanged from 0.3.6.\n\n## Added\n\n- Backup row actions in **Settings → Backups**: a per-row menu to retry a failed backup, sync a backup that has no offsite copy to S3, copy the backup checksum or file path, and delete a backup. Every action requires an administrator with a fresh session.\n- `POST /api/v1/backups/:id/retry` re-runs a failed backup after clearing its partial file; only failed backups can be retried and a running backup blocks the action.\n- `POST /api/v1/backups/:id/sync` uploads an existing verified backup to the configured offsite storage and records the resulting `s3_key` on the backup row.\n- `DELETE /api/v1/backups/:id` removes the backup record, its local SQLite file and, when an offsite copy exists, the offsite object; deletion fails closed when offsite storage is configured but unreachable.\n\n## Compatibility\n\n- Channel: stable\n- Database migration: `0013_backup_s3` (unchanged from 0.3.6; no new migration)\n\n## Upgrade instructions\n\n- Upgrade in place by replacing the release and restarting the service. The upgrade adds no database migration, so no database backup is required, although taking a fresh backup beforehand remains recommended. Docker Compose and Dokploy installations follow the same image update procedure as 0.3.6.\n\n## Rollback considerations\n\n- Roll back by pointing the installation at the previous 0.3.6 release and restarting; the database schema is unchanged, so no database restore is needed. Backups deleted through the new row-action menu also lose their offsite object, so keep at least one offsite copy before deleting.",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.4.0",
+            "digest": "sha256:222d28c09694149faa577b008853730f8d103c99c8f3600ce8d32c1ea931393a",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.4",
+            "digest": "sha256:222d28c09694149faa577b008853730f8d103c99c8f3600ce8d32c1ea931393a",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:222d28c09694149faa577b008853730f8d103c99c8f3600ce8d32c1ea931393a",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 8,
+    "generation": 9,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "62a79fad24c6348d19a57694ef0e92791c0e7afd7a010359b061479a0fabd6a4"
+    "previousGenerationSha256": "9e3aae371a8a870ea73a2154301c7afd565bcbafdcae710b1fd95f7df3211abc"
   },
-  "signature": "9fBqMlAdp0QjcGp9zupwdZU+fi9FGkNDPr/YcCI8mGjAYwYYUGKxJnY8trbOI2NfPoFHgEe7qCTWXyf1WJK1Cw==",
+  "signature": "Kt3ao8jeCGEN3tN4zUqRZ9GlUXwkNaRvfwEREwPR5607KUZbE5rCZ1Ec1/+2x4ssdjK4pY0Gb9ZCHJkdRxIbCQ==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
