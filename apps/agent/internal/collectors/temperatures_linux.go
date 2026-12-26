@@ -1,6 +1,9 @@
+//go:build linux
+
 package collectors
 
 import (
+	"context"
 	"os"
 	"regexp"
 	"sort"
@@ -13,6 +16,17 @@ import (
 var temperatureInputPattern = regexp.MustCompile(`^temp(\d+)_input$`)
 
 // Temperatures reads hwmon temperature inputs in degrees Celsius.
+// TemperaturesContext matches the Windows collector API; Linux hwmon reads
+// complete synchronously, so cancellation is checked before starting.
+func (set *Set) TemperaturesContext(ctx context.Context) ([]protocol.TemperatureSample, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return set.Temperatures()
+}
+
 func (set *Set) Temperatures() ([]protocol.TemperatureSample, error) {
 	samples := make([]protocol.TemperatureSample, 0, 8)
 	base := set.path("/sys/class/hwmon")

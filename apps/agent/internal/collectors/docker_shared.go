@@ -3,11 +3,11 @@ package collectors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -16,12 +16,23 @@ import (
 	"github.com/virgile953/rackonte/apps/agent/internal/shared"
 )
 
-const dockerAPIVersion = "v1.44"
+const (
+	dockerAPIVersion         = "v1.44"
+	dockerMaxContainers      = 512
+	dockerStatsConcurrency   = 4
+	dockerListTimeout        = 5 * time.Second
+	dockerStatsTimeout       = 3 * time.Second
+	dockerMaxResponseBytes   = 8_000_000
+	defaultWindowsDockerPipe = `\\.\pipe\docker_engine`
+)
 
-type dockerCollector struct {
-	mu       sync.Mutex
-	previous map[string]dockerCPUPair
-}
+// Exported sentinel errors let the runtime and tests distinguish missing or
+// inaccessible Docker endpoints from transient API failures. Platform status
+// helpers wrap them in collectors.UnavailableError constructors.
+var (
+	ErrDockerUnavailable  = errors.New("Docker is unavailable")
+	ErrDockerAccessDenied = errors.New("Docker access denied")
+)
 
 type dockerCPUPair struct {
 	cpu    uint64
@@ -76,43 +87,15 @@ type dockerStats struct {
 	BlkioStats  *dockerBlkioStats             `json:"blkio_stats"`
 }
 
-func dockerSocketFromEnv() string {
-	if host := os.Getenv("DOCKER_HOST"); strings.HasPrefix(host, "unix://") {
-		return strings.TrimPrefix(host, "unix://")
-	}
-	if socket := os.Getenv("DOCKER_SOCKET"); socket != "" {
-		return socket
-	}
-	return "/var/run/docker.sock"
-}
-
-// DockerSocketStatus explains why Docker collection is unavailable.
-func (set *Set) DockerSocketStatus() error {
-	if set.DockerSocket == "" {
-		return fmt.Errorf("Docker socket is not configured")
-	}
-	info, err := os.Stat(set.DockerSocket)
-	if err != nil {
-		return fmt.Errorf("Docker socket is not available: %w", err)
-	}
-	if info.Mode()&os.ModeSocket == 0 {
-		return fmt.Errorf("Docker socket path is not a Unix socket")
-	}
-	return nil
-}
-
-// DockerAvailable reports whether the configured Unix socket exists.
-func (set *Set) DockerAvailable() bool {
-	return set.DockerSocketStatus() == nil
-}
-
+// dockerRequest performs one bounded Docker Engine API GET over the
+// platform transport (Unix socket on Linux, named pipe on Windows). Responses
+// are capped at 8MB and non-2xx statuses are errors.
 func (set *Set) dockerRequest(ctx context.Context, timeout time.Duration, path string, target any) error {
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	transport := &http.Transport{
 		DialContext: func(dialCtx context.Context, _, _ string) (net.Conn, error) {
-			dialer := &net.Dialer{}
-			return dialer.DialContext(dialCtx, "unix", set.DockerSocket)
+			return dockerDial(dialCtx, set.DockerSocket)
 		},
 		DisableKeepAlives: true,
 	}
@@ -127,12 +110,11 @@ func (set *Set) dockerRequest(ctx context.Context, timeout time.Duration, path s
 		return err
 	}
 	defer response.Body.Close()
-	const maxResponse = 8_000_000
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, dockerMaxResponseBytes+1))
 	if err != nil {
 		return err
 	}
-	if len(body) > maxResponse {
+	if len(body) > dockerMaxResponseBytes {
 		return fmt.Errorf("Docker response too large")
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -157,21 +139,31 @@ func healthFromStatus(status string) *string {
 	}
 }
 
-// Containers reads the Docker API over its Unix socket. Socket access is never
-// assumed: unavailable Docker is reported as an error for collector status.
+// Containers reads the Docker API over the platform endpoint (Unix socket on
+// Linux, named pipe on Windows). Endpoint access is never assumed: unavailable
+// or inaccessible Docker is reported as an error for collector status.
 func (set *Set) Containers(ctx context.Context) ([]protocol.Container, error) {
-	if err := set.DockerSocketStatus(); err != nil {
+	return collectDockerContainers(ctx, set.DockerSocketStatus, set.dockerRequest, &set.docker)
+}
+
+func collectDockerContainers(
+	ctx context.Context,
+	status func() error,
+	request func(ctx context.Context, timeout time.Duration, path string, target any) error,
+	collector *dockerCollector,
+) ([]protocol.Container, error) {
+	if err := status(); err != nil {
 		return nil, err
 	}
 	var listed []dockerContainer
-	if err := set.dockerRequest(ctx, 5*time.Second, "/containers/json?all=1", &listed); err != nil {
+	if err := request(ctx, dockerListTimeout, "/containers/json?all=1", &listed); err != nil {
 		return nil, err
 	}
-	if len(listed) > 512 {
-		listed = listed[:512]
+	if len(listed) > dockerMaxContainers {
+		listed = listed[:dockerMaxContainers]
 	}
 	stats := make([]*dockerStats, len(listed))
-	semaphore := make(chan struct{}, 4)
+	semaphore := make(chan struct{}, dockerStatsConcurrency)
 	var wait sync.WaitGroup
 	for index, item := range listed {
 		if item.State != "running" {
@@ -183,13 +175,12 @@ func (set *Set) Containers(ctx context.Context) ([]protocol.Container, error) {
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
 			var value dockerStats
-			if err := set.dockerRequest(ctx, 3*time.Second, "/containers/"+id+"/stats?stream=false", &value); err == nil {
+			if err := request(ctx, dockerStatsTimeout, "/containers/"+id+"/stats?stream=false", &value); err == nil {
 				stats[index] = &value
 			}
 		}(index, listed[index].ID)
 	}
 	wait.Wait()
-	collector := &set.docker
 	collector.mu.Lock()
 	defer collector.mu.Unlock()
 	if collector.previous == nil {
@@ -228,7 +219,18 @@ func (set *Set) Containers(ctx context.Context) ([]protocol.Container, error) {
 				if cache == 0 {
 					cache = value.MemoryStats.Stats["cache"]
 				}
-				memory := uint64(0)
+				// Windows containers may omit cgroup-style usage/cache and
+				// report commit/working-set counters instead. Fall back to
+				// usage (or those compatible counters) rather than inventing 0.
+				if usage == 0 && cache == 0 {
+					for _, key := range []string{"commit_bytes", "privateworking_set_size", "working_set_private_bytes"} {
+						if candidate := value.MemoryStats.Stats[key]; candidate > 0 {
+							usage = candidate
+							break
+						}
+					}
+				}
+				var memory uint64
 				if usage >= cache {
 					memory = usage - cache
 				}
@@ -278,11 +280,11 @@ func (set *Set) Containers(ctx context.Context) ([]protocol.Container, error) {
 				}
 				var percent *float64
 				if systemDelta > 0 && total >= previous {
-					value := (float64(cpuDelta) / float64(systemDelta)) * float64(cpus) * 100
-					percent = &value
+					calculated := (float64(cpuDelta) / float64(systemDelta)) * float64(cpus) * 100
+					percent = &calculated
 				} else if prior, ok := collector.previous[item.ID]; ok && system > prior.system && total >= prior.cpu {
-					value := (float64(total-prior.cpu) / float64(system-prior.system)) * float64(cpus) * 100
-					percent = &value
+					calculated := (float64(total-prior.cpu) / float64(system-prior.system)) * float64(cpus) * 100
+					percent = &calculated
 				}
 				if percent != nil {
 					rounded := round2(*percent)
@@ -299,6 +301,36 @@ func (set *Set) Containers(ctx context.Context) ([]protocol.Container, error) {
 		}
 	}
 	return containers, nil
+}
+
+// normalizeDockerPipeEndpoint accepts a raw Windows named pipe path or an
+// npipe:// Docker endpoint and returns the canonical \\.\pipe\<name> form.
+// Unsupported schemes (unix://, tcp://, ...) and malformed paths are rejected.
+func normalizeDockerPipeEndpoint(raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" || strings.ContainsRune(value, 0) {
+		return "", false
+	}
+	lower := strings.ToLower(value)
+	switch {
+	case strings.HasPrefix(lower, "npipe://"):
+		value = value[len("npipe://"):]
+	case strings.Contains(value, "://"):
+		return "", false
+	}
+	value = strings.ReplaceAll(value, "/", `\`)
+	const canonicalPrefix = `\\.\pipe\`
+	if strings.HasPrefix(value, `.\pipe\`) {
+		value = canonicalPrefix + strings.TrimPrefix(value, `.\pipe\`)
+	}
+	if !strings.HasPrefix(value, canonicalPrefix) {
+		return "", false
+	}
+	name := strings.TrimPrefix(value, canonicalPrefix)
+	if name == "" || strings.ContainsAny(name, `\/`) {
+		return "", false
+	}
+	return canonicalPrefix + name, true
 }
 
 func defaultString(value, fallback string) string {

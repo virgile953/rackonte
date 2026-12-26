@@ -3,13 +3,18 @@ package collectors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/virgile953/rackonte/apps/agent/internal/protocol"
 	"github.com/virgile953/rackonte/apps/agent/internal/shared"
 )
+
+// ErrTailscaleUnavailable is wrapped by DependencyMissing when the Tailscale
+// CLI cannot be found or reached. Callers can use errors.Is(err,
+// ErrTailscaleUnavailable) or UnavailableReason(err) to classify it.
+var ErrTailscaleUnavailable = errors.New("Tailscale is unavailable")
 
 type tailscaleStatus struct {
 	BackendState string `json:"BackendState"`
@@ -29,12 +34,17 @@ type tailscaleStatus struct {
 
 // Tailscale reports tailnet identity and peer reachability. Missing or stopped
 // Tailscale is an error so the collector is marked unavailable rather than
-// healthy with empty values.
+// healthy with empty values. The platform layer only supplies `tailscale
+// status --json`; parsing and field bounds are shared across platforms.
 func (set *Set) Tailscale(ctx context.Context) (*protocol.TailscaleInfo, error) {
-	output, err := commandContext(ctx, 8*time.Second, "tailscale", "status", "--json")
+	output, err := set.tailscaleStatusOutput(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("tailscale status failed: %w", err)
+		return nil, err
 	}
+	return parseTailscaleStatus(output)
+}
+
+func parseTailscaleStatus(output []byte) (*protocol.TailscaleInfo, error) {
 	var status tailscaleStatus
 	if err := json.Unmarshal(output, &status); err != nil {
 		return nil, fmt.Errorf("tailscale status returned invalid JSON: %w", err)
@@ -90,4 +100,39 @@ func optionalTailscaleString(value string, max int) *string {
 	}
 	truncated := shared.TruncateBytes(value, max)
 	return &truncated
+}
+
+// tailscaleWindowsProgramDirs returns the standard Program Files locations in
+// which Tailscale installs tailscale.exe on Windows. A service account has no
+// user profile/PATH entries, so these directories are searched in addition to
+// PATH. The helper uses backslash joins and is testable on every OS.
+func tailscaleWindowsProgramDirs(getenv func(string) string) []string {
+	var dirs []string
+	seen := make(map[string]struct{})
+	add := func(base string) {
+		base = strings.TrimSpace(base)
+		if base == "" {
+			return
+		}
+		base = strings.TrimRight(base, `\/`)
+		if base == "" {
+			return
+		}
+		dir := base + `\Tailscale`
+		key := strings.ToLower(dir)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+	for _, name := range []string{"ProgramW6432", "ProgramFiles", "PROGRAMFILES"} {
+		add(getenv(name))
+	}
+	add(`C:\Program Files`)
+	for _, name := range []string{"ProgramFiles(x86)", "PROGRAMFILES(X86)"} {
+		add(getenv(name))
+	}
+	add(`C:\Program Files (x86)`)
+	return dirs
 }
