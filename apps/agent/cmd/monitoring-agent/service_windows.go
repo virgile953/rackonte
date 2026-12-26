@@ -869,9 +869,14 @@ func (handler *agentServiceHandler) Execute(args []string, requests <-chan svc.C
 	}()
 	status := svc.Status{State: svc.StartPending}
 	running := false
+	var startedCh <-chan struct{} = started
 	for {
 		select {
-		case <-started:
+		case <-startedCh:
+			// Disable this select case after the first signal: a closed
+			// channel is always ready, which would otherwise busy-spin the
+			// service handler for the entire lifetime of the agent.
+			startedCh = nil
 			if !running {
 				running = true
 				status = svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
