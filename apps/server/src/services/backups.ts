@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AppDatabase } from '@monitoring/database'
 import { backups } from '@monitoring/database'
@@ -9,6 +9,8 @@ import { redactText } from '@monitoring/shared/redact.ts'
 import { desc, eq, lt } from 'drizzle-orm'
 import type { AppConfig } from '../config.ts'
 import type { Logger } from '../logger.ts'
+import { type BackupS3Uploader, createBackupS3Uploader } from './backup-s3.ts'
+import { assertExternalExecutionAllowed } from './execution.ts'
 import type { IncidentService } from './incidents.ts'
 
 export class BackupService {
@@ -21,6 +23,7 @@ export class BackupService {
     private readonly config: AppConfig,
     private readonly incidents: IncidentService,
     private readonly logger: Logger,
+    private readonly s3: BackupS3Uploader | null = createBackupS3Uploader(config),
   ) {
     mkdirSync(config.backupsDir, { recursive: true, mode: 0o700 })
     try {
@@ -87,6 +90,7 @@ export class BackupService {
         sizeBytes: result.sizeBytes,
         trigger,
       })
+      await this.uploadToS3(id, path)
       this.prune()
       return mapBackup(this.db.select().from(backups).where(eq(backups.id, id)).get()!)
     } catch (error) {
@@ -168,6 +172,38 @@ export class BackupService {
     }
   }
 
+  /**
+   * Best-effort offsite copy of a verified backup. Failures are recorded on
+   * the backup row and raised as a warning incident; they never fail the
+   * local backup, which remains the restore source.
+   */
+  private async uploadToS3(id: string, filePath: string): Promise<void> {
+    if (!this.s3) return
+    const key = `${this.config.backupS3Prefix}${basename(filePath)}`
+    try {
+      assertExternalExecutionAllowed(this.config, 'backup-s3')
+      await this.s3.upload(key, filePath)
+      this.db.update(backups).set({ s3Key: key, s3Error: null }).where(eq(backups.id, id)).run()
+      this.incidents.resolve('backup-s3:central', 'Offsite backup upload completed.')
+      this.logger.info('backup.s3.uploaded', { id, key })
+    } catch (error) {
+      const message = redactText(error instanceof Error ? error.message : String(error))
+      this.db.update(backups).set({ s3Error: message }).where(eq(backups.id, id)).run()
+      this.logger.warn('backup.s3.upload_failed', { id, key, error: message })
+      this.incidents.raise({
+        ruleId: 'rule-backup-failed',
+        machineId: null,
+        kind: 'backup-failed',
+        severity: 'warning',
+        title: 'Offsite backup upload failed',
+        message,
+        conditionKey: 'backup-s3:central',
+        context: { backupId: id },
+        cooldownSeconds: 3600,
+      })
+    }
+  }
+
   prune(): void {
     const cutoff = Date.now() - this.config.backupRetentionDays * 86_400_000
     const expired = this.db.select().from(backups).where(lt(backups.createdAt, cutoff)).all()
@@ -185,6 +221,16 @@ export class BackupService {
       try {
         if (existsSync(row.path)) unlinkSync(row.path)
         this.db.delete(backups).where(eq(backups.id, row.id)).run()
+        if (row.s3Key && this.s3) {
+          const key = row.s3Key
+          void this.s3.remove(key).catch((error: unknown) => {
+            this.logger.warn('backup.s3.prune_failed', {
+              id: row.id,
+              key,
+              error: error instanceof Error ? error.message : String(error),
+            })
+          })
+        }
       } catch (error) {
         this.logger.warn('backup.prune.failed', {
           id: row.id,
@@ -206,5 +252,7 @@ function mapBackup(row: typeof backups.$inferSelect): BackupDTO {
     verifiedAt: row.verifiedAt,
     error: row.error,
     trigger: row.trigger,
+    s3Key: row.s3Key,
+    s3Error: row.s3Error,
   }
 }

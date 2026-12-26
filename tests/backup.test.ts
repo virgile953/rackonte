@@ -11,7 +11,22 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { eq } from 'drizzle-orm'
+import type { BackupS3Uploader } from '../apps/server/src/services/backup-s3.ts'
+import { BackupService } from '../apps/server/src/services/backups.ts'
+import { backups } from '../packages/database/src/index.ts'
 import { createTestContext, enrollMachine, type TestContext } from './helpers.ts'
+
+function backupServiceWithS3(context: TestContext, s3: BackupS3Uploader | null): BackupService {
+  return new BackupService(
+    context.services.db,
+    context.services.sqlite,
+    context.services.config,
+    context.services.incidents,
+    context.services.logger,
+    s3,
+  )
+}
 
 describe('database backups', () => {
   let context: TestContext
@@ -79,5 +94,83 @@ describe('database backups', () => {
     context.services.backups.prune()
     expect(existsSync(unknownFile)).toBe(true)
     expect(existsSync(unknownNested)).toBe(true)
+  })
+
+  describe('S3 offsite storage', () => {
+    test('uploads the verified backup and records the object key', async () => {
+      context = createTestContext()
+      const uploaded: Array<{ key: string; filePath: string }> = []
+      const service = backupServiceWithS3(context, {
+        upload: async (key, filePath) => {
+          uploaded.push({ key, filePath })
+        },
+        remove: async () => {},
+      })
+      const backup = await service.create('manual')
+      expect(backup.status).toBe('verified')
+      expect(backup.s3Key).toBe(path.basename(backup.path))
+      expect(backup.s3Error).toBeNull()
+      expect(uploaded).toHaveLength(1)
+      expect(uploaded[0]).toEqual({ key: backup.s3Key, filePath: backup.path })
+    })
+
+    test('upload failure keeps the local backup verified and records s3Error', async () => {
+      context = createTestContext()
+      const service = backupServiceWithS3(context, {
+        upload: async () => {
+          throw new Error('bucket unreachable')
+        },
+        remove: async () => {},
+      })
+      const backup = await service.create('manual')
+      expect(backup.status).toBe('verified')
+      expect(existsSync(backup.path)).toBe(true)
+      expect(backup.s3Key).toBeNull()
+      expect(backup.s3Error).toContain('bucket unreachable')
+    })
+
+    test('prune removes the offsite object together with the local backup', async () => {
+      context = createTestContext()
+      const removed: string[] = []
+      const service = backupServiceWithS3(context, {
+        upload: async () => {},
+        remove: async (key) => {
+          removed.push(key)
+        },
+      })
+      const backup = await service.create('manual')
+      expect(backup.s3Key).not.toBeNull()
+      // Prune keeps the three newest backups regardless of age; add newer
+      // backups so the aged one falls outside the keep window.
+      await service.create('manual')
+      await service.create('manual')
+      await service.create('manual')
+      context.services.db
+        .update(backups)
+        .set({ createdAt: Date.now() - 30 * 86_400_000 })
+        .where(eq(backups.id, backup.id))
+        .run()
+      service.prune()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(existsSync(backup.path)).toBe(false)
+      expect(removed).toContain(backup.s3Key)
+      expect(removed).toHaveLength(1)
+    })
+
+    test('demonstration mode skips the upload at the execution boundary', async () => {
+      context = createTestContext({ demoMode: true })
+      let uploads = 0
+      const service = backupServiceWithS3(context, {
+        upload: async () => {
+          uploads += 1
+        },
+        remove: async () => {},
+      })
+      const backup = await service.create('manual')
+      expect(backup.status).toBe('verified')
+      expect(uploads).toBe(0)
+      expect(backup.s3Key).toBeNull()
+      expect(backup.s3Error).toContain('demonstration mode')
+    })
   })
 })

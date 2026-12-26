@@ -472,6 +472,8 @@ export interface BackupDTO {
   verifiedAt: number | null
   error: string | null
   trigger: string
+  s3Key: string | null
+  s3Error: string | null
 }
 
 export interface AppSettingsDTO {

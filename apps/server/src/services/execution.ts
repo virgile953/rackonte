@@ -12,6 +12,7 @@ import { evaluateDemonstrationExecution } from '../security/permissions.ts'
  * side effect, so a missed route cannot start a real operation.
  */
 export type ExternalOperation =
+  | 'backup-s3'
   | 'server-update'
   | 'agent-command'
   | 'agent-configuration-publish'

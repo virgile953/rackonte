@@ -77,6 +77,15 @@ export interface AppConfig {
   speedtestRetentionDays: number
   backupRetentionDays: number
   backupScheduleHours: number
+  /** Optional S3-compatible offsite copy of verified backups. */
+  backupS3Enabled: boolean
+  backupS3Endpoint?: string
+  backupS3Region?: string
+  backupS3Bucket?: string
+  backupS3AccessKeyId?: string
+  backupS3SecretAccessKey?: string
+  backupS3Prefix: string
+  backupS3VirtualHostedStyle: boolean
   adminEmail?: string
   adminPassword?: string
   agentSigningPublicKey?: string
@@ -149,6 +158,12 @@ function assertWritableDirectory(value: string, name: string): void {
   } catch {
     throw new ConfigError(`${name} is not writable by the application user: ${value}`)
   }
+}
+
+function normalizeS3Prefix(value: string | undefined): string {
+  const trimmed = (value ?? '').trim().replace(/^\/+/, '')
+  if (!trimmed) return ''
+  return trimmed.endsWith('/') ? trimmed : `${trimmed}/`
 }
 
 function assertReadableDirectory(value: string, name: string): void {
@@ -226,6 +241,19 @@ function validateConfig(config: AppConfig, role: ConfigRole = 'server'): AppConf
   if (role === 'server') {
     assertExistingPathType(config.backupsDir, 'BACKUP_DIR', 'directory')
     assertWritableDirectory(config.backupsDir, 'BACKUP_DIR')
+    if (config.backupS3Enabled) {
+      if (!config.backupS3Bucket) {
+        throw new ConfigError('BACKUP_S3_BUCKET is required when BACKUP_S3_ENABLED=true')
+      }
+      if (!config.backupS3AccessKeyId || !config.backupS3SecretAccessKey) {
+        throw new ConfigError(
+          'BACKUP_S3_ACCESS_KEY_ID and BACKUP_S3_SECRET_ACCESS_KEY are required when BACKUP_S3_ENABLED=true',
+        )
+      }
+      if (config.backupS3Endpoint) {
+        parseUrl(config.backupS3Endpoint, 'BACKUP_S3_ENDPOINT', ['http:', 'https:'])
+      }
+    }
   }
   return config
 }
@@ -375,6 +403,14 @@ export function createConfig(
     speedtestRetentionDays: clampInt(envInt('SPEEDTEST_RETENTION_DAYS', 365), 1, 3650),
     backupRetentionDays: envInt('BACKUP_RETENTION_DAYS', 14),
     backupScheduleHours: envInt('BACKUP_SCHEDULE_HOURS', 24),
+    backupS3Enabled: envBool('BACKUP_S3_ENABLED', false),
+    backupS3Endpoint: optionalEnv('BACKUP_S3_ENDPOINT')?.trim() || undefined,
+    backupS3Region: optionalEnv('BACKUP_S3_REGION')?.trim() || undefined,
+    backupS3Bucket: optionalEnv('BACKUP_S3_BUCKET')?.trim() || undefined,
+    backupS3AccessKeyId: optionalEnv('BACKUP_S3_ACCESS_KEY_ID')?.trim() || undefined,
+    backupS3SecretAccessKey: optionalEnv('BACKUP_S3_SECRET_ACCESS_KEY')?.trim() || undefined,
+    backupS3Prefix: normalizeS3Prefix(optionalEnv('BACKUP_S3_PREFIX')),
+    backupS3VirtualHostedStyle: envBool('BACKUP_S3_VIRTUAL_HOSTED_STYLE', false),
     adminEmail: optionalEnv('ADMIN_EMAIL'),
     adminPassword: optionalEnv('ADMIN_PASSWORD'),
     agentSigningPublicKey: optionalEnv('AGENT_SIGNING_PUBLIC_KEY'),
