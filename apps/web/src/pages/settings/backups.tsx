@@ -1,4 +1,4 @@
-import type { BackupDTO } from '@monitoring/protocol'
+import type { AppSettingsDTO, BackupDTO } from '@monitoring/protocol'
 import { formatBytes, formatDate } from '@monitoring/shared'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createRoute } from '@tanstack/react-router'
@@ -9,8 +9,10 @@ import { EmptyState, ErrorState, LoadingState, PageHeader } from '@/components/p
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { BackupRowActions } from '@/features/backups/backup-row-actions'
 import { BackupSettingsCard } from '@/features/backups/backup-settings'
 import { api, queryKeys, type StorageStats } from '@/lib/api'
+import { useSessionQuery } from '@/lib/session'
 import { rootRoute } from '@/routes/root'
 import { SettingsTabs } from './settings-layout'
 
@@ -22,6 +24,8 @@ export const backupsRoute = createRoute({
 
 function BackupsPage() {
   const queryClient = useQueryClient()
+  const session = useSessionQuery()
+  const isAdmin = session.data?.user.role === 'admin'
   const backups = useQuery({
     queryKey: queryKeys.backups,
     queryFn: () => api.get<BackupDTO[]>('/backups'),
@@ -30,15 +34,53 @@ function BackupsPage() {
     queryKey: queryKeys.storage,
     queryFn: () => api.get<StorageStats>('/system/storage'),
   })
+  const settings = useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: () => api.get<AppSettingsDTO>('/settings'),
+  })
+  const refreshBackups = () => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.backups })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.storage })
+  }
   const create = useMutation({
     mutationFn: () => api.post<BackupDTO>('/backups', {}),
     onSuccess: () => {
       toast.success('Backup created and verified')
-      void queryClient.invalidateQueries({ queryKey: queryKeys.backups })
-      void queryClient.invalidateQueries({ queryKey: queryKeys.storage })
+      refreshBackups()
     },
     onError: (error) => toast.error(error instanceof Error ? error.message : 'Backup failed'),
   })
+  const sync = useMutation({
+    mutationFn: (id: string) => api.post<BackupDTO>(`/backups/${id}/sync`, {}),
+    onSuccess: () => {
+      toast.success('Backup synced to offsite storage')
+      refreshBackups()
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : 'Offsite upload failed')
+      refreshBackups()
+    },
+  })
+  const retry = useMutation({
+    mutationFn: (id: string) => api.post<BackupDTO>(`/backups/${id}/retry`, {}),
+    onSuccess: () => {
+      toast.success('Backup retried and verified')
+      refreshBackups()
+    },
+    onError: (error) => {
+      toast.error(error instanceof Error ? error.message : 'Backup retry failed')
+      refreshBackups()
+    },
+  })
+  const remove = useMutation({
+    mutationFn: (id: string) => api.delete(`/backups/${id}`),
+    onSuccess: () => {
+      toast.success('Backup deleted')
+      refreshBackups()
+    },
+    onError: (error) => toast.error(error instanceof Error ? error.message : 'Delete failed'),
+  })
+  const rowBusy = sync.isPending || retry.isPending || remove.isPending
   if (backups.isLoading) return <LoadingState />
   if (backups.error) return <ErrorState error={backups.error} onRetry={() => backups.refetch()} />
   return (
@@ -108,11 +150,14 @@ function BackupsPage() {
                 <th className="px-3 py-2">Verified</th>
                 <th className="px-3 py-2">Checksum</th>
                 <th className="px-3 py-2">Offsite</th>
+                <th className="w-12 px-3 py-2 text-right">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
               {backups.data.map((backup) => (
-                <tr key={backup.id} className="border-t">
+                <tr key={backup.id} className="group border-t">
                   <td className="px-3 py-2">{formatDate(backup.createdAt)}</td>
                   <td className="px-3 py-2 capitalize">{backup.trigger}</td>
                   <td className="px-3 py-2">
@@ -150,6 +195,17 @@ function BackupsPage() {
                     ) : (
                       <span className="text-muted-foreground">—</span>
                     )}
+                  </td>
+                  <td className="px-2 py-2 text-right">
+                    <BackupRowActions
+                      backup={backup}
+                      canMutate={isAdmin}
+                      offsiteEnabled={settings.data?.backups.s3Enabled ?? false}
+                      busy={rowBusy}
+                      onDelete={(target) => remove.mutate(target.id)}
+                      onRetry={(target) => retry.mutate(target.id)}
+                      onSync={(target) => sync.mutate(target.id)}
+                    />
                   </td>
                 </tr>
               ))}

@@ -212,4 +212,38 @@ export function registerSettingsRoutes(app: Hono<AppEnv>, deps: AppDependencies)
     )
     return c.json(backup)
   })
+
+  app.post('/api/v1/backups/:id/retry', requireAdmin(), requireFreshSession(), async (c) => {
+    const backup = await services.backups.retry(c.req.param('id'))
+    services.audit.log(
+      { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+      'backup.retried',
+      { type: 'backup', id: backup.id },
+      { sizeBytes: backup.sizeBytes, status: backup.status },
+    )
+    return c.json(backup)
+  })
+
+  app.post('/api/v1/backups/:id/sync', requireAdmin(), requireFreshSession(), async (c) => {
+    const backup = await services.backups.syncOffsite(c.req.param('id'))
+    services.audit.log(
+      { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+      'backup.synced',
+      { type: 'backup', id: backup.id },
+      { s3Key: backup.s3Key, status: backup.status },
+    )
+    return c.json(backup)
+  })
+
+  app.delete('/api/v1/backups/:id', requireAdmin(), requireFreshSession(), async (c) => {
+    const id = c.req.param('id')
+    const result = await services.backups.remove(id)
+    services.audit.log(
+      { type: 'user', id: actorOf(c), ip: c.get('clientIp') },
+      'backup.deleted',
+      { type: 'backup', id: result.id },
+      { offsiteDeleted: result.offsiteDeleted },
+    )
+    return c.body(null, 204)
+  })
 }

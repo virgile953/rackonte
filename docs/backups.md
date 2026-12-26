@@ -84,6 +84,31 @@ Demonstration mode blocks the upload at the execution boundary. Client-side encr
 snapshot is a documented future enhancement; until then rely on a private bucket and server-side
 encryption.
 
+## Backup row actions
+
+Each row in **Settings → Backups** has an actions menu button on the right. It appears when the row
+is hovered or focused, opens from the keyboard, and stays visible on narrow/touch layouts. The menu
+offers quick actions and admin-only maintenance:
+
+- **Copy checksum** and **Copy path** for verified backups.
+- **Sync to cloud** (or **Retry cloud upload** after a failed upload) for a verified local backup
+  without an offsite copy when S3 storage is configured. The action uploads the existing file and
+  records the object key; a failed upload is recorded on the row and reported to the user.
+- **Retry backup** for a failed local backup. It reruns the backup worker in place for the same row
+  and destination, replacing any partial file, then verifies and uploads it again.
+- **Delete backup** after confirmation. It removes the local file, the database row, and any
+  recorded offsite object. If the offsite object cannot be deleted (for example S3 is no longer
+  configured or refuses the delete), nothing is removed and the error is reported.
+
+Administrative mutations require a fresh administrator session and are audited:
+
+- `POST /api/v1/backups/:id/retry` — retry a failed backup (`backup.retried`).
+- `POST /api/v1/backups/:id/sync` — manually upload a verified backup (`backup.synced`).
+- `DELETE /api/v1/backups/:id` — delete a backup and its offsite copy (`backup.deleted`).
+
+Demonstration mode still allows local backup creation, local retry and local deletion; offsite sync,
+offsite upload and offsite deletion remain blocked at the execution boundary.
+
 ## Verify a backup
 
 ```bash
