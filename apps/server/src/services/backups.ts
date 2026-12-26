@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import { chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AppDatabase } from '@monitoring/database'
 import { backups } from '@monitoring/database'
@@ -9,6 +9,7 @@ import { redactText } from '@monitoring/shared/redact.ts'
 import { desc, eq } from 'drizzle-orm'
 import type { AppConfig } from '../config.ts'
 import type { Logger } from '../logger.ts'
+import { BackupActionError } from './backup-errors.ts'
 import { type BackupS3Uploader, createBackupS3Uploader } from './backup-s3.ts'
 import { type EffectiveBackupSettings, getEffectiveBackupSettings } from './backup-settings.ts'
 import { assertExternalExecutionAllowed } from './execution.ts'
@@ -100,6 +101,25 @@ export class BackupService {
       .map(mapBackup)
   }
 
+  private row(id: string): typeof backups.$inferSelect {
+    const row = this.db.select().from(backups).where(eq(backups.id, id)).get()
+    if (!row) throw new BackupActionError(404, 'backup_not_found', 'Backup not found')
+    return row
+  }
+
+  private managedPath(target: string): string {
+    const root = resolve(this.config.backupsDir)
+    const full = resolve(target)
+    if (full === root || !full.startsWith(root + sep)) {
+      throw new BackupActionError(
+        409,
+        'backup_path_invalid',
+        'Backup path is outside the backup directory',
+      )
+    }
+    return full
+  }
+
   async create(trigger: 'manual' | 'scheduled' = 'manual'): Promise<BackupDTO> {
     if (this.running) throw new Error('A backup is already in progress')
     this.running = true
@@ -107,7 +127,20 @@ export class BackupService {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const path = join(this.config.backupsDir, `monitoring-${stamp}.sqlite`)
     const now = Date.now()
-    this.db.insert(backups).values({ id, path, status: 'pending', trigger, createdAt: now }).run()
+    try {
+      this.db.insert(backups).values({ id, path, status: 'pending', trigger, createdAt: now }).run()
+    } catch (error) {
+      this.running = false
+      throw error
+    }
+    return this.runBackup(id, path, trigger)
+  }
+
+  private async runBackup(
+    id: string,
+    path: string,
+    trigger: 'manual' | 'scheduled',
+  ): Promise<BackupDTO> {
     try {
       this.sqlite.exec('PRAGMA wal_checkpoint(PASSIVE)')
       const result = await this.runBackupWorker(path)
@@ -133,7 +166,7 @@ export class BackupService {
       })
       await this.uploadToS3(id, path)
       this.prune()
-      return mapBackup(this.db.select().from(backups).where(eq(backups.id, id)).get()!)
+      return mapBackup(this.row(id))
     } catch (error) {
       const rawMessage = error instanceof Error ? error.message : String(error)
       const message = redactText(rawMessage)
@@ -158,6 +191,134 @@ export class BackupService {
     } finally {
       this.running = false
     }
+  }
+
+  /** Retries a failed local backup in place using the same row and destination. */
+  async retry(id: string): Promise<BackupDTO> {
+    if (this.running) {
+      throw new BackupActionError(409, 'backup_in_progress', 'A backup is already in progress')
+    }
+    const row = this.row(id)
+    if (row.status !== 'failed') {
+      throw new BackupActionError(409, 'backup_not_failed', 'Only failed backups can be retried')
+    }
+    const filePath = this.managedPath(row.path)
+    this.running = true
+    try {
+      if (existsSync(filePath)) unlinkSync(filePath)
+      this.db
+        .update(backups)
+        .set({
+          status: 'pending',
+          error: null,
+          verifiedAt: null,
+          checksum: '',
+          sizeBytes: 0,
+          s3Key: null,
+          s3Error: null,
+        })
+        .where(eq(backups.id, id))
+        .run()
+    } catch (error) {
+      this.running = false
+      const message = redactText(error instanceof Error ? error.message : String(error))
+      throw new BackupActionError(500, 'backup_reset_failed', message)
+    }
+    try {
+      return await this.runBackup(
+        id,
+        filePath,
+        row.trigger === 'scheduled' ? 'scheduled' : 'manual',
+      )
+    } catch (error) {
+      throw new BackupActionError(
+        500,
+        'backup_retry_failed',
+        error instanceof Error ? error.message : 'Backup retry failed',
+      )
+    }
+  }
+
+  /** Manually uploads an existing verified local backup to offsite storage. */
+  async syncOffsite(id: string): Promise<BackupDTO> {
+    const row = this.row(id)
+    if (row.status !== 'verified') {
+      throw new BackupActionError(
+        409,
+        'backup_not_verified',
+        'Only verified backups can be uploaded to offsite storage',
+      )
+    }
+    const filePath = this.managedPath(row.path)
+    if (!existsSync(filePath)) {
+      throw new BackupActionError(404, 'backup_file_missing', 'Backup file is missing locally')
+    }
+    const settings = this.settings()
+    const uploader = this.uploaderFor(settings)
+    if (!uploader) {
+      throw new BackupActionError(
+        409,
+        'offsite_not_configured',
+        'Offsite backup storage is not configured',
+      )
+    }
+    assertExternalExecutionAllowed(this.config, 'backup-s3')
+    const uploaded = await this.uploadToS3(id, filePath)
+    if (!uploaded) {
+      throw new BackupActionError(
+        503,
+        'offsite_upload_failed',
+        this.row(id).s3Error ?? 'Offsite backup upload failed',
+      )
+    }
+    return mapBackup(this.row(id))
+  }
+
+  /** Deletes a backup row, its local file and any recorded offsite object. */
+  async remove(id: string): Promise<{ id: string; offsiteDeleted: boolean }> {
+    const row = this.row(id)
+    if (this.running && row.status === 'pending') {
+      throw new BackupActionError(409, 'backup_in_progress', 'A backup is already in progress')
+    }
+    const filePath = this.managedPath(row.path)
+    const settings = this.settings()
+    const uploader = this.uploaderFor(settings)
+    let offsiteDeleted = false
+    if (row.s3Key) {
+      if (!uploader) {
+        throw new BackupActionError(
+          409,
+          'offsite_not_configured',
+          'Offsite backup storage is not configured, so the offsite copy cannot be deleted',
+        )
+      }
+      assertExternalExecutionAllowed(this.config, 'backup-s3')
+      try {
+        await uploader.remove(row.s3Key)
+        offsiteDeleted = true
+      } catch (error) {
+        const message = redactText(error instanceof Error ? error.message : String(error))
+        this.logger.warn('backup.s3.delete_failed', { id, key: row.s3Key, error: message })
+        throw new BackupActionError(
+          503,
+          'offsite_delete_failed',
+          `Could not delete offsite backup: ${message}`,
+        )
+      }
+    }
+    try {
+      if (existsSync(filePath)) unlinkSync(filePath)
+    } catch (error) {
+      const message = redactText(error instanceof Error ? error.message : String(error))
+      throw new BackupActionError(
+        500,
+        'backup_delete_failed',
+        `Could not delete local backup file: ${message}`,
+      )
+    }
+    this.db.delete(backups).where(eq(backups.id, id)).run()
+    this.logger.info('backup.deleted', { id, offsiteDeleted })
+    return { id, offsiteDeleted }
   }
 
   private async runBackupWorker(destination: string): Promise<{
@@ -218,10 +379,10 @@ export class BackupService {
    * the backup row and raised as a warning incident; they never fail the
    * local backup, which remains the restore source.
    */
-  private async uploadToS3(id: string, filePath: string): Promise<void> {
+  private async uploadToS3(id: string, filePath: string): Promise<boolean> {
     const settings = this.settings()
     const uploader = this.uploaderFor(settings)
-    if (!uploader) return
+    if (!uploader) return true
     const key = `${settings.s3Prefix}${basename(filePath)}`
     try {
       assertExternalExecutionAllowed(this.config, 'backup-s3')
@@ -229,6 +390,7 @@ export class BackupService {
       this.db.update(backups).set({ s3Key: key, s3Error: null }).where(eq(backups.id, id)).run()
       this.incidents.resolve('backup-s3:central', 'Offsite backup upload completed.')
       this.logger.info('backup.s3.uploaded', { id, key })
+      return true
     } catch (error) {
       const message = redactText(error instanceof Error ? error.message : String(error))
       this.db.update(backups).set({ s3Error: message }).where(eq(backups.id, id)).run()
@@ -244,6 +406,7 @@ export class BackupService {
         context: { backupId: id },
         cooldownSeconds: 3600,
       })
+      return false
     }
   }
 

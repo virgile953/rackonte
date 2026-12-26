@@ -56,8 +56,11 @@ const LOCAL_ONLY_MUTATIONS: Rule[] = [
   { method: 'DELETE', path: /^\/api\/v1\/quotas\/[^/]+\/?$/ },
   // Local release compatibility preview. It does not dispatch anything.
   { method: 'POST', path: /^\/api\/v1\/agent-releases\/preview\/?$/ },
-  // Local database backup. No external command is executed.
+  // Local database backup management. Offsite upload is denied below at the
+  // execution boundary and the explicit sync route is not on this allowlist.
   { method: 'POST', path: /^\/api\/v1\/backups\/?$/ },
+  { method: 'POST', path: /^\/api\/v1\/backups\/[^/]+\/retry\/?$/ },
+  { method: 'DELETE', path: /^\/api\/v1\/backups\/[^/]+\/?$/ },
   // Centralized agent configuration is stored locally and simulated for
   // synthetic machines in demonstration mode. No real agent is contacted.
   { method: 'PATCH', path: /^\/api\/v1\/agent-configuration\/defaults\/?$/ },
