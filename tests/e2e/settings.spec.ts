@@ -105,3 +105,15 @@ test('password change form validates the current password', async ({ page }) => 
   await page.getByRole('button', { name: 'Change password' }).click()
   await expect(page.getByRole('alert')).toContainText(/password/i)
 })
+
+test('backup settings render and expose environment defaults', async ({ page }) => {
+  await openDashboard(page)
+  await page.goto('/settings/backups')
+  await expect(page.getByText('Backup and offsite storage settings', { exact: true })).toBeVisible()
+  await expect(page.getByText('Using environment defaults')).toBeVisible()
+  await expect(page.getByLabel('Backup schedule')).toHaveValue('24')
+  await expect(page.getByLabel('Retention', { exact: true })).toHaveValue('14')
+  await expect(page.getByLabel('Local backups to keep')).toHaveValue('3')
+  await expect(page.getByLabel('Offsite uploads')).not.toBeChecked()
+  await expect(page.getByRole('button', { name: 'Save backup settings' })).toBeDisabled()
+})
