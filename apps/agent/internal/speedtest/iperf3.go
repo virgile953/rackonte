@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -256,30 +255,6 @@ func normalizeProbes(probes int) int {
 	return probes
 }
 
-func resolveIperf3Binary(binary string) (string, *Iperf3Failure) {
-	binary = strings.TrimSpace(binary)
-	if binary == "" {
-		found, err := exec.LookPath("iperf3")
-		if err != nil {
-			return "", newFailure(
-				CodeIperf3NotInstalled,
-				"iperf3 is not installed on this machine (not found in PATH); install iperf3 (for example: apt install iperf3) to run external server speedtests",
-			)
-		}
-		return found, nil
-	}
-	if resolved, err := exec.LookPath(binary); err == nil {
-		return resolved, nil
-	}
-	return "", newFailure(
-		CodeIperf3NotInstalled,
-		fmt.Sprintf(
-			"iperf3 is not installed on this machine (%s); install iperf3 to run external server speedtests",
-			binary,
-		),
-	)
-}
-
 func measureLatency(
 	ctx context.Context,
 	host string,
@@ -493,7 +468,7 @@ func iperf3Attempt(
 	emit func(Event),
 ) (iperf3PhaseResult, string, bool, error) {
 	command := exec.Command(spec.Binary, args...) // #nosec G204 -- validated targets and fixed arguments.
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	prepareIperf3Command(command)
 	startedAt := time.Now()
 	command.Env = iperf3Environment()
 	stdout, err := command.StdoutPipe()
@@ -504,17 +479,21 @@ func iperf3Attempt(
 	if err != nil {
 		return iperf3PhaseResult{}, "", false, fmt.Errorf("iperf3 stderr pipe failed: %w", err)
 	}
-	if err := command.Start(); err != nil {
+	tree, err := startProcessTree(command)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			return iperf3PhaseResult{}, "", false, fmt.Errorf("iperf3 is not installed or could not start: %w", err)
+		}
 		return iperf3PhaseResult{}, "", false, fmt.Errorf("iperf3 could not start: %w", err)
 	}
 
 	finished := make(chan struct{})
+	watcherDone := make(chan struct{})
 	go func() {
+		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
-			if command.Process != nil {
-				_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-			}
+			tree.kill()
 		case <-finished:
 		}
 	}()
@@ -553,9 +532,7 @@ func iperf3Attempt(
 			if report.Summary {
 				if spec.MaxBytes > 0 && spec.PriorBytes+report.Bytes >= spec.MaxBytes {
 					capReached.Store(true)
-					if command.Process != nil {
-						_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-					}
+					tree.kill()
 				}
 				if !haveSummary || report.Sum {
 					summaryRate = report.Mbps
@@ -583,9 +560,7 @@ func iperf3Attempt(
 			intervals++
 			if spec.MaxBytes > 0 && spec.PriorBytes+intervalBytes+streamIntervalBytes >= spec.MaxBytes {
 				capReached.Store(true)
-				if command.Process != nil {
-					_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-				}
+				tree.kill()
 			}
 			if emit == nil {
 				continue
@@ -624,7 +599,9 @@ func iperf3Attempt(
 	// The process has exited (or its pipes are closed); stop the cancellation
 	// watcher before Wait reaps the PID so it can never signal a recycled group.
 	close(finished)
+	<-watcherDone
 	waitError := command.Wait()
+	tree.close()
 	stderr := stderrBuilder.String()
 	if stdoutErrors.Len() > 0 {
 		stderr += stdoutErrors.String()
@@ -749,9 +726,10 @@ func rateMultiplier(unit string) float64 {
 func iperf3Environment() []string {
 	environment := make([]string, 0, len(os.Environ())+1)
 	for _, entry := range os.Environ() {
-		if strings.HasPrefix(entry, "LC_ALL=") ||
-			strings.HasPrefix(entry, "LC_NUMERIC=") ||
-			strings.HasPrefix(entry, "LANG=") {
+		upper := strings.ToUpper(entry)
+		if strings.HasPrefix(upper, "LC_ALL=") ||
+			strings.HasPrefix(upper, "LC_NUMERIC=") ||
+			strings.HasPrefix(upper, "LANG=") {
 			continue
 		}
 		environment = append(environment, entry)

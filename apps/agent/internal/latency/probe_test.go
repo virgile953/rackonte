@@ -114,6 +114,8 @@ func TestTCPProbeUnconfiguredPort(t *testing.T) {
 func TestMeasureICMPUnavailableIsExplicit(t *testing.T) {
 	prober := &Prober{Now: time.Now, LookPath: func(string) (string, error) {
 		return "", strconv.ErrSyntax
+	}, ICMP: func(context.Context, string) ICMPOutcome {
+		return ICMPOutcome{Unsupported: true, Error: "unsupported: ping executable is unavailable"}
 	}}
 	measurement := prober.Measure(context.Background(), protocol.LatencyPlanTarget{
 		TargetMachineID: "machine-123", Transport: "lan", Method: "icmp",
