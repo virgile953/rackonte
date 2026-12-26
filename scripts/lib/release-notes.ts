@@ -9,6 +9,7 @@ export interface ReleaseNotesValidation {
 
 const DRAFT_MARKER = '<!-- RELEASE_NOTES_DRAFT: edit before publishing -->'
 const TEMPLATE_MARKERS = [DRAFT_MARKER, /\{\{[^}]+\}\}/, /\bTODO\b/, /\bTBD\b/]
+export const MAX_RELEASE_NOTES_LENGTH = 4000
 
 export function releaseNotesPath(
   component: 'server' | 'agent',
@@ -36,6 +37,11 @@ export function validateReleaseNotes(
     }
   }
   if (text.length < 40) errors.push('Release notes are too short to describe the release')
+  if (text.length > MAX_RELEASE_NOTES_LENGTH) {
+    errors.push(
+      `Release notes are too long (${text.length} characters; maximum ${MAX_RELEASE_NOTES_LENGTH})`,
+    )
+  }
   const guidance =
     component === 'server'
       ? /\b(upgrad|backup|database|install)\w*/i

@@ -191,6 +191,25 @@ jobs:
             }
           }
           Write-Host 'Windows installer parser/help/syntax validation passed (no installation performed)'
+          $harness = Join-Path $PWD 'scripts/test-windows-agent.ps1'
+          if (-not (Test-Path $harness)) { throw "Missing Windows test harness: $harness" }
+          $harnessTokens = $null
+          $harnessErrors = $null
+          $harnessAst = [System.Management.Automation.Language.Parser]::ParseFile(
+            $harness,
+            [ref]$harnessTokens,
+            [ref]$harnessErrors
+          )
+          if ($harnessErrors.Count -gt 0) {
+            $harnessErrors | ForEach-Object { Write-Error $_.Message }
+            exit 1
+          }
+          if ($null -eq $harnessAst.ParamBlock) { throw 'Windows harness must declare a param block' }
+          $harnessHelp = Get-Help $harness -ErrorAction SilentlyContinue
+          if ($null -eq $harnessHelp -or [string]::IsNullOrWhiteSpace($harnessHelp.Synopsis)) {
+            throw 'Windows harness must provide comment-based help with a synopsis'
+          }
+          Write-Host 'Windows harness parser/help/syntax validation passed (no execution performed)'
 
       - name: Build native Windows executable and verify PE metadata
         shell: pwsh
@@ -227,8 +246,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content version.json -Raw | ConvertFrom-Json).agent
+          $channel = if ($version -match '-') { 'beta' } else { 'stable' }
           $out = Join-Path $env:RUNNER_TEMP 'agent-release-ci'
-          bun run release:build --component agent --version $version --channel stable --ephemeral-key --allow-dirty --output $out
+          bun run release:build --component agent --version $version --channel $channel --ephemeral-key --allow-dirty --output $out
           if ($LASTEXITCODE -ne 0) { throw 'release:build failed' }
           $releaseDir = Join-Path $out "agent/$version"
           $exe = Join-Path $releaseDir 'monitoring-agent-windows-amd64.exe'

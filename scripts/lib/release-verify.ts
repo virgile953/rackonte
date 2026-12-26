@@ -10,10 +10,12 @@ import {
   readChecksums,
   releaseTargetKey,
   sha256File,
+  validateLinuxElfBytes,
   validateWindowsPeBytes,
   verifyPayloadSignature,
 } from './release.ts'
 import { validateCatalogConsistency } from './release-catalog.ts'
+import { MAX_RELEASE_NOTES_LENGTH } from './release-notes.ts'
 
 export interface VerifyOptions {
   allowUnsigned?: boolean
@@ -130,6 +132,17 @@ export async function verifyReleaseDirectory(
   if (consistencyErrors.length > 0) {
     throw new Error(`Invalid release catalog:\n  - ${consistencyErrors.join('\n  - ')}`)
   }
+  for (const [field, value] of [
+    ['notes', entry.notes],
+    ['upgradeNotes', entry.upgradeNotes],
+  ] as const) {
+    if (typeof value === 'string') {
+      requireValue(
+        value.length <= MAX_RELEASE_NOTES_LENGTH,
+        `${entry.component} release catalog ${field} (${value.length} characters) exceed the release-notes limit of ${MAX_RELEASE_NOTES_LENGTH} characters`,
+      )
+    }
+  }
   for (const artifact of entry.artifacts) {
     requireValue(
       /^[a-f0-9]{64}$/.test(artifact.checksum),
@@ -167,6 +180,19 @@ export async function verifyReleaseDirectory(
         `Release catalog signature verification failed for ${entry.component}@${entry.version}; unexpected signing identity or modified metadata`,
       )
     }
+    if (
+      envelope.signingKeyId !== undefined &&
+      !verifyPayloadSignature(
+        envelope.payload,
+        envelope.signature,
+        options.publicKey,
+        envelope.signingKeyId,
+      )
+    ) {
+      throw new Error(
+        `Release catalog signingKeyId ${String(envelope.signingKeyId)} does not match the verifying trusted public key for ${entry.component}@${entry.version}`,
+      )
+    }
     catalogSigned = true
   }
 
@@ -191,11 +217,23 @@ export async function verifyReleaseDirectory(
       // Replace any platform-mixup or non-PE payload even when metadata was
       // re-signed, because Windows updates execute the native PE binary.
       validateWindowsPeBytes(artifact.name, await readFile(file))
+    } else if (entry.component === 'agent' && artifactPlatform === 'linux') {
+      validateLinuxElfBytes(artifact.name, await readFile(file), String(artifact.architecture))
     }
   }
   assertFile(join(root, 'sbom.spdx.json'))
+  const sbomText = await readFile(join(root, 'sbom.spdx.json'), 'utf8')
+  let sbom: unknown
+  try {
+    sbom = JSON.parse(sbomText)
+  } catch {
+    throw new Error('SBOM must be an SPDX 2.3 document (invalid JSON)')
+  }
   requireValue(
-    (await readFile(join(root, 'sbom.spdx.json'), 'utf8')).includes('SPDX-2.3'),
+    sbom !== null &&
+      typeof sbom === 'object' &&
+      (sbom as { spdxVersion?: unknown }).spdxVersion === 'SPDX-2.3' &&
+      (!('packages' in sbom) || Array.isArray((sbom as { packages?: unknown }).packages)),
     'SBOM must be an SPDX 2.3 document',
   )
 
@@ -214,6 +252,12 @@ export async function verifyReleaseDirectory(
       Array.isArray(manifest.releases) && manifest.releases.length > 0,
       'Agent manifest has no releases',
     )
+    if (manifest.version !== undefined) {
+      requireValue(
+        manifest.version === entry.version,
+        'Agent manifest version does not match catalog entry',
+      )
+    }
     const manifestTargets = new Map<
       string,
       LegacyAgentReleaseEntry & { platform: 'linux' | 'windows'; normalizedChecksum: string }
@@ -254,6 +298,21 @@ export async function verifyReleaseDirectory(
         requireValue(
           !/\.exe$/i.test(release.artifactFile),
           `Agent manifest Linux artifact ${release.artifactFile} must not use the Windows .exe suffix`,
+        )
+      }
+      requireValue(
+        typeof release.checksum === 'string' && /^[a-f0-9]{64}$/i.test(release.checksum),
+        `Agent manifest entry for ${release.artifactFile} has an invalid checksum`,
+      )
+      const notesValue = release.notes
+      if (notesValue !== undefined && notesValue !== null) {
+        requireValue(
+          typeof notesValue === 'string',
+          `Agent manifest entry for ${release.artifactFile} has invalid notes`,
+        )
+        requireValue(
+          notesValue.length <= MAX_RELEASE_NOTES_LENGTH,
+          `Agent manifest notes for ${release.artifactFile} (${notesValue.length} characters) exceed the server limit of ${MAX_RELEASE_NOTES_LENGTH} characters`,
         )
       }
       const targetKey = releaseTargetKey(platform, release.arch)
@@ -328,9 +387,12 @@ export async function verifyReleaseDirectory(
     }
     const file = join(root, 'release-catalog.json')
     const parsed = JSON.parse(await readFile(file, 'utf8')) as {
-      payload?: { releases?: Array<{ notes?: string }> }
+      payload?: { releases?: Array<{ notes?: string | null }> }
     }
-    official = !parsed.payload?.releases?.some((item) => item.notes?.includes('Development'))
+    const developmentNotesPrefix = 'Development build (not an official release).'
+    official = !parsed.payload?.releases?.some(
+      (item) => typeof item.notes === 'string' && item.notes.startsWith(developmentNotesPrefix),
+    )
   } else {
     const manifestPath = join(root, 'server-manifest.json')
     assertFile(manifestPath)
@@ -344,8 +406,12 @@ export async function verifyReleaseDirectory(
     official = manifest.official === true
   }
 
-  if (options.requireOfficialFiles && !catalogSigned) {
-    throw new Error('Official release verification requires a signed release catalog')
+  if (options.requireOfficialFiles && (!catalogSigned || !official)) {
+    throw new Error(
+      !catalogSigned
+        ? 'Official release verification requires a signed release catalog'
+        : `Official release verification failed for ${entry.component}@${entry.version}: build is marked development/non-official`,
+    )
   }
 
   return {

@@ -3,6 +3,12 @@ import { createHash, sign } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { channelForVersion } from '../packages/shared/src/semver.ts'
+import {
+  resolveAgentBuildVersion,
+  validateLinuxElfBytes,
+  validateWindowsPeBytes,
+} from './lib/release.ts'
 
 interface ReleaseEntry {
   version: string
@@ -13,7 +19,7 @@ interface ReleaseEntry {
   protocolVersion: number
   buildTimestamp: number
   notes: string
-  channel: 'stable' | 'legacy'
+  channel: 'stable' | 'beta' | 'legacy'
   artifactFile: string
 }
 
@@ -54,17 +60,11 @@ async function readManifest(): Promise<ReleaseManifest | null> {
   }
 }
 
-async function agentVersion(): Promise<string> {
-  const source = await readFile(join(agentDir, 'internal/buildinfo/version.go'), 'utf8')
-  const match = source.match(/^var Version = "([^"]+)"/m)
-  if (!match?.[1]) throw new Error('Could not read the Go agent version')
-  return match[1]
-}
-
 async function buildReleases(version: string): Promise<ReleaseEntry[]> {
   const outDir = join(agentDir, 'dist')
+  const channel = channelForVersion(version)
   await rm(outDir, { recursive: true, force: true })
-  console.log(`building Go agent ${version} (linux amd64 + arm64, windows amd64)`)
+  console.log(`building Go agent ${version} (${channel}; linux amd64 + arm64, windows amd64)`)
   const build = Bun.spawnSync(['./scripts/build.sh', 'all'], {
     cwd: agentDir,
     env: { ...Bun.env, VERSION: version, OUT_DIR: outDir },
@@ -96,10 +96,13 @@ async function buildReleases(version: string): Promise<ReleaseEntry[]> {
   const releases: ReleaseEntry[] = []
   for (const target of targets) {
     const source = join(outDir, target.source)
+    if (!existsSync(source)) throw new Error(`Built agent artifact is missing: ${source}`)
     const destination = join(artifactsDir, target.artifactFile)
     await rm(destination, { force: true })
     await copyFile(source, destination)
     const data = await readFile(destination)
+    if (target.platform === 'windows') validateWindowsPeBytes(target.artifactFile, data)
+    else validateLinuxElfBytes(target.artifactFile, data, target.arch)
     releases.push({
       version,
       platform: target.platform,
@@ -109,7 +112,7 @@ async function buildReleases(version: string): Promise<ReleaseEntry[]> {
       protocolVersion: 1,
       buildTimestamp: Date.now(),
       notes: `Go agent ${version} for ${target.platform} ${target.arch}`,
-      channel: 'stable',
+      channel,
       artifactFile: target.artifactFile,
     })
   }
@@ -118,7 +121,7 @@ async function buildReleases(version: string): Promise<ReleaseEntry[]> {
 
 rejectLegacyRuntime()
 const existing = await readManifest()
-const version = await agentVersion()
+const version = resolveAgentBuildVersion(root)
 await mkdir(artifactsDir, { recursive: true })
 
 const built = await buildReleases(version)
@@ -138,9 +141,20 @@ for (const release of built) {
 }
 
 const manifest: ReleaseManifest = { version, releases }
-const privateKeyPath = Bun.env.AGENT_SIGNING_PRIVATE_KEY
-if (privateKeyPath && existsSync(privateKeyPath)) {
-  const privateKey = await readFile(privateKeyPath, 'utf8')
+const signingValue = Bun.env.AGENT_SIGNING_PRIVATE_KEY?.trim()
+let privateKey: string | null = null
+if (signingValue) {
+  if (existsSync(signingValue)) {
+    privateKey = await readFile(signingValue, 'utf8')
+  } else if (signingValue.includes('-----BEGIN PRIVATE KEY-----')) {
+    privateKey = signingValue.replace(/\\n/g, '\n')
+  } else {
+    throw new Error(
+      'AGENT_SIGNING_PRIVATE_KEY must be an Ed25519 private key file path or inline PEM',
+    )
+  }
+}
+if (privateKey) {
   const payload = Buffer.from(JSON.stringify(releases))
   manifest.signature = sign(null, payload, privateKey).toString('base64')
   manifest.signingKey = 'AGENT_SIGNING_PRIVATE_KEY'

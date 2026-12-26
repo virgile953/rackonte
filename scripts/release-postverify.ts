@@ -7,6 +7,7 @@ import {
   flagString,
   parseCliArgs,
   resolveVerificationPublicKey,
+  validateLinuxElfBytes,
   validateWindowsPeBytes,
   verifyPayloadSignature,
 } from './lib/release.ts'
@@ -54,6 +55,14 @@ const publicKey = resolveVerificationPublicKey(
 if (!publicKey) throw new Error('No trusted release catalog public key configured')
 const valid = await verifyPayloadSignature(envelope.payload, envelope.signature, publicKey)
 if (!valid) throw new Error('Catalog signature verification failed')
+if (
+  envelope.signingKeyId !== undefined &&
+  !verifyPayloadSignature(envelope.payload, envelope.signature, publicKey, envelope.signingKeyId)
+) {
+  throw new Error(
+    `Catalog signingKeyId ${String(envelope.signingKeyId)} does not match the verifying trusted public key`,
+  )
+}
 const entry = envelope.payload.releases.find(
   (item) => item.component === component && item.version === version,
 )
@@ -83,6 +92,8 @@ if (flags.get('check-assets')) {
     }
     if (String(artifact.platform) === 'windows') {
       validateWindowsPeBytes(artifact.name, bytes)
+    } else if (entry.component === 'agent' && String(artifact.platform) === 'linux') {
+      validateLinuxElfBytes(artifact.name, bytes, String(artifact.architecture))
     }
   }
   for (const image of entry.containerImages ?? []) {

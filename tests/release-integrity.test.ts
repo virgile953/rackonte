@@ -234,6 +234,66 @@ describe('agent release integrity', () => {
     expect(await service.syncFromArtifacts()).toBe(0)
   })
 
+  test('derives channels from versions and rejects stable/beta mismatches', async () => {
+    const signed = fixture(context)
+    const checksum = createHash('sha256').update(signed.artifactBytes).digest('hex')
+    const base = releaseEntry({
+      checksum,
+      sizeBytes: signed.artifactBytes.byteLength,
+      artifactFile: signed.artifactName,
+    })
+    const service = new AgentReleaseService(
+      context.runtime.db,
+      signed.artifactsDir,
+      context.services.bus,
+      createLogger('error'),
+      signed.publicKey,
+    )
+    const prerelease = { ...base, version: '0.2.0-beta.1' }
+    publish(signed.artifactsDir, [{ ...prerelease, channel: 'stable' }], signed.privateKey)
+    expect(await service.syncFromArtifacts()).toBe(0)
+    expect(context.services.db.select().from(agentReleases).all()).toHaveLength(0)
+
+    const { channel: _channel, ...withoutChannel } = prerelease
+    publish(signed.artifactsDir, [withoutChannel], signed.privateKey)
+    expect(await service.syncFromArtifacts()).toBe(1)
+    expect(
+      context.services.db
+        .select()
+        .from(agentReleases)
+        .all()
+        .find((row) => row.version === '0.2.0-beta.1')?.channel,
+    ).toBe('beta')
+
+    publish(
+      signed.artifactsDir,
+      [{ ...base, version: '0.2.1', channel: 'beta' }],
+      signed.privateKey,
+    )
+    expect(await service.syncFromArtifacts()).toBe(0)
+    expect(
+      context.services.db
+        .select()
+        .from(agentReleases)
+        .all()
+        .some((row) => row.version === '0.2.1'),
+    ).toBe(false)
+
+    publish(
+      signed.artifactsDir,
+      [{ ...base, version: '0.2.1', channel: 'stable' }],
+      signed.privateKey,
+    )
+    expect(await service.syncFromArtifacts()).toBe(1)
+    expect(
+      context.services.db
+        .select()
+        .from(agentReleases)
+        .all()
+        .find((row) => row.version === '0.2.1')?.channel,
+    ).toBe('stable')
+  })
+
   test('rejects truncated and modified artifacts and refuses to serve them', async () => {
     const signed = fixture(context)
     const checksum = createHash('sha256').update(signed.artifactBytes).digest('hex')

@@ -135,6 +135,62 @@ export async function validateWindowsPeFile(label: string, filePath: string): Pr
   validateWindowsPeBytes(label, await readFile(filePath))
 }
 
+/**
+ * Validates that bytes are a native Linux ELF64 little-endian executable for a
+ * supported architecture. Used to prevent Linux/Windows or amd64/arm64 target
+ * mix-ups at build and verification time.
+ */
+export function validateLinuxElfBytes(
+  label: string,
+  bytes: Uint8Array,
+  architecture?: string,
+): void {
+  const fail = (reason: string): never => {
+    throw new Error(`Linux artifact ${label} is not a valid ELF64 executable: ${reason}`)
+  }
+  if (bytes.byteLength < 20) fail('file is too small for an ELF header')
+  if (bytes[0] !== 0x7f || bytes[1] !== 0x45 || bytes[2] !== 0x4c || bytes[3] !== 0x46) {
+    fail('missing ELF magic')
+  }
+  if (bytes[4] !== 2) fail('not a 64-bit ELF binary')
+  if (bytes[5] !== 1) fail('not a little-endian ELF binary')
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const type = view.getUint16(16, true)
+  if (type !== 2 && type !== 3) fail(`ELF type ${type} is not an executable`)
+  const machine = view.getUint16(18, true)
+  const expected =
+    architecture === undefined
+      ? undefined
+      : architecture === 'amd64'
+        ? 0x3e
+        : architecture === 'arm64'
+          ? 0xb7
+          : null
+  if (expected === null) fail(`unsupported Linux architecture ${String(architecture)}`)
+  if (expected !== undefined) {
+    if (machine !== expected) {
+      fail(
+        `unexpected ELF machine 0x${machine.toString(16)}; expected 0x${expected.toString(16)} for ${architecture}`,
+      )
+    }
+  } else if (machine !== 0x3e && machine !== 0xb7) {
+    fail(`unsupported ELF machine 0x${machine.toString(16)}`)
+  }
+}
+
+export function goVersionSatisfies(
+  versionOutput: string,
+  minimumMajor: number,
+  minimumMinor: number,
+): boolean {
+  const match = /\bgo(\d+)\.(\d+)(?:\.(\d+))?/.exec(versionOutput)
+  if (!match) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) return false
+  return major > minimumMajor || (major === minimumMajor && minor >= minimumMinor)
+}
+
 export function loadVersionManifest(root = ROOT): VersionManifest {
   const path = join(root, 'version.json')
   if (!existsSync(path)) throw new Error(`Missing authoritative version manifest: ${path}`)
@@ -153,6 +209,39 @@ export function loadVersionManifest(root = ROOT): VersionManifest {
     throw new Error('version.json has unsupported schema or non-numeric protocol fields')
   }
   return parsed as VersionManifest
+}
+
+export function agentBuildVersionPath(root = ROOT): string {
+  return join(root, 'apps/agent/internal/buildinfo/version.go')
+}
+
+export function readAgentBuildVersion(root = ROOT): string | null {
+  const path = agentBuildVersionPath(root)
+  if (!existsSync(path)) return null
+  const source = readFileSync(path, 'utf8')
+  const match = /^var Version = "([^"]+)"/m.exec(source)
+  return match?.[1] ?? null
+}
+
+/**
+ * Resolves the standalone agent build version from the authoritative
+ * version.json and fails closed if the Go build-info source drifted.
+ */
+export function resolveAgentBuildVersion(root = ROOT): string {
+  const manifest = loadVersionManifest(root)
+  const path = agentBuildVersionPath(root)
+  const declared = readAgentBuildVersion(root)
+  if (declared === null) {
+    throw new Error(
+      `Unable to read the agent version from ${path}; expected a line like: var Version = "${manifest.agent}"`,
+    )
+  }
+  if (declared !== manifest.agent) {
+    throw new Error(
+      `Agent version drift: version.json agent=${manifest.agent} but ${path} declares ${declared}. Keep both in sync (release:prepare updates them together).`,
+    )
+  }
+  return manifest.agent
 }
 
 export function parseCliArgs(argv: string[]): {
@@ -361,10 +450,12 @@ export function verifyPayloadSignature(
   payload: unknown,
   signature: string,
   publicKeyPem: string,
+  signingKeyId?: string,
 ): boolean {
   const data = Buffer.from(JSON.stringify(payload))
   const signatureBytes = Buffer.from(signature, 'base64')
   return splitPublicKeys(publicKeyPem).some((key) => {
+    if (signingKeyId !== undefined && signingKeyIdFor(key) !== signingKeyId) return false
     try {
       return verify(null, data, key, signatureBytes)
     } catch {

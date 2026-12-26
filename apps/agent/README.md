@@ -6,7 +6,7 @@ with existing servers, service units and fleet tooling. Platform-specific files 
 build constraints provide native collectors and lifecycle for Linux (`linux/amd64`, `linux/arm64`)
 and Windows (`windows/amd64`).
 
-Current Go-agent version: **0.8.0**. It carries the `monitoring_config.v1` capability,
+Current Go-agent version: **0.9.0**. It carries the `monitoring_config.v1` capability,
 centralized configuration snapshot/ack handling, makes centralized desired collectors authoritative
 for Docker and update collection unless blocked by an explicit local allowlist, reports additive
 collector platform support (`supported`/`reason`), and adds native Windows support. `speedtest-fallback`
@@ -50,15 +50,15 @@ Local development binaries:
 cd apps/agent
 make build
 # or
-VERSION=0.8.0 ./scripts/build.sh
+VERSION=0.9.0 ./scripts/build.sh
 ```
 
 The build uses `CGO_ENABLED=0`, `-trimpath`, and writes:
 
 ```text
-dist/monitoring-agent-go-0.8.0-linux-amd64
-dist/monitoring-agent-go-0.8.0-linux-arm64
-dist/monitoring-agent-go-0.8.0-windows-amd64.exe
+dist/monitoring-agent-go-0.9.0-linux-amd64
+dist/monitoring-agent-go-0.9.0-linux-arm64
+dist/monitoring-agent-go-0.9.0-windows-amd64.exe
 dist/SHA256SUMS
 ```
 
@@ -113,9 +113,11 @@ Windows defaults to `%ProgramData%\Rackonte\Agent\agent.json` (data directory th
 
 ```text
 monitoring-agent run [--config PATH]                 # foreground (default)
-monitoring-agent service install|start|stop|restart|status|uninstall [--purge]
-monitoring-agent doctor [--json]
-monitoring-agent enroll [--server-url URL] [--config PATH]   # token on stdin only
+monitoring-agent service install [--allow-localsystem-fallback] [--config PATH]
+monitoring-agent service start|stop|restart|status [--config PATH]
+monitoring-agent service uninstall [--purge] [--config PATH]
+monitoring-agent doctor [--json] [--config PATH]
+monitoring-agent enroll [--server-url URL] [--replace-identity] [--config PATH]  # token on stdin only
 ```
 
 On Windows `service ...` manages the native `RackonteAgent` + `RackonteAgentUpdater` services and
@@ -254,22 +256,22 @@ shared cross-platform data/validation layer and a `_windows.go` implementation t
 APIs; options missing on Windows are reported explicitly (`supported=false, reason=unsupported-platform`)
 rather than as zero or failure loops.
 
-| Collector               | Windows source and behavior                                                                                                                                                                                                                                                                                      |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cpu`                   | `GetSystemTimes` aggregate plus `NtQuerySystemInformation` per-core/per-processor-group sampling; frequency from registry; load averages are null on Windows; first call primes a real ~150 ms sample instead of reporting a misleading zero. Handles counter resets/invalid intervals.                          |
-| `memory`                | `GlobalMemoryStatusEx` plus `GetPerformanceInfo` commit used/limit/peak (additive optional fields) and actual pagefile via `SystemPageFileInformation` mapped to swap fields; commit is never mapped to swap.                                                                                                    |
-| `filesystem`            | Logical volumes from drive letters and mounted volume paths; `GetDiskFreeSpaceEx`/`GetVolumeInformation`; label additive; remote/disconnected, optical/empty, locked BitLocker and inaccessible volumes skipped with bounded non-blocking probes (no network stat hangs).                                        |
-| `diskio`                | Physical disks via device enumeration + `IOCTL_DISK_PERFORMANCE`; model/bus/media/capacity cached; no forced 1:1 disk↔volume mapping; no invented SMART data.                                                                                                                                                    |
-| `network`               | `GetIfTable2` counters + `GetAdaptersAddresses` identity/addresses; stable interface ID, friendly name/description/MAC/MTU additive fields, rates, link state/speed; handles hot-plug, rename, counter resets/rollover and virtual adapters (Hyper-V/WSL/VPN/Tailscale/Docker/loopback) without double-counting. |
-| `processes`             | `NtQuerySystemInformation` with limited process information (image basename only), PID reuse validation, CPU/memory/threads; no `SeDebugPrivilege`, no cmdline/environment collection, protected/exiting processes skipped.                                                                                      |
-| `systemd` (services)    | Native Service Control Manager enumeration, not localized `sc.exe`; names/display names/status/startup/PID/description mapped into the existing service shape; read-only inventory.                                                                                                                              |
-| `temperature`           | Best effort from a trustworthy existing provider (LibreHardwareMonitor WMI when already running); arbitrary ACPI thermal zones are rejected; no trustworthy provider reports `missing-dependency`, never 0°C, no third-party/kernel driver installation.                                                         |
-| `gpu`                   | Inventory from native device/registry/vendor data; optional `nvidia-smi` metrics if present (trusted locations/`PATH`); no truncated 32-bit VRAM, no auto-install, missing dependency is not a failure loop.                                                                                                     |
-| `hardware`              | Native registry/SMBIOS/storage IOCTLs/device interfaces, cached inventory; friendly Windows product name/edition/build, virtualization detection, no serial/UUID privacy leaks, placeholder normalization.                                                                                                       |
-| `docker`                | Shared Docker HTTP API code over Windows named pipe `\\.\pipe\docker_engine` via `go-winio` (Docker Desktop/compatible engine); access denied/unavailable/disabled reported explicitly; no TCP, no permission changes.                                                                                           |
-| `tailscale`             | Discovers `tailscale.exe` in trusted install locations/`PATH`; inventory/status/peers/addresses/latency probes work without an interactive session; missing dependency reported cleanly.                                                                                                                         |
-| `updates`               | **Unsupported on Windows in this phase**: `supported=false`, `reason=unsupported-platform`, never zero/fully-patched; `refresh_updates` is rejected, and it is distinct from agent updates.                                                                                                                      |
-| `latency` / `speedtest` | TCP and native ICMP via `iphlpapi` (`IcmpSendEcho`/`Icmp6SendEcho2`, no localized `ping` parsing); Tailscale ping uses trusted `tailscale.exe`; iperf3.exe uses Windows Job Objects with kill-on-close, hidden console, cancellation tree cleanup and trusted discovery/`iperf3Path`.                            |
+| Collector               | Windows source and behavior                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cpu`                   | `GetSystemTimes` aggregate plus `NtQuerySystemInformation` per-core/per-processor-group sampling; frequency from registry; load averages are null on Windows; first call primes a real ~150 ms sample instead of reporting a misleading zero. Handles counter resets/invalid intervals.                                                                                                          |
+| `memory`                | `GlobalMemoryStatusEx` plus `GetPerformanceInfo` commit used/limit/peak (additive optional fields) and actual pagefile via `SystemPageFileInformation` mapped to swap fields; commit is never mapped to swap.                                                                                                                                                                                    |
+| `filesystem`            | Logical volumes from drive letters and mounted volume paths; `GetDiskFreeSpaceEx`/`GetVolumeInformation`; label additive; remote/disconnected, optical/empty, locked BitLocker and inaccessible volumes skipped with bounded non-blocking probes (no network stat hangs).                                                                                                                        |
+| `diskio`                | Physical disks via device enumeration + `IOCTL_DISK_PERFORMANCE`, with automatic locale-independent PDH `PhysicalDisk(*)\` fallback when the ioctl is denied or unsupported (both paths report read/write rates, read/write IOPS, activity %, read/write latency, and queue length where available); model/bus/media/capacity cached; no forced 1:1 disk↔volume mapping; no invented SMART data. |
+| `network`               | `GetIfTable2` counters + `GetAdaptersAddresses` identity/addresses; stable interface ID, friendly name/description/MAC/MTU additive fields, rates, link state/speed; handles hot-plug, rename, counter resets/rollover and virtual adapters (Hyper-V/WSL/VPN/Tailscale/Docker/loopback) without double-counting.                                                                                 |
+| `processes`             | `NtQuerySystemInformation` with limited process information (image basename only), PID reuse validation, CPU/memory/threads; no `SeDebugPrivilege`, no cmdline/environment collection; protected/exiting processes keep their snapshot basename rather than being dropped.                                                                                                                       |
+| `systemd` (services)    | Native Service Control Manager enumeration, not localized `sc.exe`; names/display names/status/startup/PID/description mapped into the existing service shape; read-only inventory.                                                                                                                                                                                                              |
+| `temperature`           | Best effort from a trustworthy existing provider (LibreHardwareMonitor WMI when already running); arbitrary ACPI thermal zones are rejected; no trustworthy provider reports `missing-dependency`, never 0°C, no third-party/kernel driver installation.                                                                                                                                         |
+| `gpu`                   | Inventory from native device/registry/vendor data; optional `nvidia-smi` metrics if present (trusted locations/`PATH`); no truncated 32-bit VRAM, no auto-install, missing dependency is not a failure loop.                                                                                                                                                                                     |
+| `hardware`              | Native registry/SMBIOS/storage IOCTLs/device interfaces, cached inventory; friendly Windows product name/edition/build, virtualization detection, no serial/UUID privacy leaks, placeholder normalization.                                                                                                                                                                                       |
+| `docker`                | Shared Docker HTTP API code over Windows named pipe `\\.\pipe\docker_engine` via `go-winio` (Docker Desktop/compatible engine); access denied/unavailable/disabled reported explicitly; no TCP, no permission changes.                                                                                                                                                                           |
+| `tailscale`             | Discovers `tailscale.exe` in trusted install locations/`PATH`; inventory/status/peers/addresses/latency probes work without an interactive session; missing dependency reported cleanly.                                                                                                                                                                                                         |
+| `updates`               | **Unsupported on Windows in this phase**: `supported=false`, `reason=unsupported-platform`, never zero/fully-patched; `refresh_updates` is rejected, and it is distinct from agent updates.                                                                                                                                                                                                      |
+| `latency` / `speedtest` | TCP and native ICMP via `iphlpapi` (`IcmpSendEcho`/`Icmp6SendEcho2`, no localized `ping` parsing); Tailscale ping uses trusted `tailscale.exe`; iperf3.exe uses Windows Job Objects with kill-on-close, hidden console, cancellation tree cleanup and trusted discovery/`iperf3Path`.                                                                                                            |
 
 Windows collector state includes additive `supported`/`reason` fields (absent `supported=true` for
 old agents); reason codes cover `unsupported-platform`, `disabled`, `blocked-by-local-restriction`,
@@ -370,7 +372,7 @@ Unsupported tools/methods produce an explicit error with null RTT where no measu
 
 ## Remaining differences and limitations
 
-- **Release identity:** the Go agent reports `0.8.0`, advertises `monitoring_config.v1`,
+- **Release identity:** the Go agent reports `0.9.0`, advertises `monitoring_config.v1`,
   `speedtest-fallback` and (on Windows) `platform.windows` rather than legacy Bun capabilities;
   `latestCompatible` selects the platform-matching release over historical entries, which remain in
   the manifest for verifiability. Windows also advertises `agent_update.v1` only when the privileged
@@ -395,13 +397,19 @@ Unsupported tools/methods produce an explicit error with null RTT where no measu
 - **Windows vs Linux hardware/optional gaps:** Windows temperature/gpu metrics depend on optional
   existing providers/tools (LibreHardwareMonitor WMI, `nvidia-smi`); Windows Update, Windows
   commands such as apt/systemctl/SSH actions, Linux `/proc` details, load averages, and kernel
-  buffered/cached memory semantics do not apply. Windows physical disk performance counters use
-  `IOCTL_DISK_PERFORMANCE`; some virtual storage drivers do not implement this ioctl and
-  non-elevated/service contexts may be denied raw physical-drive access. Those cases report
-  `diskio` unavailable with `temporarily-unavailable` or `permission-denied`, back off retries for
-  five minutes, and omit values rather than fabricating zeros. Memory module details and SMART
-  health remain unavailable on both platforms.
-- **`dataDir` is accepted but unused** by the runtime, as in the legacy Bun implementation.
+  buffered/cached memory semantics do not apply. Windows physical disk performance first tries
+  `IOCTL_DISK_PERFORMANCE`; when the service account is denied raw physical-drive access or a
+  virtual driver does not implement the ioctl, the collector falls back to the locale-independent
+  PDH `PhysicalDisk` counters (English counter names resolved independently of Windows display
+  language, physical disks only, no logical-disk double counting). Elevated service/installer
+  adds the agent virtual service SID to the localized local `Performance Monitor Users` group
+  (`S-1-5-32-558`) so the least-privilege account can read the performance counter library;
+  group membership failure is diagnosed as a warning and the collector then reports an
+  actionable unavailable state. If both paths fail, `diskio` reports `permission-denied` or
+  `temporarily-unavailable`, backs off retries for five minutes, and omits telemetry rather than
+  fabricating zeros. The installer does not silently elevate the agent to LocalSystem for disk
+  metrics. Memory module details and SMART health remain unavailable on both platforms.
+- **`dataDir`** is used for the agent's local state, logs and centrally managed configuration cache; on Windows it defaults to the same protected ProgramData directory as the config.
 - **`monitoredServices`/`accountingInterfaces`** are loaded and forwarded through live config but do
   not filter locally: all services are reported; accounting is server-side.
 - **Signals:** the Go runtime uses SIGTERM/SIGINT; there is no Bun-specific signal handling or

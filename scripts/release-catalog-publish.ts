@@ -258,19 +258,24 @@ function validateExisting(existing: ReleaseCatalogEnvelope): void {
 if (preflightOnly) {
   const existing = readRemoteCatalog()
   if (existing) validateExisting(existing)
-  const already = existing?.payload.releases.some(
+  const existingEntry = existing?.payload.releases.find(
     (item) => canonicalEntryKey(item) === canonicalEntryKey(entry),
   )
-  if (!already) {
-    mergeReleaseCatalog({
-      existing,
-      entries: [entry],
-      signingKey: signing.key,
-      signingKeyId: keyId,
-      distribution: OFFICIAL_DISTRIBUTION.identity,
-      artifactBaseUrl: flagString(flags, 'artifact-base-url'),
-    })
-  }
+  const already = Boolean(existingEntry)
+  // Always run the same merge validation used by publication. For an existing
+  // version this enforces immutable artifacts/metadata even during preflight;
+  // for a new version it enforces version progression and catalog validity.
+  // Server preflight runs before the image build/reuse step, so when no new
+  // container digest is known yet compare against the already-published image
+  // metadata (the publication step re-validates the final digest).
+  const preflightOptions =
+    component === 'server' && !containerImages && existingEntry?.containerImages
+      ? {
+          ...mergeOptions,
+          entries: [{ ...entry, containerImages: existingEntry.containerImages }],
+        }
+      : mergeOptions
+  mergeReleaseCatalog({ existing, ...preflightOptions })
   console.log(
     `release:catalog-publish: preflight passed (${existing ? `generation ${existing.payload.generation ?? 'legacy'}` : 'no existing catalog'}; ${already ? 'release already published' : 'release will be added'})`,
   )

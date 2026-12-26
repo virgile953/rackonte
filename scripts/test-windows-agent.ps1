@@ -48,16 +48,55 @@ agent ingress listen on different ports (for example http://127.0.0.1:18081
 for admin API calls while -ServerUrl is the agent ingress URL). Defaults to
 -ServerUrl.
 
+.PARAMETER AgentUrl
+Optional agent ingress origin passed to the installer as -AgentUrl for
+split-origin online installs (metadata/download from -ServerUrl dashboard
+origin, agent enrollment/WebSocket against -AgentUrl ingress origin). When
+omitted, the installer uses -ServerUrl for both (single-origin/agent-ingress
+only mode must serve /install.ps1, release-manifest and download on that
+origin).
+
 .PARAMETER ArtifactPath
 Path to the Windows amd64 monitoring-agent.exe build under test.
 
 .PARAMETER PreviousArtifactPath
-Optional path to an earlier (older version) Windows build used by the
-upgrade/rollback scenario. If omitted that scenario is skipped.
+Optional older Windows build path used by ServiceUpgradeRollback (that
+scenario is skipped when omitted) and REQUIRED by ServiceServerUpdateRollback,
+which fails clearly when omitted because server-authorized update/rollback
+needs an older enrolled build and a matching server release.
+
+.PARAMETER FailedUpdateVersion
+Version of a server-registered, signed Windows agent release whose executable
+fails local startup/verification (for example 0.8.1). Required by the
+ServiceServerUpdateFailedRecovery scenario to validate server-authorized
+failed-update automatic rollback end to end.
 
 .PARAMETER InstallerPath
 Optional path to deploy/scripts/install-rackonte.ps1 or the served /install.ps1
 script. Defaults to <repo>/deploy/scripts/install-rackonte.ps1 when present.
+
+.PARAMETER ReleasePublicKey
+Optional trusted Ed25519 release public key (inline PEM or path readable on the
+test machine) passed to the installer as -ReleasePublicKey for privately signed
+development release metadata. Never use a production private key; only the
+public key is passed.
+
+.PARAMETER InterruptedDownloadUrl
+Optional HTTPS origin (for example a loopback TLS fault proxy) used by the
+OnlineInstallInterruptedDownload scenario. The origin serves a valid signed
+release metadata response but truncates the artifact download.
+
+.PARAMETER InvalidMetadataUrl
+Optional HTTPS origin used by OnlineInstallRejectsInvalidMetadata to return
+signed metadata whose Ed25519 signature is tampered.
+
+.PARAMETER MalformedMetadataUrl
+Optional HTTPS origin used by OnlineInstallRejectsInvalidMetadata to return
+malformed JSON release metadata.
+
+.PARAMETER MissingReleaseUrl
+Optional HTTPS origin used by OnlineInstallRejectsInvalidMetadata to return
+HTTP 404 release_manifest_not_found from the release-manifest endpoint.
 
 .PARAMETER EnrollmentTokenFile
 Protected file containing one enrollment token per line (each token is
@@ -145,17 +184,35 @@ install/data/config paths when those parameters were not provided. Still
 requires -AllowDefaultServiceNames and -AllowDefaultPaths.
 
 .PARAMETER AllowPlainHttpDevServer
-Allows plain HTTP to a private non-loopback development server. TLS
-verification is never disabled and agent allowInsecureTls is never enabled.
+Allows plain HTTP to a private non-loopback development server for harness
+API/agent checks outside the installer. Installer and online-install scenarios
+still require HTTPS for non-loopback origins (matching the installer TLS
+validation; no TLS bypass); selecting them with a non-loopback HTTP origin
+fails preflight with an explicit message. TLS verification is never disabled
+and agent allowInsecureTls is never enabled.
 
 .PARAMETER AllowNonPrivateServer
 Allows a non-private (non-loopback/non-RFC1918/non-CGNAT/tailnet) server URL.
 Never use with production systems.
 
 .PARAMETER AllowReboot
-Reserved authorization switch; no scenario in this harness reboots the machine
-automatically. Without explicit authorization any reboot-capable future
-scenario must refuse to run.
+Explicit authorization for the opt-in two-phase reboot lifecycle validation.
+These scenarios are not part of the default suite and MUST be run as two
+separate harness invocations:
+  1) -Scenario ServiceRebootAutostartPrepare -AllowReboot -SkipCleanup
+     -RebootStateFile C:\RackonteHarness\reboot-state.json (other usual args)
+     -- verifies services/identity, refuses if visible interactive application
+        windows exist, writes state, schedules reboot.
+  2) After the VM restarts, run a separate invocation:
+     -Scenario ServiceRebootAutostartVerify -RebootStateFile ... (same server/
+     API args) -- verifies both services auto-started without manual start,
+     virtual service account, preserved binary/identity, and fresh telemetry.
+Selecting Prepare and Verify together in one invocation is rejected.
+
+.PARAMETER RebootStateFile
+Path used by ServiceRebootAutostartPrepare to persist expected identity,
+binary hash, version and boot timestamp for ServiceRebootAutostartVerify after
+the reboot (for example C:\RackonteHarness\reboot-state.json).
 
 .PARAMETER KeepTestRoot
 Keep the isolated test root after completion for debugging. The result
@@ -199,9 +256,16 @@ one scenario failed, 2 = invalid arguments/preflight/setup failure.
 param(
     [string]$ServerUrl = '',
     [string]$ApiUrl = '',
+    [string]$AgentUrl = '',
     [string]$ArtifactPath = '',
     [string]$PreviousArtifactPath = '',
     [string]$InstallerPath = '',
+    [string]$ReleasePublicKey = '',
+    [string]$FailedUpdateVersion = '',
+    [string]$InterruptedDownloadUrl = '',
+    [string]$InvalidMetadataUrl = '',
+    [string]$MalformedMetadataUrl = '',
+    [string]$MissingReleaseUrl = '',
     [string]$EnrollmentTokenFile = '',
     [securestring]$EnrollmentToken = $null,
     [switch]$PromptEnrollmentToken,
@@ -217,6 +281,7 @@ param(
     [string]$ServiceName = '',
     [string]$HelperServiceName = '',
     [string]$ResultDir = '',
+    [string]$RebootStateFile = '',
     [string[]]$Scenario = @(),
     [int]$SoakSeconds = 0,
     [int]$TelemetryTimeoutSeconds = 90,
@@ -257,6 +322,7 @@ $script:DevAdminEmail = ''
 $script:DevAdminPassword = ''
 $script:ServerBaseUrl = ''
 $script:ApiBaseUrl = ''
+$script:AgentBaseUrl = ''
 $script:UseDevEnrollmentApi = $false
 $script:ArtifactPath = ''
 $script:PreviousArtifactPath = ''
@@ -264,6 +330,10 @@ $script:ArtifactVersion = ''
 $script:ArtifactSha256 = ''
 $script:PreviousArtifactVersion = ''
 $script:InstallerFile = ''
+$script:OnlineInstallerScript = ''
+$script:ReleasePublicKey = ''
+$script:PreservedReleaseKeyPath = ''
+$script:RebootStateFile = ''
 $script:ResultDir = ''
 $script:TranscriptFile = ''
 $script:TestRoot = ''
@@ -302,23 +372,45 @@ $script:AllScenarios = @(
     'ServiceInventoryMetrics',
     'ServiceCentralConfigChange',
     'ServiceRestartIdentity',
+    'ServiceCredentialRecovery',
+    'ServiceStopStart',
+    'ServiceCrashRecovery',
     'ServiceOptionalDependencies',
     'ServiceInvalidUpdateRejected',
     'ServiceUpgradeRollback',
+    'ServiceServerUpdateRollback',
+    'ServiceServerUpdateFailedRecovery',
     'Soak',
     'IsolatedStop',
-    'ServiceUninstallReinstall'
+    'ServiceUninstallReinstall',
+    'OnlineInstallRejectsInvalidToken',
+    'OnlineInstallInterruptedDownload',
+    'OnlineInstallRejectsInvalidMetadata',
+    'OnlineInstallFlow',
+    'ServiceRemoteSelfUninstall'
+)
+
+# Opt-in scenarios are never executed in the default suite and must be selected
+# explicitly. Reboot Prepare/Verify MUST be separate invocations (before/after reboot).
+$script:OptInScenarios = @(
+    'ServiceRebootAutostartPrepare',
+    'ServiceRebootAutostartVerify'
 )
 
 if ($ListScenarios) {
     Write-Output 'Available scenarios (executed in this default order; Preflight always runs first):'
     foreach ($name in $script:AllScenarios) { Write-Output ('  ' + $name) }
     Write-Output ''
+    Write-Output 'Opt-in scenarios (NOT in default order; select explicitly with -Scenario):'
+    foreach ($name in $script:OptInScenarios) { Write-Output ('  ' + $name) }
+    Write-Output ''
     Write-Output 'Notes:'
     Write-Output '  - Isolated* scenarios use alternate config/data/install directories and never touch product defaults.'
     Write-Output '  - Service* scenarios require -AllowDefaultServiceNames -AllowDefaultPaths, elevated PowerShell,'
     Write-Output '    native product defaults and a dedicated test machine without an existing Rackonte installation.'
-    Write-Output '  - Soak is skipped unless -SoakSeconds > 0 (>=1800 unless -AllowShortSoak).'
+    Write-Output '  - Soak is skipped unless -SoakSeconds > 0; >=1800 is required unless -AllowShortSoak (diagnostic only).'
+    Write-Output '  - Reboot lifecycle is two separate invocations: ServiceRebootAutostartPrepare with -AllowReboot -RebootStateFile'
+    Write-Output '    -SkipCleanup, then after reboot ServiceRebootAutostartVerify with the same -RebootStateFile.'
     exit 0
 }
 
@@ -1253,13 +1345,26 @@ function Get-DoctorReport {
     return [pscustomobject]@{ ExitCode = $res.ExitCode; TimedOut = $res.TimedOut; Report = $parsed; RawStdOut = $text; RawStdErr = $res.StdErr }
 }
 
-function Invoke-InstallerScript {
-    param([string[]]$Arguments = @(), [int]$TimeoutSeconds = 300)
-    if (-not $script:InstallerFile) { Throw-Skip 'No installer script available (pass -InstallerPath or use a repo checkout with deploy/scripts/install-rackonte.ps1)' }
-    Assert-FileExists $script:InstallerFile 'installer script'
+function Get-HostPowerShellExe {
+    if ($PSVersionTable.PSEdition -eq 'Core') {
+        $current = ''
+        try { $current = (Get-Process -Id $PID -ErrorAction Stop).Path } catch { $current = '' }
+        if ($current -and (Test-Path -LiteralPath $current -PathType Leaf)) { return $current }
+        $candidate = Join-Path $PSHOME 'pwsh.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
     $psExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     if (-not (Test-Path -LiteralPath $psExe -PathType Leaf)) { $psExe = 'powershell.exe' }
-    $pathLiteral = $script:InstallerFile.Replace("'", "''")
+    return $psExe
+}
+
+function Invoke-InstallerScript {
+    param([string[]]$Arguments = @(), [int]$TimeoutSeconds = 300, [string]$ScriptPath = '')
+    if ([string]::IsNullOrWhiteSpace($ScriptPath)) { $ScriptPath = $script:InstallerFile }
+    if (-not $ScriptPath) { Throw-Skip 'No installer script available (pass -InstallerPath or use a repo checkout with deploy/scripts/install-rackonte.ps1)' }
+    Assert-FileExists $ScriptPath 'installer script'
+    $psExe = Get-HostPowerShellExe
+    $pathLiteral = $ScriptPath.Replace("'", "''")
     $argParts = @()
     foreach ($arg in $Arguments) {
         $argParts += $arg
@@ -1471,7 +1576,7 @@ function New-ForegroundContext {
     Ensure-ProtectedDirectory $ctx.DataDir
     Ensure-ProtectedDirectory (Split-Path -Parent $ctx.ConfigPath)
     $config = [ordered]@{
-        serverUrl      = $script:ServerBaseUrl
+        serverUrl      = (Get-ExpectedAgentServerUrl)
         dataDir        = $ctx.DataDir
         dockerEnabled  = $true
         updatesEnabled = $true
@@ -1548,6 +1653,7 @@ function New-ServiceContext {
             '-ArtifactSha256', (Format-InstallerArgument $script:ArtifactSha256),
             '-EnrollmentTokenFile', (Format-InstallerArgument $tokenFile)
         )
+        $installerArgs = Add-InstallerCommonArguments -Arguments $installerArgs
         $res = Invoke-InstallerScript -Arguments $installerArgs -TimeoutSeconds 300
         Remove-TempTokenFiles
         if (Test-Path -LiteralPath (Join-Path (Join-Path $script:ProductDataDir 'logs') 'install.log') -PathType Leaf) {
@@ -1572,7 +1678,7 @@ function New-ServiceContext {
         }
         Ensure-ProtectedDirectory (Split-Path -Parent $ctx.ConfigPath)
         $config = [ordered]@{
-            serverUrl      = $script:ServerBaseUrl
+            serverUrl      = (Get-ExpectedAgentServerUrl)
             dataDir        = $ctx.DataDir
             dockerEnabled  = $true
             updatesEnabled = $true
@@ -1657,7 +1763,7 @@ function Wait-ServiceRunning {
 }
 
 function Assert-ServiceRegistration {
-    param($Context)
+    param($Context, [string]$ExpectedBinarySha256 = '')
     $svc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
     if ($null -eq $svc) { throw 'RackonteAgent service is not registered' }
     Assert-Equal ([string]$svc.Status) 'Running' 'RackonteAgent service state'
@@ -1673,13 +1779,15 @@ function Assert-ServiceRegistration {
     Assert-Contains ([string]$cim.PathName) 'run' 'service command line contains run'
     Assert-Contains ([string]$helperCim.PathName) $Context.BinaryPath 'helper binary path'
     $startName = [string]$cim.StartName
-    if ($startName -notmatch '(?i)(NT SERVICE\\RackonteAgent|LocalSystem)$') {
-        throw ('Unexpected agent service account: ' + $startName)
+    if ($startName -ine 'NT SERVICE\RackonteAgent') {
+        throw ('RackonteAgent must run as the least-privilege virtual service account NT SERVICE\RackonteAgent; LocalSystem or another account is a failure (got: ' + $startName + ')')
     }
     Assert-Equal ([string]$helperCim.StartName) 'LocalSystem' 'helper service account'
     Assert-FileExists $Context.BinaryPath 'installed agent binary'
     $installedHash = Get-FileSha256Hex $Context.BinaryPath
-    Assert-Equal $installedHash $script:ArtifactSha256 'installed binary matches artifact SHA-256'
+    $expectedSha = $ExpectedBinarySha256
+    if ([string]::IsNullOrWhiteSpace($expectedSha)) { $expectedSha = $script:ArtifactSha256 }
+    Assert-Equal $installedHash $expectedSha 'installed binary matches artifact SHA-256'
     return [pscustomobject]@{ AgentStartName = $startName; HelperStartName = [string]$helperCim.StartName }
 }
 
@@ -1919,6 +2027,7 @@ function Assert-WindowsCollectorSupport {
     $deadline = (Get-Date).AddSeconds($TelemetryTimeoutSeconds)
     $critical = @('cpu', 'memory', 'network', 'filesystem', 'processes')
     $optionalKeys = @('docker', 'tailscale', 'gpu', 'temperature', 'updates')
+    $pending = @('collector-wait-not-run')
     do {
         $pending = @()
         foreach ($key in $critical) {
@@ -1935,7 +2044,7 @@ function Assert-WindowsCollectorSupport {
             $reason = [string](Get-PropertyValue $entry 'reason' '')
             $detailText = [string](Get-PropertyValue $entry 'detail' '')
             if (-not $available -and ([string]::IsNullOrWhiteSpace($reason) -or $detailText -match 'Awaiting first collection')) {
-                $pending += ($key + ':initializing')
+                $pending += ($key + ':initializing(timeout=' + [string]$TelemetryTimeoutSeconds + 's)')
             }
         }
         if ($pending.Count -eq 0) { break }
@@ -1943,6 +2052,9 @@ function Assert-WindowsCollectorSupport {
         $cfg = Get-DevMachineConfiguration -MachineId $Context.MachineId
         $map = Get-CollectorMap -Configuration $cfg
     } while ((Get-Date) -lt $deadline)
+    if ($pending.Count -gt 0) {
+        throw ('Collector readiness timed out after ' + [string]$TelemetryTimeoutSeconds + 's; pending: ' + ($pending -join '; '))
+    }
     foreach ($key in $critical) {
         $entry = $map[$key]
         if ($null -eq $entry) { throw ('Collector ' + $key + ' is missing from reported collector states') }
@@ -1952,29 +2064,33 @@ function Assert-WindowsCollectorSupport {
 
     # updates must report unsupported-platform and never claim zero pending updates.
     $updates = $map['updates']
-    if ($null -ne $updates) {
-        Assert-Equal ([bool](Get-PropertyValue $updates 'supported' $true)) $false 'updates collector supported=false on Windows'
-        Assert-Equal ([bool](Get-PropertyValue $updates 'available' $true)) $false 'updates collector available=false on Windows'
-        Assert-Equal ([string](Get-PropertyValue $updates 'reason' '')) 'unsupported-platform' 'updates collector reason'
-    }
+    Assert-True ($null -ne $updates) 'updates collector state must be reported on Windows (not silently omitted)'
+    Assert-Equal ([bool](Get-PropertyValue $updates 'supported' $true)) $false 'updates collector supported=false on Windows'
+    Assert-Equal ([bool](Get-PropertyValue $updates 'available' $true)) $false 'updates collector available=false on Windows'
+    Assert-Equal ([string](Get-PropertyValue $updates 'reason' '')) 'unsupported-platform' 'updates collector reason'
+    $updatesDetail = [string](Get-PropertyValue $updates 'detail' '')
+    Assert-NotNullOrEmpty $updatesDetail 'updates collector unavailable detail is populated'
     $detail = Get-DevMachineDetail -MachineId $Context.MachineId
     $pendingUpdates = Get-PropertyValue $detail 'pendingUpdates' $null
     if ($null -ne $pendingUpdates) {
-        $total = Get-PropertyValue $pendingUpdates 'total' (Get-PropertyValue $pendingUpdates 'pendingCount' $null)
         throw ('Windows machine reports a pendingUpdates object despite updates collector being unsupported (value: ' + ($pendingUpdates | ConvertTo-Json -Depth 5 -Compress) + ')')
     }
 
-    # Temperature: best effort, never fabricated 0C.
+    # Temperature: best effort, never fabricated 0C; required state must be present and actionable.
     $temp = $map['temperature']
-    if ($null -ne $temp) {
-        Assert-True ([bool](Get-PropertyValue $temp 'supported' $true)) 'temperature collector supported=true'
-        $tempAvailable = [bool](Get-PropertyValue $temp 'available' $false)
-        if ($tempAvailable) {
-            Assert-NotNullOrEmpty ([string](Get-PropertyValue $temp 'detail' '')) 'temperature available detail'
-        } else {
-            $reason = [string](Get-PropertyValue $temp 'reason' '')
-            Assert-True (@('temporarily-unavailable', 'missing-dependency', 'permission-denied') -contains $reason) ('temperature unavailable reason is non-failure code (got ' + $reason + ')')
-        }
+    Assert-True ($null -ne $temp) 'temperature collector state must be reported on Windows (not silently omitted)'
+    Assert-True ([bool](Get-PropertyValue $temp 'supported' $true)) 'temperature collector supported=true'
+    $tempAvailable = [bool](Get-PropertyValue $temp 'available' $false)
+    if ($tempAvailable) {
+        Assert-NotNullOrEmpty ([string](Get-PropertyValue $temp 'detail' '')) 'temperature available detail'
+    } else {
+        $reason = [string](Get-PropertyValue $temp 'reason' '')
+        Assert-True (@('temporarily-unavailable', 'missing-dependency', 'permission-denied') -contains $reason) ('temperature unavailable reason is non-failure code (got ' + $reason + ')')
+        Assert-NotNullOrEmpty ([string](Get-PropertyValue $temp 'detail' '')) 'temperature unavailable detail is actionable'
+    }
+    $snapTemp = Get-PropertyValue $detail 'temperatureMaxC' $null
+    if ($null -ne $snapTemp) {
+        Assert-True (([double]$snapTemp -gt 0) -and ([double]$snapTemp -lt 150)) 'temperature metric is never fabricated 0C'
     }
 
     # Optional dependencies: docker, tailscale, gpu are supported=true and report missing-dependency cleanly.
@@ -2244,6 +2360,307 @@ function Invoke-RestartIdentityCheck {
     return [pscustomobject]@{ OldPid = $oldPid; NewPid = $newPid; MachineId = $after.MachineId }
 }
 
+function Invoke-ServiceCredentialRecovery {
+    param($Context)
+    Require-DevApi
+    $cfgBefore = Get-ConfigObject $Context.ConfigPath
+    $before = Get-ConfigIdentity $Context.ConfigPath
+    Assert-NotNullOrEmpty $before.MachineId 'machineId before credential recovery'
+    $binaryHashBefore = Get-FileSha256Hex $Context.BinaryPath
+    $tokenRes = Invoke-DevApi -Method Post -Path '/api/v1/enrollment-tokens' -Body @{
+        label = 'harness-recovery-' + $script:RunId
+        ttlSeconds = 900
+        autoApprove = $true
+        machineId = $Context.MachineId
+        kind = 'recover'
+    } -TimeoutSeconds 30
+    $token = [string](Get-PropertyValue $tokenRes.Body 'token' '')
+    $tokenId = [string](Get-PropertyValue $tokenRes.Body 'id' '')
+    Assert-NotNullOrEmpty $token 'machine-bound recovery token returned'
+    Register-Secret $token
+    if ($tokenId) { [void]$script:CreatedTokenIds.Add($tokenId) }
+    $credsBeforeRes = Invoke-DevApi -Method Get -Path ('/api/v1/machines/' + [System.Uri]::EscapeDataString($Context.MachineId) + '/credentials') -AllowFailure
+    $credsBefore = @()
+    if ($credsBeforeRes.Success) {
+        $cb = $credsBeforeRes.Body
+        if ($cb -is [array]) { $credsBefore = @($cb) } else { $credsBefore = @(Get-PropertyValue $cb 'credentials' @()) }
+    }
+    $activeBeforeIds = @()
+    foreach ($c in $credsBefore) {
+        if ($null -eq (Get-PropertyValue $c 'revokedAt' $null)) { $activeBeforeIds += [string](Get-PropertyValue $c 'id' '') }
+    }
+    $tokenFile = New-TempProtectedTokenFile -Token $token
+    try {
+        $res = Invoke-AgentCommand -Exe $Context.BinaryPath -Config $Context.ConfigPath -CommandArgs @('enroll', '--replace-identity') -StdIn $token -TimeoutSeconds 90
+        $out = ($res.StdOut + ' ' + $res.StdErr)
+        Assert-Equal $res.ExitCode 0 ('credential recovery enroll --replace-identity exit code: ' + (Protect-Text $out))
+        Assert-Contains $res.StdOut 'Enrollment complete' 'credential recovery enrollment output'
+        Assert-True ($out -notmatch [regex]::Escape($token)) 'credential recovery output did not leak the recovery token'
+    } finally {
+        Remove-TempTokenFiles
+    }
+    $after = Get-ConfigIdentity $Context.ConfigPath
+    Assert-Equal $after.MachineId $before.MachineId 'machineId preserved across credential recovery'
+    Assert-NotEqual $after.CredentialSha256 $before.CredentialSha256 'machine credential rotated by recovery'
+    Assert-True $after.HasCredential 'new machine credential persisted after recovery'
+    Assert-False $after.HasEnrollmentToken 'recovery token removed from config'
+    Assert-ProtectedAcl -Path $Context.ConfigPath -RequireInheritanceDisabled -Label 'recovered agent config'
+    $cfgAfter = Get-ConfigObject $Context.ConfigPath
+    foreach ($field in @('serverUrl', 'dataDir', 'dockerEnabled', 'updatesEnabled', 'allowInsecureTls', 'bufferLimit', 'logLevel')) {
+        $vBefore = [string](Get-PropertyValue $cfgBefore $field '')
+        $vAfter = [string](Get-PropertyValue $cfgAfter $field '')
+        Assert-Equal $vAfter $vBefore ('config field ' + $field + ' preserved across credential recovery')
+    }
+    Assert-ProtectedAcl -Path $Context.ConfigPath -RequireInheritanceDisabled -Label 'config after credential recovery'
+    $restartRes = Invoke-AgentCommand -Exe $Context.BinaryPath -Config $Context.ConfigPath -CommandArgs @('service', 'restart') -TimeoutSeconds 120
+    if ($restartRes.ExitCode -ne 0) { throw ('Service restart after credential recovery failed: ' + (($restartRes.StdErr + ' ' + $restartRes.StdOut).Trim())) }
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    $null = Assert-ServiceRegistration -Context $Context
+    Assert-Equal (Get-FileSha256Hex $Context.BinaryPath) $binaryHashBefore 'installed binary hash preserved by credential recovery'
+    $oldCredentialRevoked = $false
+    if ($activeBeforeIds.Count -gt 0) {
+        $credsAfterRes = Invoke-DevApi -Method Get -Path ('/api/v1/machines/' + [System.Uri]::EscapeDataString($Context.MachineId) + '/credentials') -AllowFailure
+        if ($credsAfterRes.Success) {
+            $cb = $credsAfterRes.Body
+            if ($cb -is [array]) { $credsAfter = @($cb) } else { $credsAfter = @(Get-PropertyValue $cb 'credentials' @()) }
+            foreach ($oldId in $activeBeforeIds) {
+                foreach ($c in $credsAfter) {
+                    if ([string](Get-PropertyValue $c 'id' '') -eq $oldId -and $null -ne (Get-PropertyValue $c 'revokedAt' $null)) { $oldCredentialRevoked = $true }
+                }
+            }
+            Assert-True $oldCredentialRevoked 'previous machine credential revoked after credential recovery'
+        }
+    }
+    $Context.ProcessId = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    $Context.StartedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $null = Wait-MachineOnline -Context $Context
+    $null = Wait-FreshTelemetry -Context $Context
+    return ('credential recovery via enroll --replace-identity preserved machineId/local config, rotated credential (old credential revoked=' + [string]$oldCredentialRevoked + '), preserved binary/virtual account, restarted service and delivered fresh telemetry')
+}
+
+function Invoke-ServiceStopStart {
+    param($Context)
+    Require-DevApi
+    $before = Get-ConfigIdentity $Context.ConfigPath
+    $oldPid = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    $oldHelperPid = Get-ServiceProcessId -ServiceName 'RackonteAgentUpdater'
+    Assert-True ($oldPid -gt 0) 'agent service process id before graceful stop/start'
+    Write-HarnessLog 'INFO' ('Graceful service stop/start: stopping services via installed CLI (agent pid=' + [string]$oldPid + ' helper pid=' + [string]$oldHelperPid + ')')
+    $stopRes = Invoke-AgentCommand -Exe $Context.BinaryPath -Config $Context.ConfigPath -CommandArgs @('service', 'stop') -TimeoutSeconds 120
+    if ($stopRes.ExitCode -ne 0) { throw ('Service stop failed (exit ' + [string]$stopRes.ExitCode + '): ' + (($stopRes.StdErr + ' ' + $stopRes.StdOut).Trim())) }
+    $null = Wait-Until -Description 'RackonteAgent and RackonteAgentUpdater stopped' -TimeoutSeconds 45 -Condition {
+        $a = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+        $h = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+        if ($null -ne $a -and $a.Status -ne 'Stopped') { return $false }
+        if ($null -ne $h -and $h.Status -ne 'Stopped') { return $false }
+        return $true
+    }
+    $stillRunning = 0
+    foreach ($pidCheck in @($oldPid, $oldHelperPid)) {
+        if ($pidCheck -gt 0 -and (Test-ProcessRunning $pidCheck)) { $stillRunning++ }
+    }
+    Assert-Equal $stillRunning 0 'agent/helper processes exited after graceful service stop'
+    Start-Sleep -Seconds 2
+    $agentAfterStop = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+    if ($null -ne $agentAfterStop) {
+        Assert-Equal ([string]$agentAfterStop.Status) 'Stopped' 'RackonteAgent remains stopped after graceful stop (no restart loop)'
+    }
+    $startRes = Invoke-AgentCommand -Exe $Context.BinaryPath -Config $Context.ConfigPath -CommandArgs @('service', 'start') -TimeoutSeconds 120
+    if ($startRes.ExitCode -ne 0) { throw ('Service start failed (exit ' + [string]$startRes.ExitCode + '): ' + (($startRes.StdErr + ' ' + $startRes.StdOut).Trim())) }
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    $newPid = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    Assert-True ($newPid -gt 0) 'agent service process id after graceful start'
+    Assert-NotEqual $newPid $oldPid 'graceful stop/start produced a new agent pid'
+    $null = Assert-ServiceRegistration -Context $Context
+    $after = Get-ConfigIdentity $Context.ConfigPath
+    Assert-Equal $after.MachineId $before.MachineId 'machineId preserved across graceful stop/start'
+    Assert-Equal $after.CredentialSha256 $before.CredentialSha256 'machine credential preserved across graceful stop/start'
+    Assert-False $after.HasEnrollmentToken 'no enrollment token stored after graceful stop/start'
+    Assert-ProtectedAcl -Path $Context.ConfigPath -RequireInheritanceDisabled -Label 'agent config after graceful stop/start'
+    $Context.ProcessId = $newPid
+    $Context.StartedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $null = Wait-MachineOnline -Context $Context
+    $null = Wait-FreshTelemetry -Context $Context
+    $logText = Get-ContextLogText -Context $Context
+    Assert-True (($logText -match '"message":"agent stopped"') -or ($logText -match 'service-stop')) 'agent log records graceful service stop'
+    return ('graceful service stop/start: pid ' + [string]$oldPid + ' -> ' + [string]$newPid + '; services stopped cleanly without restart loop, then restarted; identity preserved; fresh telemetry delivered')
+}
+
+function Invoke-ServiceCrashRecovery {
+    param($Context)
+    Require-DevApi
+    $before = Get-ConfigIdentity $Context.ConfigPath
+    $oldPid = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    Assert-True ($oldPid -gt 0) 'agent service process id before unexpected termination'
+    Write-HarnessLog 'INFO' ('Terminating RackonteAgent process ' + [string]$oldPid + ' without graceful stop to validate SCM recovery')
+    Stop-Process -Id $oldPid -Force -ErrorAction Stop
+    $deadline = (Get-Date).AddSeconds(45)
+    $restarted = $false
+    $newPid = 0
+    do {
+        Start-Sleep -Milliseconds 750
+        $svc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+        if ($null -ne $svc -and $svc.Status -eq 'Running') {
+            $candidate = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+            if ($candidate -gt 0 -and $candidate -ne $oldPid) {
+                $newPid = $candidate
+                $restarted = $true
+                break
+            }
+        }
+    } while ((Get-Date) -lt $deadline)
+    Assert-True $restarted ('SCM recovery restarted RackonteAgent after unexpected termination (old=' + [string]$oldPid + ' new=' + [string]$newPid + ')')
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    $after = Get-ConfigIdentity $Context.ConfigPath
+    Assert-Equal $after.MachineId $before.MachineId 'machineId preserved across crash recovery'
+    Assert-Equal $after.CredentialSha256 $before.CredentialSha256 'machine credential preserved across crash recovery'
+    Assert-False $after.HasEnrollmentToken 'no enrollment token stored after crash recovery'
+    Assert-ProtectedAcl -Path $Context.ConfigPath -RequireInheritanceDisabled -Label 'agent config after crash recovery'
+    $Context.ProcessId = $newPid
+    $Context.StartedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $null = Wait-MachineOnline -Context $Context
+    $null = Wait-FreshTelemetry -Context $Context
+    return ('unexpected termination of pid ' + [string]$oldPid + ' recovered by SCM with new pid ' + [string]$newPid + '; identity preserved and fresh telemetry delivered')
+}
+
+function Get-VisibleInteractiveWindowList {
+    $ignored = @('explorer', 'ShellExperienceHost', 'StartMenuExperienceHost', 'SearchHost', 'SystemSettings', 'TextInputHost', 'LockApp', 'Taskmgr')
+    $items = @()
+    foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
+        try {
+            if ($p.MainWindowHandle -ne 0 -and -not [string]::IsNullOrWhiteSpace($p.MainWindowTitle)) {
+                $name = $p.ProcessName.ToLowerInvariant()
+                if ($ignored -notcontains $name) {
+                    $items += ($p.ProcessName + '[' + [string]$p.Id + '] "' + $p.MainWindowTitle + '"')
+                }
+            }
+        } catch { }
+    }
+    return $items
+}
+
+function Invoke-ServiceRebootAutostartPrepare {
+    if (-not $AllowReboot) { throw 'ServiceRebootAutostartPrepare requires explicit -AllowReboot -SkipCleanup -RebootStateFile after confirming no active user session or unsaved work.' }
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Require-DevApi
+    $ctx = Get-OrStartServiceAgent
+    $registration = Assert-ServiceRegistration -Context $ctx
+    $identity = Get-ConfigIdentity $ctx.ConfigPath
+    $hash = Get-FileSha256Hex $ctx.BinaryPath
+    $detail = Wait-MachineOnline -Context $ctx
+    $visible = @(Get-VisibleInteractiveWindowList)
+    $sessions = @()
+    try {
+        $q = & query.exe user 2>&1
+        if ($null -ne $q) { $sessions = @($q | ForEach-Object { [string]$_ }) }
+    } catch { }
+    if ($visible.Count -gt 0) {
+        throw ('Refusing reboot lifecycle validation: visible interactive application windows detected: ' + ($visible -join '; '))
+    }
+    $stateFile = $script:RebootStateFile
+    if ([string]::IsNullOrWhiteSpace($stateFile)) { $stateFile = Join-Path $script:TestRoot 'reboot-state.json' }
+    $os = Get-CimInstance Win32_OperatingSystem
+    $state = [ordered]@{
+        preparedAt            = (Get-Date).ToString('o')
+        preparedAtMs          = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        machineId             = [string]$identity.MachineId
+        credentialSha256      = [string]$identity.CredentialSha256
+        binarySha256          = [string]$hash
+        version               = [string]$script:ArtifactVersion
+        agentAccount          = [string]$registration.AgentStartName
+        helperAccount         = [string]$registration.HelperStartName
+        bootId                = [string](Get-PropertyValue $detail 'bootId' '')
+        lastBootUpTime        = [string]$os.LastBootUpTime
+        interactiveSessions   = @($sessions)
+        visibleAppWindows     = @($visible)
+        servicePid            = [int]$ctx.ProcessId
+    }
+    $parent = Split-Path -Parent $stateFile
+    if ($parent) { Ensure-Directory $parent }
+    [System.IO.File]::WriteAllText($stateFile, ($state | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($false)))
+    [void](Save-SanitizedText -Name 'reboot-state.json' -Text ($state | ConvertTo-Json -Depth 8))
+    $script:SkipCleanup = $true
+    Write-HarnessLog 'INFO' ('Reboot lifecycle prepare: no visible interactive app windows; sessions=' + ($sessions -join ' | ') + '; state=' + $stateFile + '; scheduling shutdown.exe /r /t 5 /f')
+    $shutdownExe = Join-Path $env:SystemRoot 'System32\shutdown.exe'
+    $shutdownOut = (& $shutdownExe /r /t 5 /f 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw ('shutdown.exe /r /t 5 /f failed (exit ' + [string]$LASTEXITCODE + '): ' + $shutdownOut)
+    }
+    return ('reboot scheduled at ' + (Get-Date).ToString('o') + ' (state=' + $stateFile + ', shutdownExit=0); after VM restarts run ServiceRebootAutostartVerify with -RebootStateFile and admin API args')
+}
+
+function Invoke-ServiceRebootAutostartVerify {
+    if ([string]::IsNullOrWhiteSpace($script:RebootStateFile) -or -not (Test-Path -LiteralPath $script:RebootStateFile -PathType Leaf)) {
+        throw 'ServiceRebootAutostartVerify requires -RebootStateFile produced by a separate ServiceRebootAutostartPrepare invocation before the reboot; run it as a separate post-reboot invocation.'
+    }
+    Require-DevApi
+    $state = [System.IO.File]::ReadAllText($script:RebootStateFile) | ConvertFrom-Json
+    $preparedAtMs = [int64](Get-PropertyValue $state 'preparedAtMs' 0)
+    $expectedMachineId = [string](Get-PropertyValue $state 'machineId' '')
+    $expectedCred = [string](Get-PropertyValue $state 'credentialSha256' '')
+    $expectedHash = [string](Get-PropertyValue $state 'binarySha256' '')
+    $expectedVersion = [string](Get-PropertyValue $state 'version' '')
+    $os = Get-CimInstance Win32_OperatingSystem
+    $lastBootMs = ([DateTimeOffset]$os.LastBootUpTime).ToUnixTimeMilliseconds()
+    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Assert-True ($lastBootMs -gt $preparedAtMs) ('VM actually rebooted after prepare (lastBoot=' + [string]$lastBootMs + ' > prepared=' + [string]$preparedAtMs + ')')
+    $svc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+    $helper = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+    Assert-True ($null -ne $svc) 'RackonteAgent service registered after reboot'
+    Assert-Equal ([string]$svc.Status) 'Running' 'RackonteAgent auto-started after reboot without manual start'
+    Assert-True ($null -ne $helper) 'RackonteAgentUpdater service registered after reboot'
+    Assert-Equal ([string]$helper.Status) 'Running' 'RackonteAgentUpdater auto-started after reboot without manual start'
+    $cim = Get-CimInstance Win32_Service -Filter "Name='RackonteAgent'" -ErrorAction Stop
+    $helperCim = Get-CimInstance Win32_Service -Filter "Name='RackonteAgentUpdater'" -ErrorAction Stop
+    Assert-Equal ([string]$cim.StartMode) 'Auto' 'RackonteAgent startup mode Automatic'
+    Assert-Equal ([string]$helperCim.StartMode) 'Auto' 'RackonteAgentUpdater startup mode Automatic'
+    Assert-Equal ([string]$cim.StartName) 'NT SERVICE\RackonteAgent' 'RackonteAgent virtual service account after reboot'
+    Assert-Equal ([string]$helperCim.StartName) 'LocalSystem' 'RackonteAgentUpdater LocalSystem account after reboot'
+    $binaryPath = Join-Path $script:ProductInstallDir 'monitoring-agent.exe'
+    Assert-FileExists $binaryPath 'installed binary after reboot'
+    Assert-Equal (Get-FileSha256Hex $binaryPath) $expectedHash 'installed binary hash preserved across reboot'
+    $identity = Get-ConfigIdentity $script:ProductConfigPath
+    Assert-Equal $identity.MachineId $expectedMachineId 'machineId preserved across reboot'
+    Assert-Equal $identity.CredentialSha256 $expectedCred 'credential preserved across reboot'
+    Assert-False $identity.HasEnrollmentToken 'no enrollment token stored after reboot'
+    Assert-ProtectedAcl -Path $script:ProductConfigPath -RequireInheritanceDisabled -Label 'agent config after reboot'
+    $pidNow = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    Assert-True ($pidNow -gt 0) 'agent service process id after reboot'
+    $proc = Get-Process -Id $pidNow -ErrorAction Stop
+    Assert-Equal ([int]$proc.SessionId) 0 'agent service runs in session 0 after reboot'
+    $ctx = [pscustomobject]@{
+        Mode = 'service'; Root = $script:ProductDataDir; InstallDir = $script:ProductInstallDir; DataDir = $script:ProductDataDir
+        ConfigPath = $script:ProductConfigPath; BinaryPath = $binaryPath; StdoutPath = ''; StderrPath = ''
+        ProcessId = $pidNow; StartedAt = Get-Date; StartedAtMs = ($nowMs - 5000); MachineId = $expectedMachineId
+        CredentialSha = $expectedCred; Enrolled = $true; Stopped = $false; Uninstalled = $false; Method = 'reboot-verify'
+    }
+    $script:ServiceCtx = $ctx
+    $null = Assert-ServiceRegistration -Context $ctx
+    $detail = Wait-MachineOnline -Context $ctx
+    Assert-Equal ([string](Get-PropertyValue $detail 'agentVersion' '')) $expectedVersion 'server reports expected version after reboot'
+    $null = Wait-FreshTelemetry -Context $ctx
+    $telemetry = Get-DevLatestSnapshot -MachineId $expectedMachineId
+    $snap = Get-PropertyValue $telemetry 'snapshot' $null
+    $receivedAt = [int64](Get-PropertyValue $snap 'receivedAt' 0)
+    Assert-True ($receivedAt -ge ($lastBootMs - 5000)) ('fresh telemetry received after reboot (receivedAt=' + [string]$receivedAt + ' lastBoot=' + [string]$lastBootMs + ')')
+    $currentBootId = [string](Get-PropertyValue $detail 'bootId' '')
+    Assert-True (-not [string]::IsNullOrWhiteSpace($currentBootId)) 'server reports bootId after reboot'
+    $uptimeSeconds = 0.0
+    try { $uptimeSeconds = [Math]::Round(((Get-Date) - $proc.StartTime).TotalSeconds, 1) } catch { }
+    $result = [ordered]@{
+        verifiedAt = (Get-Date).ToString('o'); lastBootUpTime = [string]$os.LastBootUpTime; machineId = $expectedMachineId
+        agentPid = $pidNow; agentUptimeSeconds = $uptimeSeconds; bootId = $currentBootId; telemetryReceivedAt = $receivedAt
+        version = $expectedVersion; binarySha256 = $expectedHash; account = 'NT SERVICE\RackonteAgent'; helperAccount = 'LocalSystem'
+    }
+    [void](Save-SanitizedText -Name 'reboot-verify-result.json' -Text ($result | ConvertTo-Json -Depth 8))
+    $script:NativeInstallAttempted = $true
+    return ('after VM reboot RackonteAgent/RackonteAgentUpdater auto-started (Automatic, NT SERVICE\RackonteAgent/LocalSystem, pid ' + [string]$pidNow + ', session 0); binary/identity/protected config preserved; machine online with fresh telemetry after boot; bootId=' + $currentBootId + ' uptime=' + [string]$uptimeSeconds + 's')
+}
+
 function Invoke-OptionalDependencyCheck {
     param($Context)
     Require-DevApi
@@ -2361,7 +2778,7 @@ function Invoke-InstallerRejectCorrupt {
 
     try {
         # 1. Checksum mismatch must fail before touching installation.
-        $args1 = @(
+        $args1 = Add-InstallerCommonArguments -Arguments @(
             '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
             '-ArtifactPath', (Format-InstallerArgument $ArtifactPath),
             '-ArtifactSha256', (Format-InstallerArgument ('0' * 64)),
@@ -2377,7 +2794,7 @@ function Invoke-InstallerRejectCorrupt {
         Assert-PathMissing (Join-Path $script:ProductInstallDir 'monitoring-agent.exe') 'checksum mismatch did not install binary'
 
         # 2. Corrupt PE with matching checksum must be rejected with clean rollback (no services/binary left).
-        $args2 = @(
+        $args2 = Add-InstallerCommonArguments -Arguments @(
             '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
             '-ArtifactPath', (Format-InstallerArgument $corrupt),
             '-ArtifactSha256', (Format-InstallerArgument $corruptHash),
@@ -2432,7 +2849,7 @@ function Invoke-ServiceInvalidUpdateRejected {
     [System.IO.File]::WriteAllText($wrongArtifact, 'not a valid agent update', (New-Object System.Text.UTF8Encoding($false)))
 
     # Installer offline re-run (existing enrolled config, no token required; pass token file only if installer demands).
-    $args = @(
+    $args = Add-InstallerCommonArguments -Arguments @(
         '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
         '-ArtifactPath', (Format-InstallerArgument $wrongArtifact),
         '-ArtifactSha256', (Format-InstallerArgument ('f' * 64))
@@ -2560,7 +2977,7 @@ function Invoke-ServiceUpgradeRollback {
     $prevToken = Get-NextEnrollmentToken
     $prevTokenFile = New-TempProtectedTokenFile -Token $prevToken
     $prevSha = Get-FileSha256Hex $PreviousArtifactPath
-    $argsPrev = @(
+    $argsPrev = Add-InstallerCommonArguments -Arguments @(
         '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
         '-ArtifactPath', (Format-InstallerArgument $PreviousArtifactPath),
         '-ArtifactSha256', (Format-InstallerArgument $prevSha),
@@ -2588,7 +3005,7 @@ function Invoke-ServiceUpgradeRollback {
 
     # Upgrade to current build by re-running installer (existing config/identity preserved).
     $upgradeTokenFile = New-TempProtectedTokenFile -Token ('enr_' + [guid]::NewGuid().ToString('N'))
-    $argsUp = @(
+    $argsUp = Add-InstallerCommonArguments -Arguments @(
         '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
         '-ArtifactPath', (Format-InstallerArgument $ArtifactPath),
         '-ArtifactSha256', (Format-InstallerArgument $script:ArtifactSha256),
@@ -2643,7 +3060,7 @@ function Invoke-ServiceUpgradeRollback {
     $badUpdate = Join-Path $invalidDir 'bad-upgrade.exe'
     [System.IO.File]::WriteAllText($badUpdate, 'corrupt update payload that passes sha256 but is not a PE', (New-Object System.Text.UTF8Encoding($false)))
     $badHash = Get-FileSha256Hex $badUpdate
-    $argsBad = @(
+    $argsBad = Add-InstallerCommonArguments -Arguments @(
         '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
         '-ArtifactPath', (Format-InstallerArgument $badUpdate),
         '-ArtifactSha256', (Format-InstallerArgument $badHash)
@@ -2720,7 +3137,7 @@ function Invoke-ServiceUninstallReinstall {
     # 2. Reinstall without re-enrollment using retained identity (installer if available, otherwise agent CLI).
     $reinstallError = ''
     if ($script:InstallerFile) {
-        $argsRe = @(
+        $argsRe = Add-InstallerCommonArguments -Arguments @(
             '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
             '-ArtifactPath', (Format-InstallerArgument $ArtifactPath),
             '-ArtifactSha256', (Format-InstallerArgument $script:ArtifactSha256)
@@ -2797,6 +3214,895 @@ function Invoke-ServiceUninstallReinstall {
 }
 
 # ---------------------------------------------------------------------------
+# Online installation workflow (served /install.ps1 + signed metadata + download)
+# ---------------------------------------------------------------------------
+function Invoke-TrustedHttpGet {
+    param([string]$Uri, [hashtable]$Headers = @{}, [int]$TimeoutSeconds = 30)
+    Set-ProtocolTls12
+    $params = @{
+        UseBasicParsing = $true
+        Uri             = $Uri
+        TimeoutSec      = $TimeoutSeconds
+        ErrorAction     = 'Stop'
+    }
+    if ($Headers -and $Headers.Count -gt 0) { $params.Headers = $Headers }
+    try {
+        $resp = Invoke-WebRequest @params
+        $text = ''
+        if ($resp.Content -is [byte[]]) { $text = [System.Text.Encoding]::UTF8.GetString($resp.Content) }
+        else { $text = [string]$resp.Content }
+        return [pscustomobject]@{
+            Success    = $true
+            StatusCode = [int]$resp.StatusCode
+            Content    = $text
+            Headers    = $resp.Headers
+            Error      = ''
+        }
+    } catch {
+        $status = 0
+        $raw = ''
+        try { if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode } } catch { }
+        try { if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $raw = [string]$_.ErrorDetails.Message } } catch { }
+        if (-not $raw) {
+            try {
+                if ($_.Exception.Response) {
+                    $stream = $_.Exception.Response.GetResponseStream()
+                    if ($stream) {
+                        $reader = New-Object System.IO.StreamReader($stream)
+                        $raw = $reader.ReadToEnd()
+                    }
+                }
+            } catch { }
+        }
+        return [pscustomobject]@{
+            Success    = $false
+            StatusCode = $status
+            Content    = (Protect-Text $raw)
+            Headers    = $null
+            Error      = (Protect-Text $_.Exception.Message)
+        }
+    }
+}
+
+function Get-ServedInstallerScript {
+    if ($script:OnlineInstallerScript -and (Test-Path -LiteralPath $script:OnlineInstallerScript -PathType Leaf)) {
+        return $script:OnlineInstallerScript
+    }
+    $url = $script:ServerBaseUrl + '/install.ps1'
+    $res = Invoke-TrustedHttpGet -Uri $url -TimeoutSeconds 30
+    if (-not $res.Success) {
+        throw ('Failed to download /install.ps1 from ' + $url + ' (HTTP ' + [string]$res.StatusCode + '): ' + $res.Error)
+    }
+    Assert-Equal $res.StatusCode 200 '/install.ps1 HTTP status'
+    $content = [string]$res.Content
+    Assert-True ($content.Length -gt 1000) '/install.ps1 content is non-trivial'
+    Assert-Contains $content '#Requires -Version 5.1' 'served installer requires PowerShell 5.1+'
+    Assert-Contains $content 'RackonteReleaseVerifier' 'served installer contains Ed25519 verifier'
+    Assert-Contains $content '-ReleasePublicKey' 'served installer supports -ReleasePublicKey'
+    $dir = Join-Path $script:TestRoot 'online'
+    Ensure-Directory $dir
+    $path = Join-Path $dir 'install-rackonte.ps1'
+    [System.IO.File]::WriteAllText($path, $content, (New-Object System.Text.UTF8Encoding($false)))
+    $script:OnlineInstallerScript = $path
+    $hash = Get-FileSha256Hex $path
+    if ($script:InstallerFile -and (Test-Path -LiteralPath $script:InstallerFile -PathType Leaf)) {
+        $localHash = Get-FileSha256Hex $script:InstallerFile
+        if ($localHash -ne $hash) {
+            Write-HarnessLog 'WARN' ('Served /install.ps1 sha256 differs from local -InstallerPath copy (' + $hash + ' vs ' + $localHash + ')')
+        }
+    }
+    Write-HarnessLog 'INFO' ('Downloaded /install.ps1 from ' + $url + ' (' + [string]$content.Length + ' chars sha256=' + $hash + ')')
+    [void](Save-SanitizedText -Name 'logs\served-install-info.txt' -Text ('url=' + $url + "`nsha256=" + $hash + "`nlength=" + [string]$content.Length + "`n"))
+    return $path
+}
+
+function Get-EffectiveReleasePublicKeyArgument {
+    if (-not [string]::IsNullOrWhiteSpace($script:ReleasePublicKey)) { return [string]$script:ReleasePublicKey }
+    if ($script:PreservedReleaseKeyPath -and (Test-Path -LiteralPath $script:PreservedReleaseKeyPath -PathType Leaf)) {
+        return [string]$script:PreservedReleaseKeyPath
+    }
+    return ''
+}
+
+function Add-InstallerCommonArguments {
+    param([string[]]$Arguments = @())
+    $out = @($Arguments)
+    if (-not [string]::IsNullOrWhiteSpace($script:AgentBaseUrl)) {
+        $out += @('-AgentUrl', (Format-InstallerArgument $script:AgentBaseUrl))
+    }
+    $keyArg = Get-EffectiveReleasePublicKeyArgument
+    if (-not [string]::IsNullOrWhiteSpace($keyArg)) {
+        $out += @('-ReleasePublicKey', (Format-InstallerArgument $keyArg))
+    }
+    return $out
+}
+
+function Get-ExpectedAgentServerUrl {
+    if (-not [string]::IsNullOrWhiteSpace($script:AgentBaseUrl)) { return [string]$script:AgentBaseUrl }
+    return [string]$script:ServerBaseUrl
+}
+
+function Get-OnlineInstallerArguments {
+    param([string]$Url, [string]$TokenFile)
+    $installerArgs = @(
+        '-ServerUrl', (Format-InstallerArgument $Url),
+        '-EnrollmentTokenFile', (Format-InstallerArgument $TokenFile)
+    )
+    return (Add-InstallerCommonArguments -Arguments $installerArgs)
+}
+
+function Get-NativeInstallSnapshot {
+    $svc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+    $helper = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+    $binary = Join-Path $script:ProductInstallDir 'monitoring-agent.exe'
+    $binaryExists = Test-Path -LiteralPath $binary -PathType Leaf
+    $binaryHash = ''
+    if ($binaryExists) { try { $binaryHash = Get-FileSha256Hex $binary } catch { $binaryHash = '' } }
+    $configExists = Test-Path -LiteralPath $script:ProductConfigPath -PathType Leaf
+    $machineId = ''
+    $credSha = ''
+    if ($configExists) {
+        try {
+            $id = Get-ConfigIdentity $script:ProductConfigPath
+            $machineId = [string]$id.MachineId
+            $credSha = [string]$id.CredentialSha256
+        } catch { }
+    }
+    $agentStatus = ''
+    if ($null -ne $svc) { $agentStatus = [string]$svc.Status }
+    $helperStatus = ''
+    if ($null -ne $helper) { $helperStatus = [string]$helper.Status }
+    return [pscustomobject]@{
+        AgentServicePresent  = ($null -ne $svc)
+        AgentServiceStatus   = $agentStatus
+        HelperServicePresent = ($null -ne $helper)
+        HelperServiceStatus  = $helperStatus
+        BinaryExists         = $binaryExists
+        BinarySha256         = $binaryHash
+        ConfigExists         = $configExists
+        MachineId            = $machineId
+        CredentialSha256     = $credSha
+        InstallDirExists     = (Test-Path -LiteralPath $script:ProductInstallDir)
+        DataDirExists        = (Test-Path -LiteralPath $script:ProductDataDir)
+    }
+}
+
+function Assert-OnlineFailureLeftClean {
+    param([string]$Label)
+    $after = Get-NativeInstallSnapshot
+    Assert-False $after.AgentServicePresent ($Label + ': no RackonteAgent service registered')
+    Assert-False $after.HelperServicePresent ($Label + ': no RackonteAgentUpdater service registered')
+    Assert-False $after.BinaryExists ($Label + ': no agent binary installed')
+    Assert-False $after.ConfigExists ($Label + ': no agent config written')
+    if (-not $script:ProductInstallExistedBefore) {
+        Assert-False $after.InstallDirExists ($Label + ': product install directory not left behind')
+    }
+    if (-not $script:ProductDataExistedBefore) {
+        Assert-False $after.DataDirExists ($Label + ': product data directory not left behind')
+    }
+    $svc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+    if ($null -ne $svc) { throw ($Label + ': RackonteAgent service exists after failed online install') }
+}
+
+function Invoke-OnlineInstallRejectsInvalidToken {
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Assert-NativeDefaultsSafe
+    Require-DevApi
+    $scriptPath = Get-ServedInstallerScript
+    $before = Get-NativeInstallSnapshot
+    $dummyToken = 'enr_' + ([guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N'))
+    Register-Secret $dummyToken
+    $tokenFile = New-TempProtectedTokenFile -Token $dummyToken
+    $logs = @()
+    try {
+        $args = Get-OnlineInstallerArguments -Url $script:ServerBaseUrl -TokenFile $tokenFile
+        $res = Invoke-InstallerScript -Arguments $args -TimeoutSeconds 180 -ScriptPath $scriptPath
+        $out = ($res.StdOut + "`n" + $res.StdErr)
+        $logs += ('[invalid-token exit=' + [string]$res.ExitCode + ']' + "`n" + $out)
+        [void](Save-SanitizedText -Name 'logs\online-invalid-token.txt' -Text ($logs -join "`n`n"))
+        Assert-True (-not $res.TimedOut) 'invalid token install did not hang'
+        Assert-True ($res.ExitCode -ne 0) 'installer rejected invalid enrollment token'
+        Assert-Match $out '(?i)(401|invalid|expired|already used|token)' 'invalid token failure reports a clear token error'
+        Assert-True ($out -notmatch [regex]::Escape($dummyToken)) 'installer output did not leak the enrollment token value'
+        Assert-OnlineFailureLeftClean -Label 'invalid-token online install'
+        $after = Get-NativeInstallSnapshot
+        Assert-Equal ([string]$after.BinaryExists) ([string]$before.BinaryExists) 'invalid token install left binary state unchanged'
+        Assert-Equal ([string]$after.ConfigExists) ([string]$before.ConfigExists) 'invalid token install left config state unchanged'
+    } finally {
+        Remove-TempTokenFiles
+    }
+    return 'served installer rejected invalid enrollment token with a clear error and no service/binary/config created'
+}
+
+function Invoke-OnlineInstallInterruptedDownload {
+    if ([string]::IsNullOrWhiteSpace($InterruptedDownloadUrl)) {
+        throw 'OnlineInstallInterruptedDownload requires -InterruptedDownloadUrl (a trusted TLS fault origin that serves valid signed metadata but truncates /api/v1/agents/download); refusing to silently skip a required online fault scenario.'
+    }
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Assert-NativeDefaultsSafe
+    Require-DevApi
+    $faultUrl = Assert-ServerUrlSafe -Candidate $InterruptedDownloadUrl
+    $scriptPath = Get-ServedInstallerScript
+    $before = Get-NativeInstallSnapshot
+    $tempBefore = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -directory -Filter 'rackonte-install-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $tokenFile = New-TempProtectedTokenFile -Token (Get-NextEnrollmentToken)
+    try {
+        $args = Get-OnlineInstallerArguments -Url $faultUrl -TokenFile $tokenFile
+        $res = Invoke-InstallerScript -Arguments $args -TimeoutSeconds 240 -ScriptPath $scriptPath
+        $out = ($res.StdOut + "`n" + $res.StdErr)
+        [void](Save-SanitizedText -Name 'logs\online-interrupted-download.txt' -Text ('faultUrl=' + $faultUrl + "`nexit=" + [string]$res.ExitCode + "`n" + $out))
+        Assert-True (-not $res.TimedOut) 'interrupted download install did not hang'
+        Assert-True ($res.ExitCode -ne 0) 'installer rejected interrupted/truncated artifact download'
+        Assert-Match $out '(?i)(size mismatch|checksum|premature|truncat|unexpected|ended|response|download|content)' 'interrupted download failure reports a clear download/integrity error'
+        Assert-OnlineFailureLeftClean -Label 'interrupted download online install'
+        $after = Get-NativeInstallSnapshot
+        Assert-Equal ([string]$after.BinaryExists) ([string]$before.BinaryExists) 'interrupted download left binary state unchanged'
+        Assert-Equal ([string]$after.ConfigExists) ([string]$before.ConfigExists) 'interrupted download left config state unchanged'
+        $tempAfter = @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -directory -Filter 'rackonte-install-*' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        foreach ($p in $tempAfter) {
+            if ($tempBefore -notcontains $p) { throw ('Installer left temporary work directory behind after failed download: ' + $p) }
+        }
+    } finally {
+        Remove-TempTokenFiles
+    }
+    return ('served installer rejected truncated artifact download from ' + $faultUrl + ' with a clear integrity/download error and no service/binary/config/temp leftovers')
+}
+
+function Invoke-OnlineInstallRejectsInvalidMetadata {
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($InvalidMetadataUrl)) { $candidates += @{ Label = 'tampered-signature'; Url = $InvalidMetadataUrl; Pattern = '(?i)(signature|verif|trusted|release metadata)' } }
+    if (-not [string]::IsNullOrWhiteSpace($MalformedMetadataUrl)) { $candidates += @{ Label = 'malformed-json'; Url = $MalformedMetadataUrl; Pattern = '(?i)(json|metadata|parse|invalid|release)' } }
+    if (-not [string]::IsNullOrWhiteSpace($MissingReleaseUrl)) { $candidates += @{ Label = 'missing-release'; Url = $MissingReleaseUrl; Pattern = '(?i)(404|not found|release|metadata|manifest)' } }
+    if ($candidates.Count -eq 0) {
+        throw 'OnlineInstallRejectsInvalidMetadata requires fault metadata URLs (pass -InvalidMetadataUrl, -MalformedMetadataUrl and/or -MissingReleaseUrl); refusing to silently skip a required online fault scenario.'
+    }
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Assert-NativeDefaultsSafe
+    Require-DevApi
+    $scriptPath = Get-ServedInstallerScript
+    $before = Get-NativeInstallSnapshot
+    $results = @()
+    foreach ($candidate in $candidates) {
+        $faultUrl = Assert-ServerUrlSafe -Candidate ([string]$candidate.Url)
+        $tokenFile = New-TempProtectedTokenFile -Token (Get-NextEnrollmentToken)
+        try {
+            $args = Get-OnlineInstallerArguments -Url $faultUrl -TokenFile $tokenFile
+            $res = Invoke-InstallerScript -Arguments $args -TimeoutSeconds 180 -ScriptPath $scriptPath
+            $out = ($res.StdOut + "`n" + $res.StdErr)
+            [void](Save-SanitizedText -Name ('logs\online-invalid-metadata-' + $candidate.Label + '.txt') -Text ('faultUrl=' + $faultUrl + "`nexit=" + [string]$res.ExitCode + "`n" + $out))
+            Assert-True (-not $res.TimedOut) ($candidate.Label + ': metadata failure did not hang')
+            Assert-True ($res.ExitCode -ne 0) ($candidate.Label + ': installer rejected invalid release metadata')
+            Assert-Match $out ([string]$candidate.Pattern) ($candidate.Label + ': clear metadata error message')
+            Assert-OnlineFailureLeftClean -Label ($candidate.Label + ' metadata')
+            $after = Get-NativeInstallSnapshot
+            Assert-Equal ([string]$after.BinaryExists) ([string]$before.BinaryExists) ($candidate.Label + ': binary state unchanged')
+            Assert-Equal ([string]$after.ConfigExists) ([string]$before.ConfigExists) ($candidate.Label + ': config state unchanged')
+            $results += $candidate.Label
+        } finally {
+            Remove-TempTokenFiles
+        }
+    }
+    return ('served installer rejected invalid release metadata (' + ($results -join ', ') + ') with clear errors and no service/binary/config created')
+}
+
+function Invoke-OnlineInstallFlow {
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Assert-NativeDefaultsSafe
+    Require-DevApi
+    $scriptPath = Get-ServedInstallerScript
+    $before = Get-NativeInstallSnapshot
+    Assert-False $before.AgentServicePresent 'clean VM before online install (no RackonteAgent service)'
+    Assert-False $before.BinaryExists 'clean VM before online install (no agent binary)'
+    $script:NativeInstallAttempted = $true
+    $machineIdsBefore = @()
+    foreach ($m in @(Get-DevMachines)) { $machineIdsBefore += [string](Get-PropertyValue $m 'id' '') }
+
+    # 1. Fresh online install using the served /install.ps1 script and signed metadata.
+    $token1 = Get-NextEnrollmentToken
+    $tokenFile1 = New-TempProtectedTokenFile -Token $token1
+    $args1 = Get-OnlineInstallerArguments -Url $script:ServerBaseUrl -TokenFile $tokenFile1
+    Write-HarnessLog 'INFO' ('Running served /install.ps1 online against ' + $script:ServerBaseUrl)
+    $res1 = Invoke-InstallerScript -Arguments $args1 -TimeoutSeconds 300 -ScriptPath $scriptPath
+    Remove-TempTokenFiles
+    $out1 = ($res1.StdOut + "`n" + $res1.StdErr)
+    [void](Save-SanitizedText -Name 'logs\online-install-fresh.txt' -Text ('url=' + $script:ServerBaseUrl + "`nexit=" + [string]$res1.ExitCode + "`n" + $out1))
+    if ($res1.ExitCode -ne 0) {
+        $detail = $out1.Trim()
+        if ($detail.Length -gt 1200) { $detail = $detail.Substring($detail.Length - 1200) }
+        throw ('Online install via served /install.ps1 failed (exit ' + [string]$res1.ExitCode + '): ' + $detail)
+    }
+    Assert-Match $out1 '(?i)Verified signed release (metadata|manifest|catalog)' 'installer verified signed release metadata from the server'
+    Assert-Match $out1 '(?i)Downloading Rackonte Agent' 'installer downloaded the Windows artifact online'
+    Assert-Match $out1 '(?i)Verified agent artifact SHA-256' 'installer verified downloaded artifact checksum'
+    Assert-Contains $out1 'installed and connected' 'installer reported installed and connected'
+    Assert-True ($out1 -notmatch [regex]::Escape($token1)) 'installer output did not leak the enrollment token value'
+    $ctx = [pscustomobject]@{
+        Mode          = 'service'
+        Root          = $script:ProductDataDir
+        InstallDir    = $script:ProductInstallDir
+        DataDir       = $script:ProductDataDir
+        ConfigPath    = $script:ProductConfigPath
+        BinaryPath    = (Join-Path $script:ProductInstallDir 'monitoring-agent.exe')
+        StdoutPath    = ''
+        StderrPath    = ''
+        ProcessId     = 0
+        StartedAt     = Get-Date
+        StartedAtMs   = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        MachineId     = ''
+        CredentialSha = ''
+        Enrolled      = $true
+        Stopped       = $false
+        Uninstalled   = $false
+        Method        = 'online-installer'
+    }
+    $identity = Get-ConfigIdentity $ctx.ConfigPath
+    Assert-NotNullOrEmpty $identity.MachineId 'online install persisted machineId'
+    Assert-True $identity.HasCredential 'online install persisted machine credential'
+    Assert-False $identity.HasEnrollmentToken 'online install removed single-use enrollment token from config'
+    Assert-ProtectedAcl -Path $ctx.ConfigPath -RequireInheritanceDisabled -Label 'online installed agent config'
+    $ctx.MachineId = $identity.MachineId
+    $ctx.CredentialSha = $identity.CredentialSha256
+    if (-not $script:CreatedMachineIds.Contains($ctx.MachineId)) { [void]$script:CreatedMachineIds.Add($ctx.MachineId) }
+    $script:ServiceCtx = $ctx
+    $registration = Assert-ServiceRegistration -Context $ctx
+    $cfg = Get-ConfigObject $ctx.ConfigPath
+    $expectedAgentUrl = $script:ServerBaseUrl
+    if (-not [string]::IsNullOrWhiteSpace($script:AgentBaseUrl)) { $expectedAgentUrl = $script:AgentBaseUrl }
+    Assert-Equal ([string](Get-PropertyValue $cfg 'serverUrl' '')) $expectedAgentUrl 'online installed config serverUrl matches -AgentUrl when supplied, otherwise -ServerUrl'
+    Assert-False ([bool](Get-PropertyValue $cfg 'allowInsecureTls' $false)) 'online installed config allowInsecureTls stays false'
+    $ctx.ProcessId = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    $procObj = Get-Process -Id $ctx.ProcessId -ErrorAction Stop
+    Assert-Equal ([int]$procObj.SessionId) 0 'RackonteAgent service runs in session 0 without an interactive login'
+    $doctor = Get-DoctorReport -Exe $ctx.BinaryPath -Config $ctx.ConfigPath
+    Assert-True ($null -ne $doctor.Report) ('online install doctor --json returned parseable JSON (exit ' + [string]$doctor.ExitCode + ')')
+    Assert-Equal ([bool](Get-PropertyValue $doctor.Report 'configValid' $false)) $true 'online doctor configValid'
+    $enrollment = Get-PropertyValue $doctor.Report 'enrollment' $null
+    Assert-Equal ([bool](Get-PropertyValue $enrollment 'enrolled' $false)) $true 'online doctor enrollment.enrolled'
+    Assert-Equal ([bool](Get-PropertyValue $enrollment 'credentialConfigured' $false)) $true 'online doctor credentialConfigured'
+    Assert-Equal ([bool](Get-PropertyValue $enrollment 'enrollmentTokenPending' $true)) $false 'online doctor enrollmentTokenPending'
+    $connectivity = Get-PropertyValue $doctor.Report 'connectivity' $null
+    Assert-Equal ([bool](Get-PropertyValue $connectivity 'reachable' $false)) $true ('online doctor connectivity reachable: ' + [string](Get-PropertyValue $connectivity 'error' ''))
+    Assert-Equal ([bool](Get-PropertyValue $connectivity 'tlsVerificationDisabled' $false)) $false 'online doctor TLS verification not disabled'
+    [void](Save-SanitizedText -Name 'doctor-online-install.json' -Text ($doctor.Report | ConvertTo-Json -Depth 10))
+    $core = Assert-ConnectivityAndTelemetryCore -Context $ctx
+    $caps = @(Get-PropertyValue $core.Detail 'capabilities' @())
+    foreach ($cap in @('platform.windows', 'commands', 'monitoring_config.v1', 'agent_update.v1', 'self-uninstall')) {
+        Assert-True ($caps -contains $cap) ('online install capabilities include ' + $cap + ' (' + ($caps -join ',') + ')')
+    }
+
+    # Verify the signed metadata endpoint directly against the downloaded artifact identity.
+    $metadataToken = Get-NextEnrollmentToken
+    $metadataRes = Invoke-TrustedHttpGet -Uri ($script:ServerBaseUrl + '/api/v1/agents/release-manifest?platform=windows&arch=amd64') -Headers @{ 'X-Rackonte-Enrollment-Token' = $metadataToken } -TimeoutSeconds 30
+    Assert-True $metadataRes.Success ('signed release metadata endpoint reachable (HTTP ' + [string]$metadataRes.StatusCode + ')')
+    Assert-Equal $metadataRes.StatusCode 200 'signed release metadata HTTP status'
+    $metadataJson = $null
+    try { $metadataJson = $metadataRes.Content | ConvertFrom-Json } catch { throw 'signed release metadata endpoint did not return JSON' }
+    Assert-True ($null -ne (Get-PropertyValue $metadataJson 'signature' $null)) 'signed release metadata includes a signature'
+    $releases = @(Get-PropertyValue $metadataJson 'releases' @())
+    Assert-True ($releases.Count -gt 0) 'signed release metadata includes releases'
+    $matched = $false
+    foreach ($entry in $releases) {
+        if ([string](Get-PropertyValue $entry 'platform' 'linux') -eq 'windows' -and [string](Get-PropertyValue $entry 'arch' '') -eq 'amd64' -and ([string](Get-PropertyValue $entry 'checksum' '')).ToLowerInvariant() -eq $script:ArtifactSha256) { $matched = $true }
+    }
+    Assert-True $matched 'signed release metadata checksum matches the installed artifact SHA-256'
+    [void](Save-SanitizedText -Name 'online-release-manifest.json' -Text $metadataRes.Content)
+
+    # 2. Re-running online with the already-used single-use token must fail clearly and leave the installation untouched.
+    $beforeUsed = Get-NativeInstallSnapshot
+    $tokenFileUsed = New-TempProtectedTokenFile -Token $token1
+    try {
+        $argsUsed = Get-OnlineInstallerArguments -Url $script:ServerBaseUrl -TokenFile $tokenFileUsed
+        $resUsed = Invoke-InstallerScript -Arguments $argsUsed -TimeoutSeconds 180 -ScriptPath $scriptPath
+        $outUsed = ($resUsed.StdOut + "`n" + $resUsed.StdErr)
+        [void](Save-SanitizedText -Name 'logs\online-install-used-token.txt' -Text ('exit=' + [string]$resUsed.ExitCode + "`n" + $outUsed))
+        Assert-True ($resUsed.ExitCode -ne 0) 'online reinstall with used enrollment token rejected'
+        Assert-Match $outUsed '(?i)(401|invalid|expired|already used|token)' 'used token rejection reports a clear error'
+        $afterUsed = Get-NativeInstallSnapshot
+        Assert-True $afterUsed.AgentServicePresent 'service still registered after used-token rejection'
+        Assert-Equal $afterUsed.AgentServiceStatus 'Running' 'service still running after used-token rejection'
+        Assert-Equal $afterUsed.BinarySha256 $beforeUsed.BinarySha256 'binary unchanged after used-token rejection'
+        Assert-Equal $afterUsed.MachineId $beforeUsed.MachineId 'machineId unchanged after used-token rejection'
+        Assert-Equal $afterUsed.CredentialSha256 $beforeUsed.CredentialSha256 'credential unchanged after used-token rejection'
+    } finally {
+        Remove-TempTokenFiles
+    }
+
+    # 3. Idempotent online reinstall with a fresh token preserves identity and does not duplicate the machine.
+    $freshToken = Get-NextEnrollmentToken
+    $freshTokenFile = New-TempProtectedTokenFile -Token $freshToken
+    try {
+        $args2 = Get-OnlineInstallerArguments -Url $script:ServerBaseUrl -TokenFile $freshTokenFile
+        $res2 = Invoke-InstallerScript -Arguments $args2 -TimeoutSeconds 300 -ScriptPath $scriptPath
+        $out2 = ($res2.StdOut + "`n" + $res2.StdErr)
+        [void](Save-SanitizedText -Name 'logs\online-install-reinstall.txt' -Text ('exit=' + [string]$res2.ExitCode + "`n" + $out2))
+        if ($res2.ExitCode -ne 0) {
+            $detail = $out2.Trim()
+            if ($detail.Length -gt 1200) { $detail = $detail.Substring($detail.Length - 1200) }
+            throw ('Online idempotent reinstall failed (exit ' + [string]$res2.ExitCode + '): ' + $detail)
+        }
+        Assert-Match $out2 '(?i)Existing enrolled configuration detected' 'online reinstall detected existing enrolled configuration'
+        Assert-Match $out2 '(?i)Verified signed release (metadata|manifest|catalog)' 'online reinstall verified signed metadata'
+        Assert-Match $out2 '(?i)Verified agent artifact SHA-256' 'online reinstall verified downloaded artifact'
+        Assert-True ($out2 -notmatch [regex]::Escape($freshToken)) 'online reinstall output did not leak the enrollment token value'
+        $ctx.ProcessId = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+        $ctx.StartedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        $registration2 = Assert-ServiceRegistration -Context $ctx
+        $after2 = Get-NativeInstallSnapshot
+        Assert-Equal $after2.BinarySha256 $script:ArtifactSha256 'online reinstall produced the signed artifact binary'
+        Assert-Equal $after2.MachineId $ctx.MachineId 'machineId preserved across online reinstall'
+        Assert-Equal $after2.CredentialSha256 $ctx.CredentialSha 'credential preserved across online reinstall'
+        Assert-ProtectedAcl -Path $ctx.ConfigPath -RequireInheritanceDisabled -Label 'agent config after online reinstall'
+        $identityAfter2 = Get-ConfigIdentity $ctx.ConfigPath
+        Assert-False $identityAfter2.HasEnrollmentToken 'no enrollment token stored after online reinstall'
+        $machineIdsAfter = @()
+        foreach ($m in @(Get-DevMachines)) { $machineIdsAfter += [string](Get-PropertyValue $m 'id' '') }
+        $expectedIds = @($machineIdsBefore + $ctx.MachineId | Sort-Object -Unique)
+        Assert-Equal (($machineIdsAfter | Sort-Object) -join ',') ($expectedIds -join ',') 'online install/reinstall created exactly one new machine identity'
+        $null = Wait-MachineOnline -Context $ctx
+        $null = Wait-FreshTelemetry -Context $ctx
+    } finally {
+        Remove-TempTokenFiles
+    }
+    return ('served /install.ps1 online signed install succeeded; account=' + $registration.AgentStartName + '; session=0; signed metadata/download verified; used token rejected without mutation; idempotent reinstall preserved machineId/credential without duplicate')
+}
+
+function Invoke-ServiceRemoteSelfUninstall {
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Require-DevApi
+    $ctx = Get-OrStartServiceAgent
+    $detail = Get-DevMachineDetail -MachineId $ctx.MachineId
+    $caps = @(Get-PropertyValue $detail 'capabilities' @())
+    Assert-True ($caps -contains 'commands') 'agent advertises commands capability for remote self-uninstall'
+    Assert-True ($caps -contains 'self-uninstall') ('agent advertises self-uninstall capability with helper operational (' + ($caps -join ',') + ')')
+    $binaryPath = $ctx.BinaryPath
+    $configPath = $ctx.ConfigPath
+    $dataDir = $ctx.DataDir
+    $installDir = $ctx.InstallDir
+    $identityBefore = Get-ConfigIdentity $configPath
+    $agentPidBefore = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    $helperPidBefore = Get-ServiceProcessId -ServiceName 'RackonteAgentUpdater'
+    [void](Enable-DevMachineManagement -MachineId $ctx.MachineId)
+    Write-HarnessLog 'INFO' ('Requesting remote self-uninstall via DELETE /api/v1/machines/' + $ctx.MachineId + ' (agent pid=' + [string]$agentPidBefore + ' helper pid=' + [string]$helperPidBefore + ')')
+    $res = Invoke-DevApi -Method Delete -Path ('/api/v1/machines/' + [System.Uri]::EscapeDataString($ctx.MachineId)) -Body @{} -TimeoutSeconds 60
+    $resultBody = $res.Body
+    [void](Save-SanitizedText -Name 'remote-self-uninstall-response.json' -Text ($resultBody | ConvertTo-Json -Depth 6))
+    Assert-True ([bool](Get-PropertyValue $resultBody 'removed' $false)) 'server reported machine removed after remote self-uninstall'
+    Assert-True ([bool](Get-PropertyValue $resultBody 'agentUninstalled' $false)) 'server reported agentUninstalled=true for remote self-uninstall'
+    Assert-False ([bool](Get-PropertyValue $resultBody 'localOnly' $true)) 'remote self-uninstall was not a local-only removal'
+    $gone = Get-DevMachineDetail -MachineId $ctx.MachineId -AllowMissing
+    Assert-True ($null -eq $gone) 'machine record removed from server after remote self-uninstall'
+
+    $deadline = (Get-Date).AddSeconds(45)
+    $cleanupComplete = $false
+    do {
+        $svcAgent = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+        $svcHelper = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+        if (($null -eq $svcAgent) -and ($null -eq $svcHelper) -and (-not (Test-Path -LiteralPath $binaryPath)) -and (-not (Test-Path -LiteralPath $configPath)) -and (-not (Test-Path -LiteralPath $dataDir))) {
+            $cleanupComplete = $true
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+
+    $residualFiles = @()
+    if (Test-Path -LiteralPath $installDir) {
+        $residualFiles = @(Get-ChildItem -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    $tempDirPath = [System.IO.Path]::GetTempPath()
+    $tempUninstallFiles = @(Get-ChildItem -LiteralPath $tempDirPath -Filter 'rackonte-remote-uninstall-*.exe' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $cleanupSnapshot = [ordered]@{
+        cleanupCompleteWithin45s = $cleanupComplete
+        agentServicePresent = ($null -ne (Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue))
+        helperServicePresent = ($null -ne (Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue))
+        binaryPresent = (Test-Path -LiteralPath $binaryPath)
+        configPresent = (Test-Path -LiteralPath $configPath)
+        dataDirPresent = (Test-Path -LiteralPath $dataDir)
+        installDirResidualFiles = @($residualFiles)
+        tempRemoteUninstallExeFiles = @($tempUninstallFiles)
+        agentPidBefore = $agentPidBefore
+        helperPidBefore = $helperPidBefore
+        machineId = [string]$identityBefore.MachineId
+    }
+    [void](Save-SanitizedText -Name 'remote-self-uninstall-state.json' -Text ($cleanupSnapshot | ConvertTo-Json -Depth 6))
+    Assert-True (-not $cleanupSnapshot.agentServicePresent) 'RackonteAgent service removed by remote self-uninstall'
+    Assert-True (-not $cleanupSnapshot.helperServicePresent) 'RackonteAgentUpdater service removed by remote self-uninstall'
+    Assert-True (-not $cleanupSnapshot.binaryPresent) ('installed agent binary removed immediately by remote self-uninstall without reboot; binary still present after 45s, residual install files=' + ($residualFiles -join '; ') + ' (if the helper scheduled deletion for reboot this is a product defect, not a pass)')
+    Assert-True (-not $cleanupSnapshot.configPresent) 'agent config purged by remote self-uninstall'
+    Assert-True (-not $cleanupSnapshot.dataDirPresent) 'agent data directory purged by remote self-uninstall'
+    if (-not $cleanupComplete) {
+        throw ('Remote self-uninstall cleanup did not complete within 45 seconds: ' + ($cleanupSnapshot | ConvertTo-Json -Compress))
+    }
+    $deadlineProc = (Get-Date).AddSeconds(20)
+    $lingering = @()
+    do {
+        $lingering = @()
+        try {
+            $allProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+            $tempNorm = $tempDirPath.TrimEnd('\').ToLowerInvariant()
+            $lingering = @($allProcs | Where-Object {
+                $name = [string]$_.Name
+                $exePath = [string]$_.ExecutablePath
+                $cmdLine = [string]$_.CommandLine
+                if ($_.ProcessId -eq $agentPidBefore -or $_.ProcessId -eq $helperPidBefore) { return $true }
+                if ($name -ieq 'monitoring-agent.exe' -and $exePath -like '*Rackonte\Agent*') { return $true }
+                if ($name -like 'rackonte-remote-uninstall-*.exe') { return $true }
+                if ($exePath -and $exePath.ToLowerInvariant().StartsWith($tempNorm) -and $exePath -like '*rackonte-remote-uninstall-*.exe') { return $true }
+                if ($cmdLine -match 'rackonte-remote-uninstall-[^\\/"'']+\.exe') { return $true }
+                return $false
+            })
+        } catch { }
+        if ($lingering.Count -eq 0) { break }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadlineProc)
+    Assert-True ($lingering.Count -eq 0) ('no lingering monitoring-agent.exe or TEMP\rackonte-remote-uninstall-*.exe helper processes after remote self-uninstall (' + (($lingering | ForEach-Object { [string]$_.Name + ':' + [string]$_.ProcessId }) -join ',') + ')')
+    $providerPresent = $true
+    try { $null = Get-WinEvent -ListProvider 'RackonteAgent' -ErrorAction Stop } catch { $providerPresent = $false }
+    if ($providerPresent) {
+        # Some Windows builds keep a manifest provider registration visible; record
+        # this as a non-fatal observation rather than a service/process leak.
+        Write-HarnessLog 'WARN' 'RackonteAgent Event Log provider entry still visible after remote self-uninstall'
+    }
+    if (Test-Path -LiteralPath $installDir) {
+        $remainingInstall = @(Get-ChildItem -LiteralPath $installDir -Force -ErrorAction SilentlyContinue)
+        if ($remainingInstall.Count -eq 0) {
+            Remove-Item -LiteralPath $installDir -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $ctx.Uninstalled = $true
+    $script:ServiceCtx = $ctx
+    $script:NativeInstallAttempted = $true
+    return ('remote self-uninstall through DELETE /api/v1/machines removed services, binary, config/data immediately (identity=' + [string]$identityBefore.MachineId + '); no lingering processes; eventProviderVisible=' + [string]$providerPresent)
+}
+
+function Reset-NativeInstallForScenario {
+    param([string]$Reason = 'scenario reset')
+    $installed = Join-Path $script:ProductInstallDir 'monitoring-agent.exe'
+    $trustedKeyPath = Join-Path $script:ProductInstallDir 'trusted-release-keys.pem'
+    if (Test-Path -LiteralPath $trustedKeyPath -PathType Leaf) {
+        try {
+            $keyText = [System.IO.File]::ReadAllText($trustedKeyPath)
+            if (-not [string]::IsNullOrWhiteSpace($keyText)) {
+                $secretsDir = Join-Path $script:TestRoot 'secrets'
+                Ensure-ProtectedDirectory $secretsDir
+                $backupKeyPath = Join-Path $secretsDir 'preserved-trusted-release-keys.pem'
+                Write-ProtectedTextFile -Path $backupKeyPath -Content $keyText
+                $script:PreservedReleaseKeyPath = $backupKeyPath
+            }
+        } catch {
+            Write-HarnessLog 'WARN' ('Could not preserve trusted-release-keys.pem before reset: ' + $_.Exception.Message)
+        }
+    }
+    $svcA = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+    $svcH = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+    if ($null -ne $svcA -or $null -ne $svcH -or (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $script:ProductConfigPath)) {
+        if (Test-Path -LiteralPath $installed) {
+            try { $null = Invoke-AgentCommand -Exe $installed -Config $script:ProductConfigPath -CommandArgs @('service', 'uninstall', '--purge') -TimeoutSeconds 120 } catch { }
+        } else {
+            try { $null = Invoke-AgentCommand -Exe $ArtifactPath -Config $script:ProductConfigPath -CommandArgs @('service', 'uninstall', '--purge') -TimeoutSeconds 120 } catch { }
+        }
+        $deadline = (Get-Date).AddSeconds(35)
+        do {
+            $a = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
+            $h = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+            if ($null -eq $a -and $null -eq $h -and -not (Test-Path -LiteralPath $installed) -and -not (Test-Path -LiteralPath $script:ProductConfigPath) -and -not (Test-Path -LiteralPath $script:ProductDataDir)) { break }
+            Start-Sleep -Milliseconds 500
+        } while ((Get-Date) -lt $deadline)
+    }
+    Remove-HarnessCreatedNativeResources -Reason $Reason
+    $script:ServiceCtx = $null
+}
+
+function Install-NativeArtifactFresh {
+    param([string]$ArtifactFile, [string]$ArtifactSha, [string]$Label)
+    if (-not $script:InstallerFile) { throw ('Scenario ' + $Label + ' requires -InstallerPath or the repository installer') }
+    Reset-NativeInstallForScenario -Reason ('before ' + $Label)
+    Assert-NativeDefaultsSafe
+    $token = Get-NextEnrollmentToken
+    $tokenFile = New-TempProtectedTokenFile -Token $token
+    try {
+        $args = Add-InstallerCommonArguments -Arguments @(
+            '-ServerUrl', (Format-InstallerArgument $script:ServerBaseUrl),
+            '-ArtifactPath', (Format-InstallerArgument $ArtifactFile),
+            '-ArtifactSha256', (Format-InstallerArgument $ArtifactSha),
+            '-EnrollmentTokenFile', (Format-InstallerArgument $tokenFile)
+        )
+        Write-HarnessLog 'INFO' ('Installing native Windows service for ' + $Label + ' (offline artifact verified by SHA-256)')
+        $res = Invoke-InstallerScript -Arguments $args -TimeoutSeconds 300
+        if ($res.ExitCode -ne 0) {
+            $detail = ($res.StdErr + ' ' + $res.StdOut).Trim()
+            if ($detail.Length -gt 1200) { $detail = $detail.Substring($detail.Length - 1200) }
+            throw ('Installer failed for ' + $Label + ' (exit ' + [string]$res.ExitCode + '): ' + $detail)
+        }
+    } finally {
+        Remove-TempTokenFiles
+    }
+    $script:NativeInstallAttempted = $true
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    $ctx = [pscustomobject]@{
+        Mode          = 'service'
+        Root          = $script:ProductDataDir
+        InstallDir    = $script:ProductInstallDir
+        DataDir       = $script:ProductDataDir
+        ConfigPath    = $script:ProductConfigPath
+        BinaryPath    = (Join-Path $script:ProductInstallDir 'monitoring-agent.exe')
+        StdoutPath    = ''
+        StderrPath    = ''
+        ProcessId     = (Get-ServiceProcessId -ServiceName 'RackonteAgent')
+        StartedAt     = Get-Date
+        StartedAtMs   = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+        MachineId     = ''
+        CredentialSha = ''
+        Enrolled      = $true
+        Stopped       = $false
+        Uninstalled   = $false
+        Method        = ('installer-' + $Label)
+    }
+    $identity = Get-ConfigIdentity $ctx.ConfigPath
+    Assert-NotNullOrEmpty $identity.MachineId 'machineId after fresh native install'
+    $ctx.MachineId = $identity.MachineId
+    $ctx.CredentialSha = $identity.CredentialSha256
+    if (-not $script:CreatedMachineIds.Contains($ctx.MachineId)) { [void]$script:CreatedMachineIds.Add($ctx.MachineId) }
+    $script:ServiceCtx = $ctx
+    $null = Assert-ServiceRegistration -Context $ctx -ExpectedBinarySha256 $ArtifactSha
+    $null = Wait-MachineOnline -Context $ctx
+    $null = Wait-FreshTelemetry -Context $ctx
+    return $ctx
+}
+
+function Get-DevAgentReleaseByVersion {
+    param([string]$Version, [string]$Platform = 'windows', [string]$Arch = 'amd64')
+    $res = Invoke-DevApi -Method Get -Path '/api/v1/agent-releases' -TimeoutSeconds 30
+    $items = @()
+    if ($res.Body -is [array]) { $items = @($res.Body) }
+    else {
+        $nested = Get-PropertyValue $res.Body 'releases' $null
+        if ($null -ne $nested) { $items = @($nested) }
+        elseif ($null -ne $res.Body) { $items = @($res.Body) }
+    }
+    foreach ($r in $items) {
+        $v = [string](Get-PropertyValue $r 'version' '')
+        $p = [string](Get-PropertyValue $r 'platform' 'linux')
+        $a = [string](Get-PropertyValue $r 'arch' '')
+        if ($v -eq $Version -and $p -eq $Platform -and $a -eq $Arch) { return $r }
+    }
+    return $null
+}
+
+function Enable-DevMachineManagement {
+    param([string]$MachineId)
+    try {
+        $res = Invoke-DevApi -Method Patch -Path ('/api/v1/machines/' + [System.Uri]::EscapeDataString($MachineId) + '/management') -Body @{ enabled = $true } -TimeoutSeconds 30
+        return $res.Body
+    } catch {
+        throw ('Unable to enable machine management for server-authorized agent update (development server must run with OPERATING_MODE=managed or provisioning and administration enabled): ' + (Protect-Text $_.Exception.Message))
+    }
+}
+
+function Wait-DevAgentUpdateJob {
+    param([string]$JobId, [int]$TimeoutSeconds = 240)
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $last = $null
+    do {
+        $res = Invoke-DevApi -Method Get -Path ('/api/v1/software-updates/agent-updates/jobs/' + [System.Uri]::EscapeDataString($JobId)) -TimeoutSeconds 30
+        $last = $res.Body
+        $state = [string](Get-PropertyValue $last 'state' '')
+        if (@('completed', 'failed', 'rolled_back') -contains $state) { return $last }
+        Start-Sleep -Milliseconds 1000
+    } while ((Get-Date) -lt $deadline)
+    $summary = ''
+    if ($null -ne $last) { $summary = ($last | ConvertTo-Json -Depth 8 -Compress); if ($summary.Length -gt 800) { $summary = $summary.Substring(0, 800) } }
+    throw ('Timed out after ' + [string]$TimeoutSeconds + 's waiting for server-authorized agent update job ' + $JobId + ' terminal state: ' + $summary)
+}
+
+function Invoke-ServiceServerUpdateRollback {
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Assert-NativeDefaultsSafe
+    Require-DevApi
+    if (-not $script:InstallerFile) { throw 'ServiceServerUpdateRollback requires -InstallerPath (or repository installer copy)' }
+    if ([string]::IsNullOrWhiteSpace($PreviousArtifactPath)) {
+        throw 'ServiceServerUpdateRollback requires -PreviousArtifactPath pointing to an older enrolled Windows build (for example 0.7.99) and server signed releases for both previous and target versions.'
+    }
+    if ($script:PreviousArtifactVersion -eq $script:ArtifactVersion) {
+        throw 'PreviousArtifactPath version equals current ArtifactPath version; a newer target build is required for server-authorized update testing.'
+    }
+    $prevVersion = [string]$script:PreviousArtifactVersion
+    $targetVersion = [string]$script:ArtifactVersion
+    $prevSha = Get-FileSha256Hex $PreviousArtifactPath
+    $targetSha = [string]$script:ArtifactSha256
+    $targetRelease = Get-DevAgentReleaseByVersion -Version $targetVersion
+    $prevRelease = Get-DevAgentReleaseByVersion -Version $prevVersion
+    if ($null -eq $targetRelease) { throw ('Server release inventory has no approved Windows/amd64 release ' + $targetVersion + '; publish signed dev Windows release metadata/artifacts on the development server first') }
+    if ($null -eq $prevRelease) { throw ('Server release inventory has no approved Windows/amd64 release ' + $prevVersion + '; include both releases in signed dev metadata/artifacts for rollback testing') }
+
+    Write-HarnessLog 'INFO' ('Server update/rollback test: installing previous build ' + $prevVersion + ' then server-authorized update to ' + $targetVersion)
+    $ctx = Install-NativeArtifactFresh -ArtifactFile $PreviousArtifactPath -ArtifactSha $prevSha -Label 'server-update-previous'
+    $installedBinary = $ctx.BinaryPath
+    $prevInstalledHash = Get-FileSha256Hex $installedBinary
+    Assert-Equal $prevInstalledHash $prevSha 'previous build installed binary hash'
+    $verPrev = Invoke-ProcessCapture -FilePath $installedBinary -ArgumentList @('--version') -TimeoutSeconds 20
+    Assert-Match $verPrev.StdOut ([regex]::Escape($prevVersion)) 'previous build version installed'
+    $identityBefore = Get-ConfigIdentity $ctx.ConfigPath
+    $detailBefore = Wait-MachineOnline -Context $ctx
+    $caps = @(Get-PropertyValue $detailBefore 'capabilities' @())
+    Assert-True ($caps -contains 'agent_update.v1') ('previous build advertises agent_update.v1 (' + ($caps -join ',') + ')')
+    Assert-True ($caps -contains 'commands') 'previous build advertises commands'
+    [void](Enable-DevMachineManagement -MachineId $ctx.MachineId)
+
+    # 1. Server-authorized signed update
+    $updateJobRes = Invoke-DevApi -Method Post -Path '/api/v1/software-updates/agent-updates/jobs' -Body @{ machineId = $ctx.MachineId; operation = 'update'; version = $targetVersion } -TimeoutSeconds 30
+    $updateJobId = [string](Get-PropertyValue $updateJobRes.Body 'id' '')
+    Assert-NotNullOrEmpty $updateJobId 'server update job id'
+    Write-HarnessLog 'INFO' ('Enqueued server-authorized agent update job ' + $updateJobId + ' -> ' + $targetVersion)
+    $updateJob = Wait-DevAgentUpdateJob -JobId $updateJobId -TimeoutSeconds 240
+    [void](Save-SanitizedText -Name 'logs\server-update-job.json' -Text ($updateJob | ConvertTo-Json -Depth 12))
+    $updateState = [string](Get-PropertyValue $updateJob 'state' '')
+    Assert-Equal $updateState 'completed' ('server-authorized update job completed (detail=' + [string](Get-PropertyValue $updateJob 'detail' '') + ')')
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    $installedHashAfterUpdate = Get-FileSha256Hex $installedBinary
+    Assert-Equal $installedHashAfterUpdate $targetSha 'server-authorized update installed the signed target artifact'
+    $verUpdated = Invoke-ProcessCapture -FilePath $installedBinary -ArgumentList @('--version') -TimeoutSeconds 20
+    Assert-Match $verUpdated.StdOut ([regex]::Escape($targetVersion)) 'updated binary reports target version'
+    $identityAfterUpdate = Get-ConfigIdentity $ctx.ConfigPath
+    Assert-Equal $identityAfterUpdate.MachineId $identityBefore.MachineId 'machineId preserved across server-authorized update'
+    Assert-Equal $identityAfterUpdate.CredentialSha256 $identityBefore.CredentialSha256 'credential preserved across server-authorized update'
+    Assert-False $identityAfterUpdate.HasEnrollmentToken 'no enrollment token stored after server-authorized update'
+    Assert-ProtectedAcl -Path $ctx.ConfigPath -RequireInheritanceDisabled -Label 'agent config after server-authorized update'
+    $ctx.ProcessId = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    $ctx.StartedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $null = Wait-MachineOnline -Context $ctx
+    $null = Wait-FreshTelemetry -Context $ctx
+    $detailAfterUpdate = Wait-MachineOnline -Context $ctx
+    Assert-Equal ([string](Get-PropertyValue $detailAfterUpdate 'agentVersion' '')) $targetVersion 'server observed updated agent version'
+    Assert-Equal ([string](Get-PropertyValue $detailAfterUpdate 'agentPreviousVersion' $prevVersion)) $prevVersion 'server retained previous version for rollback'
+    Assert-ServiceRegistration -Context $ctx | Out-Null
+
+    # 2. Explicit server-authorized rollback using the retained previous release
+    $rollbackJobRes = Invoke-DevApi -Method Post -Path '/api/v1/software-updates/agent-updates/rollback' -Body @{ machineId = $ctx.MachineId; version = $prevVersion; rollbackVersion = $targetVersion } -TimeoutSeconds 30
+    $rollbackJobId = [string](Get-PropertyValue $rollbackJobRes.Body 'id' '')
+    Assert-NotNullOrEmpty $rollbackJobId 'server rollback job id'
+    Write-HarnessLog 'INFO' ('Enqueued explicit server-authorized agent rollback job ' + $rollbackJobId + ' -> ' + $prevVersion)
+    $rollbackJob = Wait-DevAgentUpdateJob -JobId $rollbackJobId -TimeoutSeconds 240
+    [void](Save-SanitizedText -Name 'logs\server-rollback-job.json' -Text ($rollbackJob | ConvertTo-Json -Depth 12))
+    $rollbackState = [string](Get-PropertyValue $rollbackJob 'state' '')
+    Assert-Equal $rollbackState 'rolled_back' ('explicit server-authorized rollback job reached rolled_back (detail=' + [string](Get-PropertyValue $rollbackJob 'detail' '') + ')')
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    $installedHashAfterRollback = Get-FileSha256Hex $installedBinary
+    Assert-Equal $installedHashAfterRollback $prevSha 'explicit rollback restored retained previous binary'
+    $verRolled = Invoke-ProcessCapture -FilePath $installedBinary -ArgumentList @('--version') -TimeoutSeconds 20
+    Assert-Match $verRolled.StdOut ([regex]::Escape($prevVersion)) 'rolled back binary reports previous version'
+    $identityAfterRollback = Get-ConfigIdentity $ctx.ConfigPath
+    Assert-Equal $identityAfterRollback.MachineId $identityBefore.MachineId 'machineId preserved across explicit rollback'
+    Assert-Equal $identityAfterRollback.CredentialSha256 $identityBefore.CredentialSha256 'credential preserved across explicit rollback'
+    Assert-False $identityAfterRollback.HasEnrollmentToken 'no enrollment token stored after explicit rollback'
+    Assert-ProtectedAcl -Path $ctx.ConfigPath -RequireInheritanceDisabled -Label 'agent config after explicit rollback'
+    $ctx.ProcessId = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    $ctx.StartedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $null = Wait-MachineOnline -Context $ctx
+    $null = Wait-FreshTelemetry -Context $ctx
+    $detailAfterRollback = Wait-MachineOnline -Context $ctx
+    Assert-Equal ([string](Get-PropertyValue $detailAfterRollback 'agentVersion' '')) $prevVersion 'server observed rolled-back agent version'
+    Assert-ServiceRegistration -Context $ctx -ExpectedBinarySha256 $prevSha | Out-Null
+    $script:ServiceCtx = $ctx
+    return ('server-authorized update ' + $prevVersion + ' -> ' + $targetVersion + ' completed (job ' + $updateJobId + ') and explicit rollback -> ' + $prevVersion + ' reached rolled_back (job ' + $rollbackJobId + '); binaries/hash, virtual service account, protected config and identity preserved; fresh telemetry verified')
+}
+
+function Invoke-ServiceServerUpdateFailedRecovery {
+    $block = Get-NativeServiceBlockReason
+    if ($block -ne '') { Throw-Skip $block }
+    Assert-NativeDefaultsSafe
+    Require-DevApi
+    if (-not $script:InstallerFile) { throw 'ServiceServerUpdateFailedRecovery requires -InstallerPath (or repository installer copy)' }
+    if ([string]::IsNullOrWhiteSpace($FailedUpdateVersion)) {
+        throw 'ServiceServerUpdateFailedRecovery requires -FailedUpdateVersion pointing to a signed server release whose executable fails startup/verification (for example 0.8.1).'
+    }
+    $failedVersion = [string]$FailedUpdateVersion
+    if ($failedVersion -eq $script:ArtifactVersion) {
+        throw 'FailedUpdateVersion must differ from the installed ArtifactPath version for failed-update recovery testing.'
+    }
+    $failedRelease = Get-DevAgentReleaseByVersion -Version $failedVersion
+    if ($null -eq $failedRelease) { throw ('Server release inventory has no approved Windows/amd64 release ' + $failedVersion + ' for failed-update recovery testing') }
+    $baselineSha = [string]$script:ArtifactSha256
+    $baselineVersion = [string]$script:ArtifactVersion
+    $ctx = Install-NativeArtifactFresh -ArtifactFile $ArtifactPath -ArtifactSha $baselineSha -Label 'failed-update-baseline'
+    $installedBinary = $ctx.BinaryPath
+    Assert-Equal (Get-FileSha256Hex $installedBinary) $baselineSha 'baseline current binary installed'
+    $identityBefore = Get-ConfigIdentity $ctx.ConfigPath
+    $detailBefore = Wait-MachineOnline -Context $ctx
+    $caps = @(Get-PropertyValue $detailBefore 'capabilities' @())
+    Assert-True ($caps -contains 'agent_update.v1') 'baseline build advertises agent_update.v1'
+    [void](Enable-DevMachineManagement -MachineId $ctx.MachineId)
+    Write-HarnessLog 'INFO' ('Enqueueing server-authorized failed-update recovery job for version ' + $failedVersion + ' on top of ' + $baselineVersion)
+    $jobRes = Invoke-DevApi -Method Post -Path '/api/v1/software-updates/agent-updates/jobs' -Body @{ machineId = $ctx.MachineId; operation = 'update'; version = $failedVersion } -TimeoutSeconds 30
+    $jobId = [string](Get-PropertyValue $jobRes.Body 'id' '')
+    Assert-NotNullOrEmpty $jobId 'failed-update recovery job id'
+    $stateFilePath = Join-Path (Join-Path $script:ProductDataDir 'state') 'update-state.json'
+    $observedJobStates = @()
+    $observedDurableStates = @()
+    $job = $null
+    $deadline = (Get-Date).AddSeconds(240)
+    do {
+        $jobPoll = Invoke-DevApi -Method Get -Path ('/api/v1/software-updates/agent-updates/jobs/' + [System.Uri]::EscapeDataString($jobId)) -TimeoutSeconds 30
+        $job = $jobPoll.Body
+        $jobStateNow = [string](Get-PropertyValue $job 'state' '')
+        if ($jobStateNow -and ($observedJobStates -notcontains $jobStateNow)) { $observedJobStates += $jobStateNow }
+        if (Test-Path -LiteralPath $stateFilePath -PathType Leaf) {
+            try {
+                $durableNow = [System.IO.File]::ReadAllText($stateFilePath) | ConvertFrom-Json
+                if ([string](Get-PropertyValue $durableNow 'requestId' '') -eq $jobId) {
+                    $durableStateNow = [string](Get-PropertyValue $durableNow 'state' '')
+                    if ($durableStateNow -and ($observedDurableStates -notcontains $durableStateNow)) { $observedDurableStates += $durableStateNow }
+                }
+            } catch { }
+        }
+        if (@('completed', 'failed', 'rolled_back') -contains $jobStateNow) { break }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $deadline)
+    $state = ''
+    if ($null -ne $job) { $state = [string](Get-PropertyValue $job 'state' '') }
+    if (@('completed', 'failed', 'rolled_back') -notcontains $state) {
+        throw ('Timed out waiting for failed-update recovery job ' + $jobId + ' terminal state (last=' + $state + ', observed job states=' + ($observedJobStates -join ',') + ', observed durable states=' + ($observedDurableStates -join ',') + ')')
+    }
+    [void](Save-SanitizedText -Name 'logs\server-failed-update-job.json' -Text ($job | ConvertTo-Json -Depth 12))
+    $jobDetail = [string](Get-PropertyValue $job 'detail' '')
+    Assert-True (@('rolled_back', 'failed') -contains $state) ('failed-update recovery job ended in rolled_back or failed (got ' + $state + ', detail=' + $jobDetail + ')')
+    Assert-True ($observedDurableStates -contains 'rolling_back') ('helper durable state proves rollback was executed for failed update (observed durable states: ' + ($observedDurableStates -join ',') + ')')
+    $installAttempted = $false
+    foreach ($st in @('verifying', 'installing', 'restarting')) {
+        if ($observedDurableStates -contains $st) { $installAttempted = $true }
+    }
+    Assert-True $installAttempted ('helper durable state proves target version was actually staged/installed/restarted before rollback, not rejected pre-install (observed durable states: ' + ($observedDurableStates -join ',') + ')')
+    Assert-True (Test-Path -LiteralPath $stateFilePath -PathType Leaf) 'helper durable update-state.json persisted after failed update recovery'
+    $durableFinal = $null
+    try { $durableFinal = [System.IO.File]::ReadAllText($stateFilePath) | ConvertFrom-Json } catch { }
+    Assert-True ($null -ne $durableFinal) 'helper durable update-state.json is parseable JSON'
+    Assert-Equal ([string](Get-PropertyValue $durableFinal 'requestId' '')) $jobId 'durable update state requestId matches server job'
+    Assert-Equal ([string](Get-PropertyValue $durableFinal 'version' '')) $failedVersion 'durable update state proves failed target version was attempted'
+    Assert-Equal ([string](Get-PropertyValue $durableFinal 'previousVersion' '')) $baselineVersion 'durable update state records baseline previousVersion'
+    Assert-True ([bool](Get-PropertyValue $durableFinal 'rollbackAttempted' $false)) 'durable update state rolled back failed update (rollbackAttempted=true)'
+    $durableFinalState = [string](Get-PropertyValue $durableFinal 'state' '')
+    Assert-True (@('rolled_back', 'failed') -contains $durableFinalState) ('durable update state final state is rolled_back/failed after attempted rollback (got ' + $durableFinalState + ')')
+    if ($durableFinalState -eq 'failed') {
+        $durableDetailText = [string](Get-PropertyValue $durableFinal 'detail' '')
+        Assert-Match ($jobDetail + ' ' + $durableDetailText) '(?i)(rollback|restor)' 'failed durable state reports rollback/recovery semantics'
+    }
+    [void](Save-SanitizedText -Name 'logs\server-failed-update-durable-state.json' -Text ($durableFinal | ConvertTo-Json -Depth 12))
+    [void](Save-SanitizedText -Name 'logs\server-failed-update-observed-states.txt' -Text ('jobStates=' + ($observedJobStates -join ',') + "`ndurableStates=" + ($observedDurableStates -join ',') + "`n"))
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    Assert-Equal (Get-FileSha256Hex $installedBinary) $baselineSha 'failed update automatically restored verified baseline binary'
+    $verRestored = Invoke-ProcessCapture -FilePath $installedBinary -ArgumentList @('--version') -TimeoutSeconds 20
+    Assert-Match $verRestored.StdOut ([regex]::Escape($baselineVersion)) 'restored binary reports baseline version'
+    $identityAfter = Get-ConfigIdentity $ctx.ConfigPath
+    Assert-Equal $identityAfter.MachineId $identityBefore.MachineId 'machineId preserved across failed update auto-recovery'
+    Assert-Equal $identityAfter.CredentialSha256 $identityBefore.CredentialSha256 'credential preserved across failed update auto-recovery'
+    Assert-False $identityAfter.HasEnrollmentToken 'no enrollment token stored after failed update recovery'
+    Assert-ProtectedAcl -Path $ctx.ConfigPath -RequireInheritanceDisabled -Label 'agent config after failed update recovery'
+    $stablePid = Get-ServiceProcessId -ServiceName 'RackonteAgent'
+    $ctx.ProcessId = $stablePid
+    $ctx.StartedAtMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    Start-Sleep -Seconds 3
+    $null = Wait-ServiceRunning -Name 'RackonteAgent'
+    $null = Wait-ServiceRunning -Name 'RackonteAgentUpdater'
+    Assert-Equal ([int](Get-ServiceProcessId -ServiceName 'RackonteAgent')) $stablePid 'agent service stayed stable after automatic rollback (no rollback loop)'
+    $null = Wait-MachineOnline -Context $ctx
+    $null = Wait-FreshTelemetry -Context $ctx
+    $detailAfter = Wait-MachineOnline -Context $ctx
+    Assert-Equal ([string](Get-PropertyValue $detailAfter 'agentVersion' '')) $baselineVersion 'server observed restored baseline version after failed update'
+    Assert-ServiceRegistration -Context $ctx | Out-Null
+    $script:ServiceCtx = $ctx
+    return ('server-authorized update to failing release ' + $failedVersion + ' attempted install/restart (durable states ' + ($observedDurableStates -join ',') + ') then ended in state ' + $state + ' with verified auto-rollback to ' + $baselineVersion + ' (binary hash restored, service stable without rollback loop, identity preserved, fresh telemetry verified; detail=' + $jobDetail + ')')
+}
+
+# ---------------------------------------------------------------------------
 # Performance soak
 # ---------------------------------------------------------------------------
 function Get-LogDirectoryStats {
@@ -2823,14 +4129,74 @@ function Get-LogDirectoryStats {
     return [pscustomobject]@{ Bytes = $total; FileCount = $files.Count }
 }
 
-function Get-NetworkTotalBytes {
-    $total = [int64]0
+function Get-NetworkTotals {
+    $rx = [int64]0
+    $tx = [int64]0
     try {
         foreach ($nic in @(Get-NetAdapterStatistics -ErrorAction Stop)) {
-            $total += [int64]$nic.ReceivedBytes + [int64]$nic.SentBytes
+            $rx += [int64]$nic.ReceivedBytes
+            $tx += [int64]$nic.SentBytes
         }
     } catch { }
-    return $total
+    return [pscustomobject]@{ RxBytes = $rx; TxBytes = $tx; TotalBytes = ($rx + $tx) }
+}
+
+function Get-MetricStats {
+    param($Values, [int]$Digits = 2, $StartValue = $null, $EndValue = $null)
+    $arr = @()
+    foreach ($v in @($Values)) {
+        if ($null -ne $v) { $arr += [double]$v }
+    }
+    if ($arr.Count -eq 0) {
+        return [ordered]@{
+            count       = 0
+            min         = $null
+            avg         = $null
+            median      = $null
+            p95         = $null
+            max         = $null
+            start       = $StartValue
+            end         = $EndValue
+            p95Method   = 'nearest-rank'
+        }
+    }
+    $sorted = @($arr | Sort-Object)
+    $sum = 0.0
+    foreach ($x in $arr) { $sum += $x }
+    $mid = [int][Math]::Floor($sorted.Count / 2)
+    $median = 0.0
+    if (($sorted.Count % 2) -eq 1) { $median = [double]$sorted[$mid] }
+    else { $median = ([double]$sorted[$mid - 1] + [double]$sorted[$mid]) / 2.0 }
+    $rank = [int][Math]::Ceiling(0.95 * $sorted.Count)
+    $idx = $rank - 1
+    if ($idx -lt 0) { $idx = 0 }
+    if ($idx -ge $sorted.Count) { $idx = $sorted.Count - 1 }
+    return [ordered]@{
+        count     = $arr.Count
+        min       = [Math]::Round([double]$sorted[0], $Digits)
+        avg       = [Math]::Round($sum / $arr.Count, $Digits)
+        median    = [Math]::Round($median, $Digits)
+        p95       = [Math]::Round([double]$sorted[$idx], $Digits)
+        max       = [Math]::Round([double]$sorted[$sorted.Count - 1], $Digits)
+        start     = $StartValue
+        end       = $EndValue
+        p95Method = 'nearest-rank'
+    }
+}
+
+function Get-UpdaterProcessMetrics {
+    $helperPid = Get-ServiceProcessId -ServiceName 'RackonteAgentUpdater'
+    if ($helperPid -le 0) { return $null }
+    $proc = Get-Process -Id $helperPid -ErrorAction SilentlyContinue
+    if ($null -eq $proc) { return $null }
+    return [pscustomobject]@{
+        Pid          = $helperPid
+        CpuTotalSec  = [double]$proc.CPU
+        WorkingSetMB = [Math]::Round($proc.WorkingSet64 / 1MB, 2)
+        PrivateMB    = [Math]::Round($proc.PrivateMemorySize64 / 1MB, 2)
+        Handles      = [int]$proc.HandleCount
+        Threads      = [int]$proc.Threads.Count
+    }
 }
 
 function Get-AgentProcessMetrics {
@@ -2848,25 +4214,284 @@ function Get-AgentProcessMetrics {
     $childNames = @()
     foreach ($c in $children) { $childNames += [string]$c.Name }
     $logStats = Get-LogDirectoryStats -Context $Context
-    return [pscustomobject]@{
-        Timestamp    = (Get-Date).ToString('o')
-        Pid          = $agentPid
-        CpuTotalSec  = [double]$proc.CPU
-        WorkingSetMB = [Math]::Round($proc.WorkingSet64 / 1MB, 2)
-        PrivateMB    = [Math]::Round($proc.PrivateMemorySize64 / 1MB, 2)
-        Handles      = [int]$proc.HandleCount
-        Threads      = [int]$proc.Threads.Count
-        LogBytes     = [int64]$logStats.Bytes
-        LogFiles     = [int]$logStats.FileCount
-        NetBytes     = (Get-NetworkTotalBytes)
-        ChildCount   = [int]$childNames.Count
-        ChildNames   = ($childNames -join ',')
+    $network = Get-NetworkTotals
+    $updater = $null
+    if ($Context.Mode -eq 'service') { $updater = Get-UpdaterProcessMetrics }
+    $updaterPid = 0
+    $updaterCpu = [double]0
+    $updaterWs = [double]0
+    $updaterPrivate = [double]0
+    $updaterHandles = 0
+    $updaterThreads = 0
+    if ($null -ne $updater) {
+        $updaterPid = [int]$updater.Pid
+        $updaterCpu = [double]$updater.CpuTotalSec
+        $updaterWs = [double]$updater.WorkingSetMB
+        $updaterPrivate = [double]$updater.PrivateMB
+        $updaterHandles = [int]$updater.Handles
+        $updaterThreads = [int]$updater.Threads
     }
+    return [pscustomobject]@{
+        Timestamp        = (Get-Date).ToString('o')
+        Pid              = $agentPid
+        CpuTotalSec      = [double]$proc.CPU
+        WorkingSetMB     = [Math]::Round($proc.WorkingSet64 / 1MB, 2)
+        PrivateMB        = [Math]::Round($proc.PrivateMemorySize64 / 1MB, 2)
+        Handles          = [int]$proc.HandleCount
+        Threads          = [int]$proc.Threads.Count
+        LogBytes         = [int64]$logStats.Bytes
+        LogFiles         = [int]$logStats.FileCount
+        NetBytes         = [int64]$network.TotalBytes
+        NetRxBytes       = [int64]$network.RxBytes
+        NetTxBytes       = [int64]$network.TxBytes
+        ChildCount       = [int]$childNames.Count
+        ChildNames       = ($childNames -join ',')
+        UpdaterPid       = $updaterPid
+        UpdaterCpuTotalSec = $updaterCpu
+        UpdaterWorkingSetMB = $updaterWs
+        UpdaterPrivateMB = $updaterPrivate
+        UpdaterHandles   = $updaterHandles
+        UpdaterThreads   = $updaterThreads
+    }
+}
+
+function Get-ActiveLogReconnectInfo {
+    param($Context, [int64]$ActiveLogOffsetStart)
+    $text = ''
+    $rotated = $false
+    if ($Context.Mode -eq 'foreground') {
+        foreach ($p in @($Context.StdoutPath, $Context.StderrPath)) {
+            if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+                try {
+                    $fs = [System.IO.File]::Open($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                    try {
+                        $reader = New-Object System.IO.StreamReader($fs)
+                        $text += $reader.ReadToEnd() + "`n"
+                    } finally { $fs.Dispose() }
+                } catch { }
+            }
+        }
+    } else {
+        $logPath = Join-Path (Join-Path $script:ProductDataDir 'logs') 'agent.log'
+        if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            try {
+                $fs = [System.IO.File]::Open($logPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                try {
+                    if ($fs.Length -lt $ActiveLogOffsetStart) {
+                        $rotated = $true
+                        [void]$fs.Seek(0, [System.IO.SeekOrigin]::Begin)
+                    } elseif ($ActiveLogOffsetStart -gt 0) {
+                        [void]$fs.Seek($ActiveLogOffsetStart, [System.IO.SeekOrigin]::Begin)
+                    }
+                    $reader = New-Object System.IO.StreamReader($fs)
+                    $text = $reader.ReadToEnd()
+                } finally { $fs.Dispose() }
+            } catch { }
+        }
+    }
+    $count = 0
+    $samples = @()
+    foreach ($line in ($text -split "`r?`n")) {
+        if ($line -match '"(message|msg)"\s*:\s*"(reconnect scheduled|websocket connection failed|connection closed[^"]*)"') {
+            $count++
+            if ($samples.Count -lt 5) { $samples += $line }
+        }
+    }
+    return [pscustomobject]@{ Count = $count; Rotated = $rotated; Samples = $samples }
+}
+
+function Get-SoakCollectorSnapshot {
+    param([string]$MachineId)
+    $map = @{}
+    try {
+        $cfg = Get-DevMachineConfiguration -MachineId $MachineId
+        $reported = Get-PropertyValue $cfg 'reported' $null
+        foreach ($c in @(Get-PropertyValue $reported 'collectors' @())) {
+            $key = [string](Get-PropertyValue $c 'key' '')
+            if (-not $key) { continue }
+            $map[$key] = [pscustomobject]@{
+                Key           = $key
+                Supported     = [bool](Get-PropertyValue $c 'supported' $true)
+                Available     = [bool](Get-PropertyValue $c 'available' $false)
+                Reason        = [string](Get-PropertyValue $c 'reason' '')
+                LastSuccessAt = [int64](Get-PropertyValue $c 'lastSuccessAt' 0)
+                LastErrorAt   = [int64](Get-PropertyValue $c 'lastErrorAt' 0)
+            }
+        }
+    } catch { }
+    return $map
+}
+
+function Get-SoakLiveState {
+    param([string]$MachineId, [int64]$NowMs)
+    $result = [ordered]@{
+        ApiOk               = $false
+        Status              = ''
+        SessionId           = ''
+        TelemetryReceivedAt = [int64]0
+        TelemetryObservedAt = [int64]0
+        TelemetryFreshMs    = [int64]-1
+        SnapshotObservedAt  = [int64]0
+        FilesystemsObservedAt = [int64]0
+        DisksObservedAt     = [int64]0
+        DiskSampleCount     = 0
+        NetworkObservedAt   = [int64]0
+        ProcessesObservedAt = [int64]0
+        ProcessCount        = 0
+        Collectors          = @{}
+        Error               = ''
+    }
+    try {
+        $detail = Get-DevMachineDetail -MachineId $MachineId -AllowMissing
+        if ($null -eq $detail) {
+            $result.Error = 'machine-not-found'
+            return [pscustomobject]$result
+        }
+        $result.ApiOk = $true
+        $result.Status = [string](Get-PropertyValue $detail 'status' '')
+        $result.SessionId = [string](Get-PropertyValue $detail 'sessionId' '')
+    } catch {
+        $result.Error = (Protect-Text $_.Exception.Message)
+        return [pscustomobject]$result
+    }
+    try {
+        $latest = Get-DevLatestSnapshot -MachineId $MachineId
+        $snap = Get-PropertyValue $latest 'snapshot' $null
+        if ($null -ne $snap) {
+            $result.TelemetryReceivedAt = [int64](Get-PropertyValue $snap 'receivedAt' 0)
+            $result.TelemetryObservedAt = [int64](Get-PropertyValue $snap 'observedAt' 0)
+            $result.SnapshotObservedAt = [int64](Get-PropertyValue $snap 'observedAt' 0)
+            if ($result.TelemetryReceivedAt -gt 0) {
+                $result.TelemetryFreshMs = $NowMs - $result.TelemetryReceivedAt
+            }
+        }
+        $maxFs = [int64]0
+        foreach ($fs in @(Get-PropertyValue $latest 'filesystems' @())) {
+            $o = [int64](Get-PropertyValue $fs 'observedAt' 0)
+            if ($o -gt $maxFs) { $maxFs = $o }
+        }
+        $result.FilesystemsObservedAt = $maxFs
+        $maxDisk = [int64]0
+        $disks = @(Get-PropertyValue $latest 'disks' @())
+        $result.DiskSampleCount = $disks.Count
+        foreach ($d in $disks) {
+            $o = [int64](Get-PropertyValue $d 'observedAt' 0)
+            if ($o -gt $maxDisk) { $maxDisk = $o }
+        }
+        $result.DisksObservedAt = $maxDisk
+        $maxNet = [int64]0
+        foreach ($n in @(Get-PropertyValue $latest 'network' @())) {
+            $o = [int64](Get-PropertyValue $n 'observedAt' 0)
+            if ($o -gt $maxNet) { $maxNet = $o }
+        }
+        $result.NetworkObservedAt = $maxNet
+    } catch {
+        $result.Error = 'latest-failed'
+    }
+    try {
+        $procRes = Invoke-DevApi -Method Get -Path ('/api/v1/machines/' + [System.Uri]::EscapeDataString($MachineId) + '/processes') -AllowFailure -TimeoutSeconds 20
+        if ($procRes.Success -and $null -ne $procRes.Body) {
+            $procSnap = Get-PropertyValue $procRes.Body 'snapshot' $null
+            if ($null -ne $procSnap) {
+                $result.ProcessesObservedAt = [int64](Get-PropertyValue $procSnap 'observedAt' 0)
+                $result.ProcessCount = [int](Get-PropertyValue $procSnap 'totalProcessCount' 0)
+            }
+        }
+    } catch { }
+    try { $result.Collectors = Get-SoakCollectorSnapshot -MachineId $MachineId } catch { }
+    return [pscustomobject]$result
+}
+
+function Invoke-SoakLiveCheck {
+    param([string]$MachineId, [hashtable]$State, [int]$TelemetryMaxAgeMs = 60000)
+    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $live = Get-SoakLiveState -MachineId $MachineId -NowMs $nowMs
+    $State.ApiChecks = [int]$State.ApiChecks + 1
+    if (-not $live.ApiOk -or $live.Status -ne 'online') {
+        $State.ApiFailures = [int]$State.ApiFailures + 1
+    }
+    if ($live.SessionId) {
+        if ($State.SessionId -and $live.SessionId -ne [string]$State.SessionId) {
+            $State.WsSessionChanges = [int]$State.WsSessionChanges + 1
+        }
+        $State.SessionId = $live.SessionId
+    }
+    $State.TelemetryChecks = [int]$State.TelemetryChecks + 1
+    if ($live.TelemetryReceivedAt -le 0) {
+        $State.TelemetryFailures = [int]$State.TelemetryFailures + 1
+        $State.TelemetryStaleFailures = [int]$State.TelemetryStaleFailures + 1
+    } else {
+        if ([int64]$State.TelemetryReceivedAtStart -eq 0) {
+            $State.TelemetryReceivedAtStart = $live.TelemetryReceivedAt
+        }
+        if ($live.TelemetryFreshMs -gt $TelemetryMaxAgeMs -or $live.TelemetryFreshMs -lt -30000) {
+            $State.TelemetryStaleFailures = [int]$State.TelemetryStaleFailures + 1
+            $State.TelemetryFailures = [int]$State.TelemetryFailures + 1
+        }
+        if ([int64]$State.LastTelemetryReceivedAt -gt 0) {
+            $elapsedMs = $nowMs - [int64]$State.LastTelemetryCheckAtMs
+            if ($elapsedMs -ge 15000 -and $live.TelemetryReceivedAt -le [int64]$State.LastTelemetryReceivedAt) {
+                $State.TelemetryAdvanceFailures = [int]$State.TelemetryAdvanceFailures + 1
+                $State.TelemetryFailures = [int]$State.TelemetryFailures + 1
+            }
+        }
+        if ($live.TelemetryReceivedAt -gt [int64]$State.LastTelemetryReceivedAt) {
+            $State.LastTelemetryReceivedAt = $live.TelemetryReceivedAt
+        }
+        $State.LastTelemetryCheckAtMs = $nowMs
+        $State.TelemetryReceivedAtEnd = $live.TelemetryReceivedAt
+        $State.TelemetryFreshMsEnd = $live.TelemetryFreshMs
+    }
+    if ($live.Collectors.Count -eq 0) {
+        $State.CollectorSnapshotFailures = [int]$State.CollectorSnapshotFailures + 1
+    } else {
+        foreach ($k in $live.Collectors.Keys) {
+            if (-not $State.CollectorSeen.ContainsKey($k)) {
+                $State.CollectorSeen[$k] = $true
+                $State.CollectorUpdates[$k] = 0
+                $State.CollectorAvailChanges[$k] = 0
+            }
+            $cur = $live.Collectors[$k]
+            if ($State.CollectorPrev.ContainsKey($k)) {
+                $prevC = $State.CollectorPrev[$k]
+                if ($cur.LastSuccessAt -gt $prevC.LastSuccessAt) {
+                    $State.CollectorUpdates[$k] = [int]$State.CollectorUpdates[$k] + 1
+                }
+                if ($cur.Available -ne $prevC.Available) {
+                    $State.CollectorAvailChanges[$k] = [int]$State.CollectorAvailChanges[$k] + 1
+                }
+            }
+            $State.CollectorPrev[$k] = $cur
+        }
+    }
+    $markers = @{
+        cpu        = [int64]$live.SnapshotObservedAt
+        memory     = [int64]$live.SnapshotObservedAt
+        network    = [int64]$(if ([int64]$live.NetworkObservedAt -gt 0) { $live.NetworkObservedAt } else { $live.SnapshotObservedAt })
+        filesystem = [int64]$live.FilesystemsObservedAt
+        diskio     = [int64]$live.DisksObservedAt
+        processes  = [int64]$live.ProcessesObservedAt
+    }
+    foreach ($mk in $markers.Keys) {
+        $mv = [int64]$markers[$mk]
+        if ($mv -le 0) { continue }
+        if (-not $State.DataMarkerStart.ContainsKey($mk) -or [int64]$State.DataMarkerStart[$mk] -eq 0) {
+            $State.DataMarkerStart[$mk] = $mv
+        }
+        $State.DataMarkerEnd[$mk] = $mv
+        if ($mv -gt [int64]$State.DataMarkerMax[$mk]) { $State.DataMarkerMax[$mk] = $mv }
+    }
+    return $live
 }
 
 function Invoke-SoakScenario {
     if ($SoakSeconds -le 0) { Throw-Skip 'Soak skipped (pass -SoakSeconds 1800 or another positive duration)' }
-    if ($SoakSeconds -lt 1800 -and -not $AllowShortSoak) { Throw-Skip ('Soak duration ' + [string]$SoakSeconds + 's is below the 1800s requirement; pass -AllowShortSoak for a short diagnostic soak') }
+    if ($SoakSeconds -lt 1800 -and -not $AllowShortSoak) {
+        throw ('Soak duration ' + [string]$SoakSeconds + 's is below the mandatory 1800s requirement; refusing to pass a short soak. Pass -AllowShortSoak only for an explicitly diagnostic non-final run.')
+    }
+    if (-not $script:ApiSessionAvailable) {
+        throw 'Soak requires a real authenticated development server admin API session (-UseDevEnrollmentApi with admin credentials) so API, telemetry freshness, collector and WebSocket checks are genuine and never vacuously pass.'
+    }
     $ctx = $null
     if ($null -ne $script:ServiceCtx -and -not $script:ServiceCtx.Uninstalled -and $null -ne (Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue)) {
         $ctx = $script:ServiceCtx
@@ -2880,18 +4505,84 @@ function Invoke-SoakScenario {
     $intervalSeconds = 5
     if ($SoakSeconds -lt 60) { $intervalSeconds = 2 }
     $startTime = Get-Date
+    $startedAtIso = $startTime.ToString('o')
     $samples = New-Object System.Collections.ArrayList
     $baseline = Get-AgentProcessMetrics -Context $ctx
     if ($null -eq $baseline) { throw 'Unable to sample agent process at soak start' }
     $initialPid = $baseline.Pid
-    $prev = $baseline
+    $initialUpdaterPid = [int]$baseline.UpdaterPid
     [void]$samples.Add($baseline)
     $endTime = $startTime.AddSeconds($SoakSeconds)
-    $apiChecks = 0
-    $apiFailures = 0
     $restartsDetected = 0
+    $updaterRestarts = 0
     $lastApiCheck = Get-Date
-    Write-HarnessLog 'INFO' ('Starting soak for ' + [string]$SoakSeconds + 's on ' + $ctx.Mode + ' agent pid=' + [string]$initialPid)
+
+    $updaterPresentStart = $false
+    $updaterStatusStart = ''
+    $updaterStatusEnd = ''
+    $updaterAccount = ''
+    if ($ctx.Mode -eq 'service') {
+        $helperSvcStart = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+        if ($null -ne $helperSvcStart) {
+            $updaterPresentStart = $true
+            $updaterStatusStart = [string]$helperSvcStart.Status
+        }
+        try {
+            $helperCim = Get-CimInstance Win32_Service -Filter "Name='RackonteAgentUpdater'" -ErrorAction Stop
+            if ($null -ne $helperCim) { $updaterAccount = [string]$helperCim.StartName }
+        } catch { }
+    }
+
+    $soakState = @{
+        ApiChecks                = 0
+        ApiFailures              = 0
+        SessionId                = ''
+        WsSessionChanges         = 0
+        TelemetryChecks          = 0
+        TelemetryFailures        = 0
+        TelemetryStaleFailures   = 0
+        TelemetryAdvanceFailures = 0
+        TelemetryReceivedAtStart = [int64]0
+        TelemetryReceivedAtEnd   = [int64]0
+        TelemetryFreshMsEnd      = [int64]-1
+        LastTelemetryReceivedAt  = [int64]0
+        LastTelemetryCheckAtMs   = [int64]0
+        CollectorSnapshotFailures = 0
+        CollectorSeen            = @{}
+        CollectorPrev            = @{}
+        CollectorUpdates         = @{}
+        CollectorAvailChanges    = @{}
+        DataMarkerStart          = @{}
+        DataMarkerEnd            = @{}
+        DataMarkerMax            = @{}
+    }
+    $startLive = Invoke-SoakLiveCheck -MachineId $ctx.MachineId -State $soakState
+    $startCollectors = $startLive.Collectors
+    foreach ($k in $startCollectors.Keys) {
+        $soakState.CollectorSeen[$k] = $true
+        $soakState.CollectorPrev[$k] = $startCollectors[$k]
+        $soakState.CollectorUpdates[$k] = 0
+        $soakState.CollectorAvailChanges[$k] = 0
+    }
+    if ($startLive.SessionId) { $soakState.SessionId = $startLive.SessionId }
+
+    $activeLogOffsetStart = [int64]0
+    if ($ctx.Mode -eq 'service') {
+        $activeLogPath = Join-Path (Join-Path $script:ProductDataDir 'logs') 'agent.log'
+        if (Test-Path -LiteralPath $activeLogPath -PathType Leaf) {
+            try { $activeLogOffsetStart = [int64](Get-Item -LiteralPath $activeLogPath).Length } catch { }
+        }
+    }
+    $maxChildrenObserved = [int]$baseline.ChildCount
+    $childNamesObserved = New-Object System.Collections.ArrayList
+    if ($baseline.ChildNames) {
+        foreach ($n in ($baseline.ChildNames -split ',')) {
+            if ($n -and -not $childNamesObserved.Contains($n)) { [void]$childNamesObserved.Add($n) }
+        }
+    }
+
+    Write-HarnessLog 'INFO' ('Starting soak for ' + [string]$SoakSeconds + 's on ' + $ctx.Mode + ' agent pid=' + [string]$initialPid + ' interval=' + [string]$intervalSeconds + 's apiCheck=30s initialStatus=' + $startLive.Status + ' telemetryReceivedAt=' + [string]$startLive.TelemetryReceivedAt + ' collectors=' + [string]$startCollectors.Count)
+
     while ((Get-Date) -lt $endTime) {
         $remaining = ($endTime - (Get-Date)).TotalSeconds
         $sleepSeconds = [Math]::Min([double]$intervalSeconds, [Math]::Max(0.5, $remaining))
@@ -2906,53 +4597,170 @@ function Invoke-SoakScenario {
             $restartsDetected++
             throw ('Agent process pid changed during soak (' + [string]$initialPid + ' -> ' + [string]$sample.Pid + ')')
         }
+        if ($ctx.Mode -eq 'service' -and $initialUpdaterPid -gt 0 -and [int]$sample.UpdaterPid -gt 0 -and [int]$sample.UpdaterPid -ne $initialUpdaterPid) {
+            $updaterRestarts++
+            $initialUpdaterPid = [int]$sample.UpdaterPid
+        }
         [void]$samples.Add($sample)
-        $prev = $sample
-        if ($script:ApiSessionAvailable -and ((Get-Date) - $lastApiCheck).TotalSeconds -ge 30) {
+        if ([int]$sample.ChildCount -gt $maxChildrenObserved) { $maxChildrenObserved = [int]$sample.ChildCount }
+        if ($sample.ChildNames) {
+            foreach ($n in ($sample.ChildNames -split ',')) {
+                if ($n -and -not $childNamesObserved.Contains($n)) { [void]$childNamesObserved.Add($n) }
+            }
+        }
+        if (((Get-Date) - $lastApiCheck).TotalSeconds -ge 30) {
             $lastApiCheck = Get-Date
-            $apiChecks++
-            try {
-                $detail = Get-DevMachineDetail -MachineId $ctx.MachineId -AllowMissing
-                if ($null -eq $detail) { $apiFailures++ }
-                elseif ([string](Get-PropertyValue $detail 'status' '') -ne 'online') { $apiFailures++ }
-            } catch { $apiFailures++ }
+            $null = Invoke-SoakLiveCheck -MachineId $ctx.MachineId -State $soakState
         }
     }
+    $endLive = Invoke-SoakLiveCheck -MachineId $ctx.MachineId -State $soakState
+    $endCollectors = $endLive.Collectors
+    $finishedAt = Get-Date
+    $apiChecks = [int]$soakState.ApiChecks
+    $apiFailures = [int]$soakState.ApiFailures
+    $telemetryChecks = [int]$soakState.TelemetryChecks
+    $telemetryFailures = [int]$soakState.TelemetryFailures
+    $wsSessionChanges = [int]$soakState.WsSessionChanges
+    $collectorSeen = $soakState.CollectorSeen
+    $collectorUpdates = $soakState.CollectorUpdates
+    $collectorAvailChanges = $soakState.CollectorAvailChanges
     $final = $samples[$samples.Count - 1]
-    $durationSeconds = [Math]::Round(((Get-Date) - $startTime).TotalSeconds, 1)
-    # Derived CPU utilization from process CPU delta and logical processors.
+    $durationSeconds = [Math]::Round(($finishedAt - $startTime).TotalSeconds, 1)
     $cores = [Environment]::ProcessorCount
     if ($cores -lt 1) { $cores = 1 }
-    $cpuPctValues = @()
-    for ($i = 1; $i -lt $samples.Count; $i++) {
-        $t0 = [DateTime]::Parse($samples[$i - 1].Timestamp)
-        $t1 = [DateTime]::Parse($samples[$i].Timestamp)
+
+    $cpuPctByIndex = @()
+    $updaterCpuPctByIndex = @()
+    for ($i = 0; $i -lt $samples.Count; $i++) {
+        if ($i -eq 0) {
+            $cpuPctByIndex += $null
+            $updaterCpuPctByIndex += $null
+            continue
+        }
+        $s0 = $samples[$i - 1]
+        $s1 = $samples[$i]
+        $t0 = [DateTime]::Parse($s0.Timestamp)
+        $t1 = [DateTime]::Parse($s1.Timestamp)
         $dt = ($t1 - $t0).TotalSeconds
-        if ($dt -le 0) { continue }
-        $dcpu = [double]$samples[$i].CpuTotalSec - [double]$samples[$i - 1].CpuTotalSec
-        $pct = [Math]::Round(($dcpu / $dt / $cores) * 100, 3)
-        if ($pct -lt 0) { $pct = 0 }
-        $cpuPctValues += $pct
+        if ($dt -le 0) {
+            $cpuPctByIndex += $null
+        } else {
+            $pct = [Math]::Round(((([double]$s1.CpuTotalSec - [double]$s0.CpuTotalSec) / $dt) / $cores) * 100, 3)
+            if ($pct -lt 0) { $pct = 0 }
+            $cpuPctByIndex += $pct
+        }
+        if ($dt -gt 0 -and [int]$s0.UpdaterPid -gt 0 -and [int]$s1.UpdaterPid -gt 0 -and [int]$s0.UpdaterPid -eq [int]$s1.UpdaterPid) {
+            $upct = [Math]::Round(((([double]$s1.UpdaterCpuTotalSec - [double]$s0.UpdaterCpuTotalSec) / $dt) / $cores) * 100, 3)
+            if ($upct -lt 0) { $upct = 0 }
+            $updaterCpuPctByIndex += $upct
+        } else {
+            $updaterCpuPctByIndex += $null
+        }
     }
-    $cpuAvg = 0; $cpuMax = 0
-    if ($cpuPctValues.Count -gt 0) {
-        $cpuAvg = [Math]::Round((($cpuPctValues | Measure-Object -Average).Average), 3)
-        $cpuMax = [Math]::Round((($cpuPctValues | Measure-Object -Maximum).Maximum), 3)
-    }
-    $workingSetValues = @($samples | ForEach-Object { [double]$_.WorkingSetMB })
-    $handleValues = @($samples | ForEach-Object { [double]$_.Handles })
-    $threadValues = @($samples | ForEach-Object { [double]$_.Threads })
-    $wsAvg = [Math]::Round((($workingSetValues | Measure-Object -Average).Average), 2)
-    $wsPeak = [Math]::Round((($workingSetValues | Measure-Object -Maximum).Maximum), 2)
-    $handlePeak = [int](($handleValues | Measure-Object -Maximum).Maximum)
-    $threadPeak = [int](($threadValues | Measure-Object -Maximum).Maximum)
+
+    $cpuPctValues = @($cpuPctByIndex | Where-Object { $null -ne $_ })
+    $cpuStats = Get-MetricStats -Values $cpuPctValues -Digits 3
+    $wsStats = Get-MetricStats -Values @($samples | ForEach-Object { [double]$_.WorkingSetMB }) -Digits 2 -StartValue $baseline.WorkingSetMB -EndValue $final.WorkingSetMB
+    $privateStats = Get-MetricStats -Values @($samples | ForEach-Object { [double]$_.PrivateMB }) -Digits 2 -StartValue $baseline.PrivateMB -EndValue $final.PrivateMB
+    $handleStats = Get-MetricStats -Values @($samples | ForEach-Object { [double]$_.Handles }) -Digits 0 -StartValue $baseline.Handles -EndValue $final.Handles
+    $threadStats = Get-MetricStats -Values @($samples | ForEach-Object { [double]$_.Threads }) -Digits 0 -StartValue $baseline.Threads -EndValue $final.Threads
+
+    $updaterWsStats = Get-MetricStats -Values @($samples | Where-Object { [int]$_.UpdaterPid -gt 0 } | ForEach-Object { [double]$_.UpdaterWorkingSetMB }) -Digits 2 -StartValue $baseline.UpdaterWorkingSetMB -EndValue $final.UpdaterWorkingSetMB
+    $updaterPrivateStats = Get-MetricStats -Values @($samples | Where-Object { [int]$_.UpdaterPid -gt 0 } | ForEach-Object { [double]$_.UpdaterPrivateMB }) -Digits 2 -StartValue $baseline.UpdaterPrivateMB -EndValue $final.UpdaterPrivateMB
+    $updaterHandleStats = Get-MetricStats -Values @($samples | Where-Object { [int]$_.UpdaterPid -gt 0 } | ForEach-Object { [double]$_.UpdaterHandles }) -Digits 0 -StartValue $baseline.UpdaterHandles -EndValue $final.UpdaterHandles
+    $updaterThreadStats = Get-MetricStats -Values @($samples | Where-Object { [int]$_.UpdaterPid -gt 0 } | ForEach-Object { [double]$_.UpdaterThreads }) -Digits 0 -StartValue $baseline.UpdaterThreads -EndValue $final.UpdaterThreads
+    $updaterCpuStats = Get-MetricStats -Values @($updaterCpuPctByIndex | Where-Object { $null -ne $_ }) -Digits 3
+
     $logGrowth = [int64]$final.LogBytes - [int64]$baseline.LogBytes
+    $netRxDelta = [int64]$final.NetRxBytes - [int64]$baseline.NetRxBytes
+    $netTxDelta = [int64]$final.NetTxBytes - [int64]$baseline.NetTxBytes
     $netGrowth = [int64]$final.NetBytes - [int64]$baseline.NetBytes
-    $lingeringChildren = @($samples | Where-Object { $_.ChildCount -gt 0 } | Select-Object -Last 1)
     $finalChildren = @()
     try {
         $finalChildren = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId=" + [string]$initialPid) -ErrorAction SilentlyContinue)
     } catch { }
+    $finalChildNames = @($finalChildren | ForEach-Object { [string]$_.Name })
+
+    if ($ctx.Mode -eq 'service') {
+        $helperSvcEnd = Get-Service -Name 'RackonteAgentUpdater' -ErrorAction SilentlyContinue
+        if ($null -ne $helperSvcEnd) { $updaterStatusEnd = [string]$helperSvcEnd.Status }
+    }
+
+    $collectorItems = @()
+    $coreCollectorKeys = @('cpu', 'memory', 'network', 'filesystem', 'processes')
+    $coreNotAdvanced = @()
+    $coreMissing = @()
+    $advancedCore = @()
+    $coreReportedAdvanced = @()
+    if ($script:ApiSessionAvailable) {
+        $endCollectors = Get-SoakCollectorSnapshot -MachineId $ctx.MachineId
+    }
+    foreach ($key in @($collectorSeen.Keys | Sort-Object)) {
+        $startC = $null
+        if ($startCollectors.ContainsKey($key)) { $startC = $startCollectors[$key] }
+        $endC = $null
+        if ($endCollectors.ContainsKey($key)) { $endC = $endCollectors[$key] }
+        $startLast = [int64]0
+        $endLast = [int64]0
+        $supportedFlag = $true
+        $availableFlag = $false
+        $reasonText = ''
+        if ($null -ne $startC) {
+            $startLast = [int64]$startC.LastSuccessAt
+            $supportedFlag = [bool]$startC.Supported
+        }
+        if ($null -ne $endC) {
+            $endLast = [int64]$endC.LastSuccessAt
+            $supportedFlag = [bool]$endC.Supported
+            $availableFlag = [bool]$endC.Available
+            $reasonText = [string]$endC.Reason
+        } elseif ($null -ne $startC) {
+            $availableFlag = [bool]$startC.Available
+            $reasonText = [string]$startC.Reason
+        }
+        $reportedAdvanced = ($endLast -gt $startLast)
+        $dataStart = [int64]0
+        $dataEnd = [int64]0
+        if ($soakState.DataMarkerStart.ContainsKey($key)) { $dataStart = [int64]$soakState.DataMarkerStart[$key] }
+        if ($soakState.DataMarkerEnd.ContainsKey($key)) { $dataEnd = [int64]$soakState.DataMarkerEnd[$key] }
+        $dataAdvanced = ($dataStart -gt 0 -and $dataEnd -gt $dataStart)
+        $collectorItems += [ordered]@{
+            key                    = [string]$key
+            supported              = $supportedFlag
+            available              = $availableFlag
+            reason                 = $reasonText
+            startLastSuccessAt     = $startLast
+            endLastSuccessAt       = $endLast
+            reportedAdvanced       = $reportedAdvanced
+            dataObservedAtStart    = $dataStart
+            dataObservedAtEnd      = $dataEnd
+            dataAdvanced           = $dataAdvanced
+            advanced               = ($reportedAdvanced -or $dataAdvanced)
+            observedSuccessUpdates = [int]$collectorUpdates[$key]
+            availabilityChanges    = [int]$collectorAvailChanges[$key]
+        }
+        if ($coreCollectorKeys -contains $key) {
+            if ($reportedAdvanced) { $coreReportedAdvanced += [string]$key }
+            if ($dataAdvanced) { $advancedCore += [string]$key }
+            else {
+                $coreNotAdvanced += ([string]$key + ' (reported lastSuccessAt ' + [string]$startLast + ' -> ' + [string]$endLast + '; data observedAt ' + [string]$dataStart + ' -> ' + [string]$dataEnd + ')')
+            }
+        }
+    }
+    foreach ($key in $coreCollectorKeys) {
+        if (-not $collectorSeen.ContainsKey($key)) { $coreMissing += [string]$key }
+    }
+
+    $wsReconnectLog = Get-ActiveLogReconnectInfo -Context $ctx -ActiveLogOffsetStart $activeLogOffsetStart
+    $wsReconnectTotal = $wsSessionChanges + $wsReconnectLog.Count
+    $logHardCapBytes = [int64]25165824
+    $logFilesMaxAllowed = 5
+    $collectorSnapshotFailures = [int]$soakState.CollectorSnapshotFailures
+    $telemetryReceivedAtStart = [int64]$soakState.TelemetryReceivedAtStart
+    $telemetryReceivedAtEnd = [int64]$soakState.TelemetryReceivedAtEnd
+    $telemetryFreshMsEnd = [int64]$soakState.TelemetryFreshMsEnd
+    $telemetryStaleFailures = [int]$soakState.TelemetryStaleFailures
+    $telemetryAdvanceFailures = [int]$soakState.TelemetryAdvanceFailures
 
     $report = [ordered]@{
         mode                  = $ctx.Mode
@@ -2962,50 +4770,161 @@ function Invoke-SoakScenario {
         actualSeconds         = $durationSeconds
         sampleIntervalSeconds = $intervalSeconds
         sampleCount           = $samples.Count
-        cpuPercentAvg         = $cpuAvg
-        cpuPercentMax         = $cpuMax
+        startedAt             = $startedAtIso
+        finishedAt            = $finishedAt.ToString('o')
+        cpuPercent            = $cpuStats
+        workingSetMB          = $wsStats
+        privateMB             = $privateStats
+        handles               = $handleStats
+        threads               = $threadStats
+        cpuPercentAvg         = $cpuStats.avg
+        cpuPercentMax         = $cpuStats.max
         workingSetMBStart     = $baseline.WorkingSetMB
-        workingSetMBAvg       = $wsAvg
-        workingSetMBPeak      = $wsPeak
+        workingSetMBAvg       = $wsStats.avg
+        workingSetMBPeak      = $wsStats.max
         workingSetMBEnd       = $final.WorkingSetMB
         privateMBEnd          = $final.PrivateMB
         handlesStart          = $baseline.Handles
-        handlesPeak           = $handlePeak
+        handlesPeak           = [int]$handleStats.max
         handlesEnd            = $final.Handles
         threadsStart          = $baseline.Threads
-        threadsPeak           = $threadPeak
+        threadsPeak           = [int]$threadStats.max
         threadsEnd            = $final.Threads
         logBytesStart         = $baseline.LogBytes
         logBytesEnd           = $final.LogBytes
         logBytesGrowth        = $logGrowth
         logFilesEnd           = $final.LogFiles
+        maxLogBytesAllowed    = $logHardCapBytes
+        logFilesMaxAllowed    = $logFilesMaxAllowed
+        network               = [ordered]@{
+            rxBytesStart    = $baseline.NetRxBytes
+            rxBytesEnd      = $final.NetRxBytes
+            rxBytesDelta    = $netRxDelta
+            txBytesStart    = $baseline.NetTxBytes
+            txBytesEnd      = $final.NetTxBytes
+            txBytesDelta    = $netTxDelta
+            totalBytesDelta = $netGrowth
+        }
         networkBytesDelta     = $netGrowth
         apiChecks             = $apiChecks
         apiFailures           = $apiFailures
+        telemetryChecks       = $telemetryChecks
+        telemetryFailures     = $telemetryFailures
+        telemetry             = [ordered]@{
+            receivedAtStart      = $telemetryReceivedAtStart
+            receivedAtEnd        = $telemetryReceivedAtEnd
+            freshMsEnd           = $telemetryFreshMsEnd
+            maxFreshMsAllowed    = 60000
+            staleFailures        = $telemetryStaleFailures
+            advanceFailures      = $telemetryAdvanceFailures
+            note                 = 'Harness requires telemetry receivedAt to be fresh (<=60 s) at every check and to advance during the soak; end receivedAt must strictly exceed start receivedAt.'
+        }
+        collectorSnapshotFailures = $collectorSnapshotFailures
+        wsReconnects          = [ordered]@{
+            sessionChanges    = $wsSessionChanges
+            reconnectLogLines = $wsReconnectLog.Count
+            total             = $wsReconnectTotal
+            logRotated        = $wsReconnectLog.Rotated
+            sampleLines       = @($wsReconnectLog.Samples)
+            note              = 'WS reconnects counted from server sessionId changes observed during 30s API checks plus agent reconnect/websocket-failure log lines written during the soak window.'
+        }
         restartsDetected      = $restartsDetected
-        finalChildProcesses   = @($finalChildren | ForEach-Object { [string]$_.Name })
-        goroutineNote         = 'Go goroutine count is not exposed by the agent CLI/telemetry; OS process metrics are sampled.'
+        updaterRestarts       = $updaterRestarts
+        childProcesses        = [ordered]@{
+            maxObserved   = $maxChildrenObserved
+            observedNames = @($childNamesObserved)
+            finalCount    = @($finalChildren).Count
+            finalNames    = @($finalChildNames)
+        }
+        finalChildProcesses   = @($finalChildNames)
+        updaterService        = [ordered]@{
+            name           = 'RackonteAgentUpdater'
+            account        = $updaterAccount
+            presentAtStart = $updaterPresentStart
+            statusStart    = $updaterStatusStart
+            statusEnd      = $updaterStatusEnd
+            initialPid     = $baseline.UpdaterPid
+            finalPid       = $final.UpdaterPid
+            restarts       = $updaterRestarts
+            cpuPercent     = $updaterCpuStats
+            workingSetMB   = $updaterWsStats
+            privateMB      = $updaterPrivateStats
+            handles        = $updaterHandleStats
+            threads        = $updaterThreadStats
+        }
+        collectors            = [ordered]@{
+            note         = 'Collector execution durations are not exposed by the agent protocol/DTO; the harness records both reported lastSuccessAt and per-collector data observedAt advancement (telemetry snapshot/filesystems/network/processes endpoints) plus availability changes observed during soak API checks.'
+            coreKeys     = @($coreCollectorKeys)
+            coreAdvanced = @($advancedCore)
+            coreAdvancedCount = @($advancedCore).Count
+            coreReportedLastSuccessAdvanced = @($coreReportedAdvanced)
+            coreMissing  = @($coreMissing)
+            items        = @($collectorItems)
+        }
+        goroutineNote         = 'Go goroutine count is not exposed by the agent CLI/protocol; OS process threads/handles are sampled instead.'
     }
     $script:CurrentSoak = $report
-    $csvLines = @('timestamp,pid,cpuTotalSec,workingSetMB,privateMB,handles,threads,logBytes,logFiles,netBytes,childCount,childNames')
-    foreach ($s in $samples) {
-        $csvLines += ('{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},"{11}"' -f $s.Timestamp, $s.Pid, $s.CpuTotalSec, $s.WorkingSetMB, $s.PrivateMB, $s.Handles, $s.Threads, $s.LogBytes, $s.LogFiles, $s.NetBytes, $s.ChildCount, $s.ChildNames)
+
+    $fmt = [System.Globalization.CultureInfo]::InvariantCulture
+    $csvLines = @('timestamp,elapsedSeconds,pid,cpuTotalSec,cpuPercent,workingSetMB,privateMB,handles,threads,logBytes,logFiles,netRxBytes,netTxBytes,childCount,childNames,updaterPid,updaterCpuTotalSec,updaterWorkingSetMB,updaterPrivateMB,updaterHandles,updaterThreads')
+    for ($i = 0; $i -lt $samples.Count; $i++) {
+        $s = $samples[$i]
+        $elapsed = [Math]::Round(([DateTime]::Parse($s.Timestamp) - $startTime).TotalSeconds, 3)
+        $cpuCell = ''
+        if ($null -ne $cpuPctByIndex[$i]) { $cpuCell = ([double]$cpuPctByIndex[$i]).ToString('0.###', $fmt) }
+        $line = [string]::Format(
+            $fmt,
+            '{0},{1},{2},{3},{4},{5},{6},{7},{8},{9},{10},{11},{12},{13},"{14}",{15},{16},{17},{18},{19},{20}',
+            $s.Timestamp, $elapsed, $s.Pid, ([double]$s.CpuTotalSec).ToString('0.000', $fmt), $cpuCell,
+            ([double]$s.WorkingSetMB).ToString('0.00', $fmt), ([double]$s.PrivateMB).ToString('0.00', $fmt),
+            $s.Handles, $s.Threads, $s.LogBytes, $s.LogFiles, $s.NetRxBytes, $s.NetTxBytes,
+            $s.ChildCount, $s.ChildNames, $s.UpdaterPid,
+            ([double]$s.UpdaterCpuTotalSec).ToString('0.000', $fmt), ([double]$s.UpdaterWorkingSetMB).ToString('0.00', $fmt),
+            ([double]$s.UpdaterPrivateMB).ToString('0.00', $fmt), $s.UpdaterHandles, $s.UpdaterThreads
+        )
+        $csvLines += $line
     }
     [void](Save-SanitizedText -Name 'soak-samples.csv' -Text ($csvLines -join [Environment]::NewLine))
-    [void](Save-SanitizedText -Name 'soak-summary.json' -Text ($report | ConvertTo-Json -Depth 8))
+    [void](Save-SanitizedText -Name 'soak-summary.json' -Text ($report | ConvertTo-Json -Depth 12))
 
+    Assert-True ($apiChecks -gt 0) ('real development-server API checks ran during soak (apiChecks=' + [string]$apiChecks + ')')
+    Assert-True ($telemetryChecks -gt 0) ('real telemetry freshness checks ran during soak (telemetryChecks=' + [string]$telemetryChecks + ')')
     Assert-True ($apiFailures -eq 0) ('server remained online throughout soak API checks (' + [string]$apiFailures + ' failures of ' + [string]$apiChecks + ')')
+    Assert-True ($telemetryFailures -eq 0) ('telemetry snapshots remained fresh and advancing during soak (' + [string]$telemetryFailures + ' failures of ' + [string]$telemetryChecks + '; stale=' + [string]$telemetryStaleFailures + ' advance=' + [string]$telemetryAdvanceFailures + ')')
+    Assert-True ($telemetryReceivedAtStart -gt 0 -and $telemetryReceivedAtEnd -gt $telemetryReceivedAtStart) ('telemetry receivedAt advanced during soak (' + [string]$telemetryReceivedAtStart + ' -> ' + [string]$telemetryReceivedAtEnd + ')')
+    Assert-True ($telemetryFreshMsEnd -le 60000 -and $telemetryFreshMsEnd -ge -30000) ('final telemetry snapshot is fresh (' + [string]$telemetryFreshMsEnd + ' ms old)')
     Assert-True ($restartsDetected -eq 0) 'agent process did not restart during soak'
+    Assert-True ($wsReconnectTotal -eq 0) ('no WebSocket reconnects during soak (sessionChanges=' + [string]$wsSessionChanges + ' reconnectLogLines=' + [string]$wsReconnectLog.Count + ')')
     Assert-True ($final.WorkingSetMB -le ([double]$baseline.WorkingSetMB + 256)) ('working set grew by at most 256 MB (start ' + [string]$baseline.WorkingSetMB + ' MB, end ' + [string]$final.WorkingSetMB + ' MB)')
     Assert-True ($final.Handles -le ([int]$baseline.Handles + 500)) ('handle count grew by at most 500 (start ' + [string]$baseline.Handles + ', end ' + [string]$final.Handles + ')')
     Assert-True ($final.Threads -le ([int]$baseline.Threads + 100)) ('thread count grew by at most 100 (start ' + [string]$baseline.Threads + ', end ' + [string]$final.Threads + ')')
-    Assert-True (@($finalChildren).Count -eq 0) ('no lingering child processes at soak end (' + (($finalChildren | ForEach-Object { $_.Name }) -join ',') + ')')
-    $maxLogGrowth = [int64]($durationSeconds * 1024 * 1024)
-    if ($maxLogGrowth -lt 16MB) { $maxLogGrowth = 16MB }
-    Assert-True ($logGrowth -le $maxLogGrowth) ('log growth bounded (' + [string]$logGrowth + ' bytes over ' + [string]$durationSeconds + 's)')
+    Assert-True (@($finalChildren).Count -eq 0) ('no lingering child processes at soak end (' + ($finalChildNames -join ',') + ')')
+    Assert-True ($final.LogBytes -le $logHardCapBytes) ('log directory total bounded by rotation cap (start ' + [string]$baseline.LogBytes + ' B, end ' + [string]$final.LogBytes + ' B, cap ' + [string]$logHardCapBytes + ' B)')
+    Assert-True ($logGrowth -le $logHardCapBytes) ('log growth bounded by rotation cap (' + [string]$logGrowth + ' bytes over ' + [string]$durationSeconds + 's, cap ' + [string]$logHardCapBytes + ')')
+    Assert-True ($final.LogFiles -le $logFilesMaxAllowed) ('log file count bounded by rotation policy (end ' + [string]$final.LogFiles + ', max ' + [string]$logFilesMaxAllowed + ')')
+    if ($ctx.Mode -eq 'service' -and $updaterPresentStart) {
+        Assert-Equal ([int]$final.UpdaterPid) ([int]$baseline.UpdaterPid) 'updater helper process stayed the same instance during soak'
+        Assert-Equal $updaterRestarts 0 'updater helper did not restart during soak'
+        Assert-Equal $updaterStatusEnd 'Running' 'updater helper service still running at soak end'
+        Assert-True ($final.UpdaterWorkingSetMB -le ([double]$baseline.UpdaterWorkingSetMB + 128)) ('updater working set grew by at most 128 MB (start ' + [string]$baseline.UpdaterWorkingSetMB + ' MB, end ' + [string]$final.UpdaterWorkingSetMB + ' MB)')
+        Assert-True ($final.UpdaterHandles -le ([int]$baseline.UpdaterHandles + 500)) ('updater handle count grew by at most 500 (start ' + [string]$baseline.UpdaterHandles + ', end ' + [string]$final.UpdaterHandles + ')')
+    }
+    Assert-True ($collectorSnapshotFailures -eq 0) ('collector snapshots were available at every soak check (failures=' + [string]$collectorSnapshotFailures + ')')
+    Assert-True ($startCollectors.Count -gt 0 -and $endCollectors.Count -gt 0) ('collector reported state snapshot present at soak start and end (start=' + [string]$startCollectors.Count + ' end=' + [string]$endCollectors.Count + ')')
+    Assert-True ($coreMissing.Count -eq 0) ('all explicit core collector keys present in soak collector snapshot: ' + ($coreCollectorKeys -join ',') + ' (missing: ' + ($coreMissing -join ',') + ')')
+    if ($SoakSeconds -ge 1800) {
+        Assert-True ($durationSeconds -ge ([double]$SoakSeconds - 5.0)) ('soak ran for the requested full duration (actual=' + [string]$durationSeconds + 's requested=' + [string]$SoakSeconds + 's)')
+    }
+    if ($durationSeconds -ge 60) {
+        $collectorAdvanceDetail = 'core collectors advanced during soak (data observedAt or reported lastSuccessAt), core=' + ($coreCollectorKeys -join ',') + ' advanced=' + [string]$advancedCore.Count + '/' + [string]$coreCollectorKeys.Count + ' [' + ($advancedCore -join ',') + ']'
+        if ($coreNotAdvanced.Count -gt 0) { $collectorAdvanceDetail += '; not advanced: ' + ($coreNotAdvanced -join '; ') }
+        Assert-True ($coreNotAdvanced.Count -eq 0) $collectorAdvanceDetail
+    } else {
+        Assert-True ($advancedCore.Count -gt 0 -and $durationSeconds -gt 0) ('at least one explicit core collector advanced during short diagnostic soak: ' + ($advancedCore -join ','))
+    }
     $shortNote = ''
     if ($durationSeconds -lt 1800) { $shortNote = ' [SHORT SOAK: <1800s, -AllowShortSoak]' }
-    return ('duration=' + [string]$durationSeconds + 's samples=' + [string]$samples.Count + ' cpuAvg=' + [string]$cpuAvg + '% cpuMax=' + [string]$cpuMax + '% wsStart=' + [string]$baseline.WorkingSetMB + 'MB wsPeak=' + [string]$wsPeak + 'MB handlesStart=' + [string]$baseline.Handles + ' handlesPeak=' + [string]$handlePeak + ' threadsStart=' + [string]$baseline.Threads + ' threadsPeak=' + [string]$threadPeak + ' logGrowth=' + [string]$logGrowth + 'B netDelta=' + [string]$netGrowth + 'B' + $shortNote)
+    return ('duration=' + [string]$durationSeconds + 's samples=' + [string]$samples.Count + ' cpuMin/Avg/Median/P95/Max=' + [string]$cpuStats.min + '/' + [string]$cpuStats.avg + '/' + [string]$cpuStats.median + '/' + [string]$cpuStats.p95 + '/' + [string]$cpuStats.max + '% wsStart/End/Peak=' + [string]$baseline.WorkingSetMB + '/' + [string]$final.WorkingSetMB + '/' + [string]$wsStats.max + 'MB handlesStart/End/Peak=' + [string]$baseline.Handles + '/' + [string]$final.Handles + '/' + [string]$handleStats.max + ' threadsStart/End/Peak=' + [string]$baseline.Threads + '/' + [string]$final.Threads + '/' + [string]$threadStats.max + ' updaterPid=' + [string]$final.UpdaterPid + ' updaterWsStart/End/Peak=' + [string]$baseline.UpdaterWorkingSetMB + '/' + [string]$final.UpdaterWorkingSetMB + '/' + [string]$updaterWsStats.max + 'MB wsReconnects=' + [string]$wsReconnectTotal + ' apiFailures=' + [string]$apiFailures + ' apiChecks=' + [string]$apiChecks + ' telemetryFailures=' + [string]$telemetryFailures + ' telemetryChecks=' + [string]$telemetryChecks + ' telemetryReceivedAt=' + [string]$telemetryReceivedAtStart + '->' + [string]$telemetryReceivedAtEnd + ' collectorsAdvanced=' + [string]$advancedCore.Count + '/5 logGrowth=' + [string]$logGrowth + 'B logEnd=' + [string]$final.LogBytes + 'B logCap=' + [string]$logHardCapBytes + 'B netDelta=' + [string]$netGrowth + 'B' + $shortNote)
 }
 # ---------------------------------------------------------------------------
 # Scenario wrapper, preflight, cleanup, summary, main
@@ -3227,6 +5146,13 @@ function Test-ScenarioSelected {
     return $false
 }
 
+function Test-OptInScenarioSelected {
+    param([string]$Name)
+    if ($script:SelectedScenarios.Count -eq 0) { return $false }
+    foreach ($s in $script:SelectedScenarios) { if ($s -ieq $Name) { return $true } }
+    return $false
+}
+
 $setupFailed = $false
 $preflightCheckRecorded = $false
 try {
@@ -3235,9 +5161,27 @@ try {
         foreach ($name in $Scenario) {
             $matched = $false
             foreach ($known in $script:AllScenarios) { if ($known -ieq $name) { $matched = $true; break } }
+            if (-not $matched) {
+                foreach ($known in $script:OptInScenarios) { if ($known -ieq $name) { $matched = $true; break } }
+            }
             if (-not $matched) { throw ("Unknown scenario '{0}'. Use -ListScenarios to see valid names." -f $name) }
         }
         $script:SelectedScenarios = @($Scenario)
+        $selectedRebootPrepare = $false
+        $selectedRebootVerify = $false
+        foreach ($name in $script:SelectedScenarios) {
+            if ($name -ieq 'ServiceRebootAutostartPrepare') { $selectedRebootPrepare = $true }
+            if ($name -ieq 'ServiceRebootAutostartVerify') { $selectedRebootVerify = $true }
+        }
+        if ($selectedRebootPrepare -and $selectedRebootVerify) {
+            throw 'ServiceRebootAutostartPrepare and ServiceRebootAutostartVerify cannot run in the same invocation; run Prepare before reboot, then Verify as a separate invocation after reboot with the same -RebootStateFile.'
+        }
+        if ($selectedRebootVerify -and ([string]::IsNullOrWhiteSpace($RebootStateFile))) {
+            throw 'ServiceRebootAutostartVerify requires -RebootStateFile from a separate ServiceRebootAutostartPrepare invocation.'
+        }
+        if ($selectedRebootPrepare -and -not $AllowReboot) {
+            throw 'ServiceRebootAutostartPrepare requires explicit -AllowReboot.'
+        }
     }
 
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
@@ -3264,9 +5208,11 @@ try {
     # Determine if any selected scenario needs the dev server URL.
     $serverRequired = $false
     $enrollmentRequired = $false
-    $serviceScenarios = @('InstallerRejectsCorruptArtifact', 'ServiceFreshInstallEnrollStart', 'ServiceConnectivityTelemetry', 'ServiceInventoryMetrics', 'ServiceCentralConfigChange', 'ServiceRestartIdentity', 'ServiceOptionalDependencies', 'ServiceInvalidUpdateRejected', 'ServiceUpgradeRollback', 'ServiceUninstallReinstall')
-    foreach ($name in $script:AllScenarios) {
-        if (-not (Test-ScenarioSelected $name)) { continue }
+    $serviceScenarios = @('InstallerRejectsCorruptArtifact', 'ServiceFreshInstallEnrollStart', 'ServiceConnectivityTelemetry', 'ServiceInventoryMetrics', 'ServiceCentralConfigChange', 'ServiceRestartIdentity', 'ServiceCredentialRecovery', 'ServiceStopStart', 'ServiceCrashRecovery', 'ServiceRebootAutostartPrepare', 'ServiceOptionalDependencies', 'ServiceInvalidUpdateRejected', 'ServiceUpgradeRollback', 'ServiceServerUpdateRollback', 'ServiceServerUpdateFailedRecovery', 'ServiceUninstallReinstall', 'OnlineInstallRejectsInvalidToken', 'OnlineInstallInterruptedDownload', 'OnlineInstallRejectsInvalidMetadata', 'OnlineInstallFlow', 'ServiceRemoteSelfUninstall')
+    foreach ($name in @($script:AllScenarios + $script:OptInScenarios)) {
+        if ($script:OptInScenarios -contains $name) {
+            if (-not (Test-OptInScenarioSelected $name)) { continue }
+        } elseif (-not (Test-ScenarioSelected $name)) { continue }
         if ($name -notin @('ArtifactCli', 'InvalidArtifactRejection')) { $serverRequired = $true }
         if ($name -like 'Isolated*') { $enrollmentRequired = $true }
         if ($serviceScenarios -contains $name -and $name -ne 'InstallerRejectsCorruptArtifact') { $enrollmentRequired = $true }
@@ -3284,6 +5230,35 @@ try {
         $script:ApiBaseUrl = $script:ServerBaseUrl
     }
     $script:UseDevEnrollmentApi = [bool]$UseDevEnrollmentApi
+    $script:ReleasePublicKey = [string]$ReleasePublicKey
+    $script:RebootStateFile = [string]$RebootStateFile
+    if (-not [string]::IsNullOrWhiteSpace($AgentUrl)) {
+        $script:AgentBaseUrl = Assert-ServerUrlSafe -Candidate $AgentUrl
+    } else {
+        $script:AgentBaseUrl = ''
+    }
+    $installerScenarioNames = @(
+        'InstallerRejectsCorruptArtifact', 'ServiceFreshInstallEnrollStart', 'ServiceConnectivityTelemetry',
+        'ServiceInventoryMetrics', 'ServiceCentralConfigChange', 'ServiceRestartIdentity', 'ServiceStopStart',
+        'ServiceCrashRecovery', 'ServiceRebootAutostartPrepare', 'ServiceOptionalDependencies',
+        'ServiceInvalidUpdateRejected', 'ServiceUpgradeRollback', 'ServiceServerUpdateRollback',
+        'ServiceServerUpdateFailedRecovery', 'ServiceUninstallReinstall',
+        'OnlineInstallRejectsInvalidToken', 'OnlineInstallInterruptedDownload',
+        'OnlineInstallRejectsInvalidMetadata', 'OnlineInstallFlow', 'ServiceRemoteSelfUninstall'
+    )
+    $installerScenarioSelected = $false
+    foreach ($candidateName in $installerScenarioNames) {
+        if (Test-ScenarioSelected $candidateName) { $installerScenarioSelected = $true; break }
+    }
+    if ($installerScenarioSelected) {
+        foreach ($origin in @($script:ServerBaseUrl, $script:AgentBaseUrl)) {
+            if ([string]::IsNullOrWhiteSpace($origin)) { continue }
+            $originUri = [System.Uri]$origin
+            if (($originUri.Scheme -eq 'http' -or $originUri.Scheme -eq 'ws') -and -not ($originUri.IsLoopback -or $originUri.Host -ieq 'localhost')) {
+                throw ('Installer/online scenarios require HTTPS/wss for non-loopback origin ' + $origin + '; -AllowPlainHttpDevServer applies only to harness API/agent checks and never bypasses installer TLS validation.')
+            }
+        }
+    }
 
     if (-not [string]::IsNullOrWhiteSpace($InstallerPath)) {
         if (-not (Test-Path -LiteralPath $InstallerPath -PathType Leaf)) { throw ('Installer script not found: ' + $InstallerPath) }
@@ -3367,6 +5342,14 @@ try {
     if ($enrollmentRequired -and -not $UseDevEnrollmentApi -and $script:EnrollmentTokenQueue.Count -eq 0 -and -not $PromptEnrollmentToken -and [string]::IsNullOrWhiteSpace($EnrollmentTokenFile) -and $null -eq $EnrollmentToken) {
         throw 'Selected scenarios require an enrollment token source: provide -EnrollmentTokenFile, -EnrollmentToken/-PromptEnrollmentToken, or -UseDevEnrollmentApi'
     }
+    $onlineScenarios = @('OnlineInstallRejectsInvalidToken', 'OnlineInstallInterruptedDownload', 'OnlineInstallRejectsInvalidMetadata', 'OnlineInstallFlow')
+    $selectedOnline = @()
+    foreach ($name in $onlineScenarios) {
+        if (Test-ScenarioSelected $name) { $selectedOnline += $name }
+    }
+    if ($selectedOnline.Count -gt 0 -and -not $script:ApiSessionAvailable) {
+        throw ('Online scenarios (' + ($selectedOnline -join ', ') + ') require an authenticated development server admin API session (-UseDevEnrollmentApi with -DevAdminEmail and admin password) so verification and telemetry assertions are real; refusing to run or silently skip them.')
+    }
 
     $nativeBlock = Get-NativeServiceBlockReason
     $modeText = 'isolated'
@@ -3444,7 +5427,7 @@ if (-not $setupFailed) {
             $ctx = Get-OrStartForegroundAgent
             Assert-ProtectedAcl -Path $ctx.ConfigPath -RequireInheritanceDisabled -Label 'isolated config'
             $cfg = Get-ConfigObject $ctx.ConfigPath
-            Assert-Equal ([string](Get-PropertyValue $cfg 'serverUrl' '')) $script:ServerBaseUrl 'isolated config serverUrl'
+            Assert-Equal ([string](Get-PropertyValue $cfg 'serverUrl' '')) (Get-ExpectedAgentServerUrl) 'isolated config serverUrl matches -AgentUrl when supplied, otherwise -ServerUrl'
             Assert-Equal (Get-NormalizedPath ([string](Get-PropertyValue $cfg 'dataDir' ''))) $ctx.DataDir 'isolated config dataDir'
             Assert-False ([bool](Get-PropertyValue $cfg 'allowInsecureTls' $false)) 'isolated config allowInsecureTls stays false'
             $core = Assert-ConnectivityAndTelemetryCore -Context $ctx
@@ -3531,6 +5514,34 @@ if (-not $setupFailed) {
             ('service restarted pid ' + [string]$r.OldPid + ' -> ' + [string]$r.NewPid + ' with same machineId and credential')
         }
 
+        Invoke-Scenario -Name 'ServiceCredentialRecovery' -Body {
+            if (-not (Test-ScenarioSelected 'ServiceCredentialRecovery')) { Throw-Skip 'not selected' }
+            $ctx = Get-OrStartServiceAgent
+            Invoke-ServiceCredentialRecovery -Context $ctx
+        }
+
+        Invoke-Scenario -Name 'ServiceStopStart' -Body {
+            if (-not (Test-ScenarioSelected 'ServiceStopStart')) { Throw-Skip 'not selected' }
+            $ctx = Get-OrStartServiceAgent
+            Invoke-ServiceStopStart -Context $ctx
+        }
+
+        Invoke-Scenario -Name 'ServiceCrashRecovery' -Body {
+            if (-not (Test-ScenarioSelected 'ServiceCrashRecovery')) { Throw-Skip 'not selected' }
+            $ctx = Get-OrStartServiceAgent
+            Invoke-ServiceCrashRecovery -Context $ctx
+        }
+
+        Invoke-Scenario -Name 'ServiceRebootAutostartPrepare' -Body {
+            if (-not (Test-OptInScenarioSelected 'ServiceRebootAutostartPrepare')) { Throw-Skip 'not selected' }
+            Invoke-ServiceRebootAutostartPrepare
+        }
+
+        Invoke-Scenario -Name 'ServiceRebootAutostartVerify' -Body {
+            if (-not (Test-OptInScenarioSelected 'ServiceRebootAutostartVerify')) { Throw-Skip 'not selected' }
+            Invoke-ServiceRebootAutostartVerify
+        }
+
         Invoke-Scenario -Name 'ServiceOptionalDependencies' -Body {
             if (-not (Test-ScenarioSelected 'ServiceOptionalDependencies')) { Throw-Skip 'not selected' }
             $ctx = Get-OrStartServiceAgent
@@ -3551,6 +5562,16 @@ if (-not $setupFailed) {
                 $ctx = Get-OrStartServiceAgent
             }
             Invoke-ServiceUpgradeRollback -ServiceContext $ctx
+        }
+
+        Invoke-Scenario -Name 'ServiceServerUpdateRollback' -Body {
+            if (-not (Test-ScenarioSelected 'ServiceServerUpdateRollback')) { Throw-Skip 'not selected' }
+            Invoke-ServiceServerUpdateRollback
+        }
+
+        Invoke-Scenario -Name 'ServiceServerUpdateFailedRecovery' -Body {
+            if (-not (Test-ScenarioSelected 'ServiceServerUpdateFailedRecovery')) { Throw-Skip 'not selected' }
+            Invoke-ServiceServerUpdateFailedRecovery
         }
 
         Invoke-Scenario -Name 'Soak' -Body {
@@ -3582,6 +5603,31 @@ if (-not $setupFailed) {
                 $ctx = Get-OrStartServiceAgent
             }
             Invoke-ServiceUninstallReinstall -ServiceContext $ctx
+        }
+
+        Invoke-Scenario -Name 'OnlineInstallRejectsInvalidToken' -Body {
+            if (-not (Test-ScenarioSelected 'OnlineInstallRejectsInvalidToken')) { Throw-Skip 'not selected' }
+            Invoke-OnlineInstallRejectsInvalidToken
+        }
+
+        Invoke-Scenario -Name 'OnlineInstallInterruptedDownload' -Body {
+            if (-not (Test-ScenarioSelected 'OnlineInstallInterruptedDownload')) { Throw-Skip 'not selected' }
+            Invoke-OnlineInstallInterruptedDownload
+        }
+
+        Invoke-Scenario -Name 'OnlineInstallRejectsInvalidMetadata' -Body {
+            if (-not (Test-ScenarioSelected 'OnlineInstallRejectsInvalidMetadata')) { Throw-Skip 'not selected' }
+            Invoke-OnlineInstallRejectsInvalidMetadata
+        }
+
+        Invoke-Scenario -Name 'OnlineInstallFlow' -Body {
+            if (-not (Test-ScenarioSelected 'OnlineInstallFlow')) { Throw-Skip 'not selected' }
+            Invoke-OnlineInstallFlow
+        }
+
+        Invoke-Scenario -Name 'ServiceRemoteSelfUninstall' -Body {
+            if (-not (Test-ScenarioSelected 'ServiceRemoteSelfUninstall')) { Throw-Skip 'not selected' }
+            Invoke-ServiceRemoteSelfUninstall
         }
     } finally {
         try { Invoke-HarnessCleanup } catch { Add-CleanupNote ('cleanup error: ' + $_.Exception.Message) }

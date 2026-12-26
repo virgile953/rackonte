@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto'
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type {
@@ -9,15 +18,37 @@ import type {
   ReleaseCatalogEnvelope,
 } from '../packages/shared/src/releases.ts'
 import {
+  goVersionSatisfies,
+  loadVersionManifest,
   parseCliArgs,
+  readAgentBuildVersion,
   readChecksums,
+  resolveAgentBuildVersion,
+  sha256File,
+  signingKeyIdFor,
+  signPayload,
+  validateLinuxElfBytes,
   validateWindowsPeBytes,
+  verifyPayloadSignature,
   walkFiles,
   writeChecksums,
 } from '../scripts/lib/release.ts'
-import { buildAgentRelease, readCatalogEnvelope } from '../scripts/lib/release-build.ts'
+import {
+  buildAgentRelease,
+  buildServerRelease,
+  DEVELOPMENT_BUILD_NOTES_PREFIX,
+  readCatalogEnvelope,
+  resignReleaseCatalog,
+  validateEmbeddedReleaseNotes,
+} from '../scripts/lib/release-build.ts'
 import { validateCatalogConsistency } from '../scripts/lib/release-catalog.ts'
 import { runReleaseDoctor } from '../scripts/lib/release-doctor.ts'
+import { MAX_RELEASE_NOTES_LENGTH, validateReleaseNotes } from '../scripts/lib/release-notes.ts'
+import {
+  prepareRelease,
+  validateMigrationJournal,
+  validateVersionManifestConsistency,
+} from '../scripts/lib/release-prepare.ts'
 import { verifyReleaseDirectory, verifyReleaseSet } from '../scripts/lib/release-verify.ts'
 import { agentDependencyPackages } from '../scripts/lib/sbom.ts'
 
@@ -46,6 +77,81 @@ function syntheticPeBytes(): Buffer {
   return bytes
 }
 
+function syntheticElfBytes(machine = 0x3e): Buffer {
+  const bytes = Buffer.alloc(64)
+  bytes[0] = 0x7f
+  bytes[1] = 0x45
+  bytes[2] = 0x4c
+  bytes[3] = 0x46
+  bytes[4] = 2
+  bytes[5] = 1
+  bytes[6] = 1
+  bytes.writeUInt16LE(2, 16)
+  bytes.writeUInt16LE(machine, 18)
+  return bytes
+}
+
+function writeVersionFixture(
+  root: string,
+  options: {
+    agentVersion?: string
+    goVersion?: string
+    serverVersion?: string
+    journal?: unknown
+  } = {},
+): void {
+  mkdirSync(path.join(root, 'apps/agent/internal/buildinfo'), { recursive: true })
+  mkdirSync(path.join(root, 'packages/database/migrations/meta'), { recursive: true })
+  const agentVersion = options.agentVersion ?? '0.9.0'
+  const serverVersion = options.serverVersion ?? '0.4.0'
+  const goVersion = options.goVersion ?? agentVersion
+  const journal = options.journal ?? {
+    version: '7',
+    dialect: 'sqlite',
+    entries: [
+      {
+        idx: 0,
+        version: '6',
+        when: 1_000,
+        tag: '0000_initial',
+        breakpoints: true,
+      },
+      {
+        idx: 1,
+        version: '6',
+        when: 2_000,
+        tag: '0001_current',
+        breakpoints: true,
+      },
+    ],
+  }
+  writeFileSync(
+    path.join(root, 'version.json'),
+    `${JSON.stringify(
+      {
+        schemaVersion: 1,
+        server: serverVersion,
+        agent: agentVersion,
+        api: 'v1',
+        agentProtocol: 1,
+        databaseMigration: '0001_current',
+        releaseCatalogSchema: 1,
+        releaseManifestSchema: 1,
+      },
+      null,
+      2,
+    )}\n`,
+  )
+  writeFileSync(
+    path.join(root, 'apps/agent/internal/buildinfo/version.go'),
+    `package buildinfo\n\nvar Version = "${goVersion}"\n`,
+  )
+  writeFileSync(
+    path.join(root, 'packages/database/migrations/meta/_journal.json'),
+    `${JSON.stringify(journal, null, 2)}\n`,
+  )
+}
+
 describe('release platform validation', () => {
   test('accepts PE32+ AMD64 bytes and rejects ELF, wrong machine and foreign headers', () => {
     const pe = syntheticPeBytes()
@@ -65,6 +171,40 @@ describe('release platform validation', () => {
     const dll = Buffer.from(pe)
     dll.writeUInt16LE(0x2022, 0x96)
     expect(() => validateWindowsPeBytes('dll.exe', dll)).toThrow(/DLL/)
+  })
+
+  test('accepts ELF64 AMD64/AArch64 executables and rejects PE, foreign and malformed headers', () => {
+    expect(() => validateLinuxElfBytes('amd64', syntheticElfBytes(0x3e), 'amd64')).not.toThrow()
+    expect(() => validateLinuxElfBytes('arm64', syntheticElfBytes(0xb7), 'arm64')).not.toThrow()
+    expect(() => validateLinuxElfBytes('wrong-arch', syntheticElfBytes(0xb7), 'amd64')).toThrow(
+      /unexpected ELF machine.*expected 0x3e/,
+    )
+    expect(() => validateLinuxElfBytes('pe-as-linux', syntheticPeBytes(), 'amd64')).toThrow(
+      /missing ELF magic/,
+    )
+    const bigEndian = syntheticElfBytes(0x3e)
+    bigEndian[5] = 2
+    expect(() => validateLinuxElfBytes('big-endian', bigEndian, 'amd64')).toThrow(/little-endian/)
+    const elf32 = syntheticElfBytes(0x3e)
+    elf32[4] = 1
+    expect(() => validateLinuxElfBytes('elf32', elf32, 'amd64')).toThrow(/64-bit/)
+    const relocatable = syntheticElfBytes(0x3e)
+    relocatable.writeUInt16LE(1, 16)
+    expect(() => validateLinuxElfBytes('relocatable', relocatable, 'amd64')).toThrow(
+      /not an executable/,
+    )
+    expect(() => validateLinuxElfBytes('truncated', Buffer.alloc(4), 'amd64')).toThrow(/too small/)
+    expect(() => validateLinuxElfBytes('bad-arch', syntheticElfBytes(0x3e), 'riscv64')).toThrow(
+      /unsupported Linux architecture/,
+    )
+  })
+
+  test('checks the minimum Go toolchain version used by CI and release builds', () => {
+    expect(goVersionSatisfies('go version go1.27.5 linux/amd64', 1, 27)).toBe(true)
+    expect(goVersionSatisfies('go version go1.26.9 linux/amd64', 1, 27)).toBe(false)
+    expect(goVersionSatisfies('go version go2.0.0 linux/amd64', 1, 27)).toBe(true)
+    expect(goVersionSatisfies('go version devel go1.28-abcdef linux/amd64', 1, 27)).toBe(true)
+    expect(goVersionSatisfies('not a Go version', 1, 27)).toBe(false)
   })
 
   test('catalog validation enforces unique targets, agent-only Windows artifacts and sparse coverage', () => {
@@ -118,6 +258,93 @@ describe('release platform validation', () => {
       signature: 'test',
     })
     expect(validateCatalogConsistency(envelope(agentEntry()))).toEqual([])
+
+    // Agent entries require a valid non-null protocolRange (Go/installer reject missing ranges).
+    expect(
+      validateCatalogConsistency(envelope(agentEntry({ protocolRange: null }))).join('\n'),
+    ).toMatch(/agent release must include a protocolRange/)
+    expect(
+      validateCatalogConsistency(envelope(agentEntry({ protocolRange: undefined as never }))).join(
+        '\n',
+      ),
+    ).toMatch(/agent release must include a protocolRange/)
+    expect(
+      validateCatalogConsistency(
+        envelope(agentEntry({ protocolRange: { minimum: 2, maximum: 1 } })),
+      ).join('\n'),
+    ).toMatch(/invalid protocolRange/)
+    expect(
+      validateCatalogConsistency(
+        envelope(agentEntry({ protocolRange: { minimum: 0, maximum: 1 } })),
+      ).join('\n'),
+    ).toMatch(/invalid protocolRange/)
+    expect(
+      validateCatalogConsistency(envelope(agentEntry({ protocolRange: 'bad' as never }))).join(
+        '\n',
+      ),
+    ).toMatch(/invalid protocolRange/)
+    // Server entries may keep protocolRange null. Server entries with an invalid
+    // non-null range are still rejected.
+    expect(
+      validateCatalogConsistency(
+        envelope({
+          component: 'server',
+          version: '0.3.6',
+          channel: 'stable',
+          releaseId: 'server-0.3.6-abcdef123456',
+          publishedAt: 1,
+          sourceRevision: 'abcdef123456',
+          notes: 'Server notes.',
+          platforms: ['linux'],
+          architectures: ['amd64'],
+          artifacts: [
+            {
+              id: 'server-linux-amd64',
+              name: 'monitoring-server-linux-amd64.tar.gz',
+              platform: 'linux',
+              architecture: 'amd64',
+              checksum: 'a'.repeat(64),
+              sizeBytes: 10,
+            },
+          ],
+          minimumServerVersion: '0.3.6',
+          protocolRange: null,
+          databaseMigration: '0016_telemetry_windows_metadata',
+          upgradeNotes: 'Upgrade notes.',
+          rollbackNotes: 'Rollback notes.',
+        }),
+      ),
+    ).toEqual([])
+    expect(
+      validateCatalogConsistency(
+        envelope({
+          component: 'server',
+          version: '0.3.6',
+          channel: 'stable',
+          releaseId: 'server-0.3.6-abcdef123456',
+          publishedAt: 1,
+          sourceRevision: 'abcdef123456',
+          notes: 'Server notes.',
+          platforms: ['linux'],
+          architectures: ['amd64'],
+          artifacts: [
+            {
+              id: 'server-linux-amd64',
+              name: 'monitoring-server-linux-amd64.tar.gz',
+              platform: 'linux',
+              architecture: 'amd64',
+              checksum: 'a'.repeat(64),
+              sizeBytes: 10,
+            },
+          ],
+          minimumServerVersion: '0.3.6',
+          protocolRange: { minimum: 2, maximum: 1 },
+          databaseMigration: '0016_telemetry_windows_metadata',
+          upgradeNotes: 'Upgrade notes.',
+          rollbackNotes: 'Rollback notes.',
+        }),
+      ).join('\n'),
+    ).toMatch(/invalid protocolRange/)
 
     // Sparse coverage: linux/amd64 + windows/amd64 without linux/arm64 or windows/arm64.
     expect(
@@ -248,6 +475,11 @@ describe('release platform validation', () => {
 
   test('release doctor reports the cross-platform target matrix and Windows trust model', () => {
     const checks = runReleaseDoctor()
+    const manifestCheck = checks.find((check) => check.name === 'version-manifest')
+    expect(manifestCheck?.status).toBe('ok')
+    expect(manifestCheck?.detail).toContain('agent version.go are consistent')
+    const journalCheck = checks.find((check) => check.name === 'migration-journal')
+    expect(journalCheck?.status).toBe('ok')
     const targets = checks.find((check) => check.name === 'release-targets')
     expect(targets?.status).toBe('ok')
     expect(targets?.detail).toContain('agent=linux/amd64, linux/arm64, windows/amd64')
@@ -272,7 +504,9 @@ describe('deterministic release packaging and verification', () => {
         epochSeconds: 1_767_225_600,
         timestampIso: new Date(1_767_225_600 * 1000).toISOString(),
         signingKey: keys.privateKey,
-        notes: 'Deterministic test release notes',
+        // A release is not development merely because its notes mention
+        // "Development"; only the explicit development prefix is non-official.
+        notes: 'Development tooling deterministic test release notes',
       }
       const first = await buildAgentRelease({ ...common, outputRoot: rootA })
       const second = await buildAgentRelease({ ...common, outputRoot: rootB })
@@ -303,10 +537,25 @@ describe('deterministic release packaging and verification', () => {
       expect(
         readFileSync(path.join(first.directory, 'monitoring-agent-linux-amd64')).subarray(0, 4),
       ).toEqual(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))
-      // The Windows artifact is a real Go-built PE32+ AMD64 executable.
-      validateWindowsPeBytes(
-        'monitoring-agent-windows-amd64.exe',
-        readFileSync(path.join(first.directory, 'monitoring-agent-windows-amd64.exe')),
+      // The Windows artifact is a real Go-built PE32+ AMD64 executable and the
+      // Linux artifacts are real ELF64 executables for their target machines.
+      const windowsBytes = readFileSync(
+        path.join(first.directory, 'monitoring-agent-windows-amd64.exe'),
+      )
+      validateWindowsPeBytes('monitoring-agent-windows-amd64.exe', windowsBytes)
+      const linuxAmd64Bytes = readFileSync(
+        path.join(first.directory, 'monitoring-agent-linux-amd64'),
+      )
+      const linuxArm64Bytes = readFileSync(
+        path.join(first.directory, 'monitoring-agent-linux-arm64'),
+      )
+      expect(() => validateLinuxElfBytes('linux-amd64', linuxAmd64Bytes, 'amd64')).not.toThrow()
+      expect(() => validateLinuxElfBytes('linux-arm64', linuxArm64Bytes, 'arm64')).not.toThrow()
+      expect(() => validateLinuxElfBytes('linux-amd64', linuxAmd64Bytes, 'arm64')).toThrow(
+        /unexpected ELF machine/,
+      )
+      expect(() => validateLinuxElfBytes('windows-as-linux', windowsBytes, 'amd64')).toThrow(
+        /missing ELF magic/,
       )
 
       const verified = await verifyReleaseDirectory(first.directory, { publicKey: keys.publicKey })
@@ -330,7 +579,9 @@ describe('deterministic release packaging and verification', () => {
           ?.name,
       ).toBe('monitoring-agent-windows-amd64.exe')
       expect(catalog.payload.releases[0]?.protocolRange).toEqual({ minimum: 1, maximum: 1 })
-      expect(catalog.payload.releases[0]?.notes).toContain('Deterministic test release notes')
+      expect(catalog.payload.releases[0]?.notes).toContain(
+        'Development tooling deterministic test release notes',
+      )
 
       const manifest = JSON.parse(
         readFileSync(path.join(first.directory, 'manifest.json'), 'utf8'),
@@ -513,6 +764,59 @@ describe('deterministic release packaging and verification', () => {
         verifyReleaseDirectory(wrongPlatformMetadata, { publicKey: keys.publicKey }),
       ).rejects.toThrow(/duplicate artifact target|platform|Invalid release catalog/i)
 
+      // A re-signed Linux artifact that is actually a Windows PE payload is rejected.
+      const wrongLinuxPayload = copy('wrong-linux-payload')
+      const windowsPayload = readFileSync(
+        path.join(wrongLinuxPayload, 'monitoring-agent-windows-amd64.exe'),
+      )
+      writeFileSync(path.join(wrongLinuxPayload, 'monitoring-agent-linux-amd64'), windowsPayload)
+      const windowsPayloadDigest = createHash('sha256').update(windowsPayload).digest('hex')
+      resignCatalog(wrongLinuxPayload, (payload) => {
+        const artifact = payload.releases[0]!.artifacts.find(
+          (item) => item.platform === 'linux' && item.architecture === 'amd64',
+        )!
+        artifact.checksum = windowsPayloadDigest
+        artifact.sizeBytes = windowsPayload.byteLength
+      })
+      resignManifest(wrongLinuxPayload, (manifest) => {
+        const release = manifest.releases.find(
+          (item) => item.platform === 'linux' && item.arch === 'amd64',
+        )!
+        release.checksum = windowsPayloadDigest
+        release.sizeBytes = windowsPayload.byteLength
+      })
+      await refreshChecksums(wrongLinuxPayload)
+      await expect(
+        verifyReleaseDirectory(wrongLinuxPayload, { publicKey: keys.publicKey }),
+      ).rejects.toThrow(/not a valid ELF64 executable/)
+
+      // A tampered outer signingKeyId (outside the signed payload) is rejected.
+      const keyIdMismatch = copy('key-id-mismatch')
+      const keyIdCatalogPath = path.join(keyIdMismatch, 'release-catalog.json')
+      const keyIdEnvelope = JSON.parse(
+        readFileSync(keyIdCatalogPath, 'utf8'),
+      ) as ReleaseCatalogEnvelope
+      keyIdEnvelope.signingKeyId = signingKeyIdFor(other.publicKey)
+      writeFileSync(keyIdCatalogPath, `${JSON.stringify(keyIdEnvelope, null, 2)}\n`)
+      await refreshChecksums(keyIdMismatch)
+      await expect(
+        verifyReleaseDirectory(keyIdMismatch, { publicKey: keys.publicKey }),
+      ).rejects.toThrow(/signingKeyId/)
+
+      // Top-level manifest version metadata cannot disagree with the catalog.
+      const manifestVersionMismatch = copy('manifest-version-mismatch')
+      const mismatchManifestPath = path.join(manifestVersionMismatch, 'manifest.json')
+      const mismatchManifest = JSON.parse(readFileSync(mismatchManifestPath, 'utf8')) as Record<
+        string,
+        unknown
+      >
+      mismatchManifest.version = '9.9.9'
+      writeFileSync(mismatchManifestPath, `${JSON.stringify(mismatchManifest, null, 2)}\n`)
+      await refreshChecksums(manifestVersionMismatch)
+      await expect(
+        verifyReleaseDirectory(manifestVersionMismatch, { publicKey: keys.publicKey }),
+      ).rejects.toThrow(/manifest version does not match/)
+
       // Re-signed manifest entry using an unsupported platform is rejected.
       const unsupportedManifestPlatform = copy('unsupported-manifest-platform')
       resignManifest(unsupportedManifestPlatform, (manifest) => {
@@ -616,6 +920,47 @@ describe('deterministic release packaging and verification', () => {
       expect(unsignedVerified.catalogSigned).toBe(false)
       expect(unsignedVerified.legacyManifestSigned).toBe(false)
 
+      // Embedded manifest notes must respect the server's 4000-character limit.
+      const longManifestNotes = copy('long-manifest-notes')
+      resignManifest(longManifestNotes, (manifest) => {
+        for (const release of manifest.releases) {
+          release.notes = 'n'.repeat(MAX_RELEASE_NOTES_LENGTH + 1)
+        }
+      })
+      await refreshChecksums(longManifestNotes)
+      await expect(
+        verifyReleaseDirectory(longManifestNotes, { publicKey: keys.publicKey }),
+      ).rejects.toThrow(/manifest notes.*exceed the server limit of 4000/)
+
+      // Agent catalog notes follow the same release-notes policy.
+      const longCatalogNotes = copy('long-catalog-notes')
+      resignCatalog(longCatalogNotes, (payload) => {
+        payload.releases[0]!.notes = 'n'.repeat(MAX_RELEASE_NOTES_LENGTH + 1)
+      })
+      await refreshChecksums(longCatalogNotes)
+      await expect(
+        verifyReleaseDirectory(longCatalogNotes, { publicKey: keys.publicKey }),
+      ).rejects.toThrow(/catalog notes.*exceed the release-notes limit of 4000/)
+
+      // A signed but explicitly development/non-official build fails --require-official.
+      const development = copy('signed-development')
+      resignCatalog(development, (payload) => {
+        payload.releases[0]!.notes =
+          'Development build (not an official release). Signed development build.'
+      })
+      await refreshChecksums(development)
+      const developmentVerified = await verifyReleaseDirectory(development, {
+        publicKey: keys.publicKey,
+      })
+      expect(developmentVerified.catalogSigned).toBe(true)
+      expect(developmentVerified.official).toBe(false)
+      await expect(
+        verifyReleaseDirectory(development, {
+          publicKey: keys.publicKey,
+          requireOfficialFiles: true,
+        }),
+      ).rejects.toThrow(/development\/non-official/)
+
       // Invalid release metadata (bad version) is rejected even when signed.
       const invalid = copy('invalid-metadata')
       const invalidCatalogPath = path.join(invalid, 'release-catalog.json')
@@ -683,6 +1028,586 @@ describe('deterministic release packaging and verification', () => {
       rmSync(root, { recursive: true, force: true })
     }
   }, 120_000)
+})
+
+describe('release catalog refresh and staging cleanup', () => {
+  test('re-signing a catalog updates signingKeyId and checksums and rejects invalid catalogs', async () => {
+    const oldKeys = identityPair()
+    const newKeys = identityPair()
+    const root = makeTempDir('monitoring-release-resign-')
+    try {
+      const entry: ReleaseCatalogEntry = {
+        component: 'agent',
+        version: '0.8.0',
+        channel: 'stable',
+        releaseId: 'agent-0.8.0-abcdef123456',
+        publishedAt: 1,
+        sourceRevision: 'abcdef123456',
+        notes: 'Release notes.',
+        platforms: ['linux'],
+        architectures: ['amd64'],
+        artifacts: [
+          {
+            id: 'linux-amd64',
+            name: 'monitoring-agent-linux-amd64',
+            platform: 'linux',
+            architecture: 'amd64',
+            checksum: 'a'.repeat(64),
+            sizeBytes: 10,
+          },
+        ],
+        minimumServerVersion: null,
+        protocolRange: { minimum: 1, maximum: 1 },
+        databaseMigration: null,
+        upgradeNotes: 'Upgrade notes.',
+        rollbackNotes: 'Rollback notes.',
+      }
+      const payload = { schemaVersion: 1, generatedAt: 1, releases: [entry] }
+      const initialEnvelope: ReleaseCatalogEnvelope = {
+        schemaVersion: 1,
+        payload,
+        signature: signPayload(payload, oldKeys.privateKey),
+        signingKeyId: signingKeyIdFor(oldKeys.publicKey),
+      }
+      const directory = path.join(root, 'release')
+      mkdirSync(directory, { recursive: true })
+      const catalogPath = path.join(directory, 'release-catalog.json')
+      writeFileSync(catalogPath, `${JSON.stringify(initialEnvelope, null, 2)}\n`)
+
+      const rotated = await resignReleaseCatalog(directory, newKeys.privateKey)
+      expect(rotated.signingKeyId).toBe(signingKeyIdFor(newKeys.publicKey))
+      expect(rotated.signingKeyId).not.toBe(signingKeyIdFor(oldKeys.publicKey))
+      expect(
+        verifyPayloadSignature(
+          rotated.payload,
+          rotated.signature,
+          newKeys.publicKey,
+          rotated.signingKeyId,
+        ),
+      ).toBe(true)
+      expect(verifyPayloadSignature(rotated.payload, rotated.signature, oldKeys.publicKey)).toBe(
+        false,
+      )
+      const checksums = await readChecksums(path.join(directory, 'checksums.txt'))
+      expect(checksums.get('release-catalog.json')).toBe(await sha256File(catalogPath))
+      expect(checksums.has('checksums.txt')).toBe(false)
+
+      // Refreshing a catalog in a directory that already has checksums.txt
+      // must not checksum the previous checksums.txt file.
+      const refreshedAgain = await resignReleaseCatalog(directory, oldKeys.privateKey)
+      expect(refreshedAgain.signingKeyId).toBe(signingKeyIdFor(oldKeys.publicKey))
+      const checksumsAgain = await readChecksums(path.join(directory, 'checksums.txt'))
+      expect(checksumsAgain.has('checksums.txt')).toBe(false)
+      expect(checksumsAgain.get('release-catalog.json')).toBe(await sha256File(catalogPath))
+
+      const invalidDirectory = path.join(root, 'invalid')
+      mkdirSync(invalidDirectory, { recursive: true })
+      const invalidPayload = {
+        schemaVersion: 1,
+        generatedAt: 1,
+        releases: [{ ...entry, artifacts: [] }],
+      }
+      writeFileSync(
+        path.join(invalidDirectory, 'release-catalog.json'),
+        `${JSON.stringify(
+          {
+            schemaVersion: 1,
+            payload: invalidPayload,
+            signature: signPayload(invalidPayload, oldKeys.privateKey),
+          },
+          null,
+          2,
+        )}\n`,
+      )
+      await expect(resignReleaseCatalog(invalidDirectory, newKeys.privateKey)).rejects.toThrow(
+        /invalid release catalog/i,
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('postverify accepts mixed-platform catalogs and rejects signingKeyId mismatches', () => {
+    const keys = identityPair()
+    const other = identityPair()
+    const root = makeTempDir('monitoring-release-postverify-')
+    try {
+      const entry: ReleaseCatalogEntry = {
+        component: 'agent',
+        version: '0.8.0',
+        channel: 'stable',
+        releaseId: 'agent-0.8.0-abcdef123456',
+        publishedAt: 1,
+        sourceRevision: 'abcdef123456',
+        notes: 'Release notes.',
+        platforms: ['linux', 'windows'],
+        architectures: ['amd64'],
+        artifacts: [
+          {
+            id: 'linux-amd64',
+            name: 'monitoring-agent-linux-amd64',
+            platform: 'linux',
+            architecture: 'amd64',
+            checksum: 'a'.repeat(64),
+            sizeBytes: 10,
+          },
+          {
+            id: 'windows-amd64',
+            name: 'monitoring-agent-windows-amd64.exe',
+            platform: 'windows',
+            architecture: 'amd64',
+            checksum: 'b'.repeat(64),
+            sizeBytes: 10,
+            url: 'https://example.invalid/releases/monitoring-agent-windows-amd64.exe',
+          },
+        ],
+        minimumServerVersion: null,
+        protocolRange: { minimum: 1, maximum: 1 },
+        databaseMigration: null,
+        upgradeNotes: 'Upgrade notes.',
+        rollbackNotes: 'Rollback notes.',
+      }
+      const payload = { schemaVersion: 1, generatedAt: 1, releases: [entry] }
+      const envelope: ReleaseCatalogEnvelope = {
+        schemaVersion: 1,
+        payload,
+        signature: signPayload(payload, keys.privateKey),
+        signingKeyId: signingKeyIdFor(keys.publicKey),
+      }
+      const catalogPath = path.join(root, 'release-catalog.json')
+      const publicKeyPath = path.join(root, 'public.pem')
+      writeFileSync(catalogPath, `${JSON.stringify(envelope, null, 2)}\n`)
+      writeFileSync(publicKeyPath, keys.publicKey)
+      const args = (catalog: string) => [
+        'bun',
+        'run',
+        path.join(import.meta.dir, '..', 'scripts/release-postverify.ts'),
+        '--component',
+        'agent',
+        '--version',
+        '0.8.0',
+        '--catalog',
+        catalog,
+        '--public-key',
+        publicKeyPath,
+      ]
+      const valid = Bun.spawnSync(args(catalogPath), { stdout: 'pipe', stderr: 'pipe' })
+      expect(valid.exitCode).toBe(0)
+      expect(valid.stdout.toString()).toContain('verified catalog')
+
+      const mismatchPath = path.join(root, 'mismatch-catalog.json')
+      writeFileSync(
+        mismatchPath,
+        `${JSON.stringify(
+          { ...envelope, signingKeyId: signingKeyIdFor(other.publicKey) },
+          null,
+          2,
+        )}\n`,
+      )
+      const mismatch = Bun.spawnSync(args(mismatchPath), { stdout: 'pipe', stderr: 'pipe' })
+      expect(mismatch.exitCode).not.toBe(0)
+      expect(mismatch.stderr.toString()).toContain('signingKeyId')
+
+      // --check-assets validates Linux agent artifacts are ELF64 for the declared arch.
+      const linuxBytes = syntheticElfBytes(0x3e)
+      const preloadPath = path.join(root, 'fetch-preload.mjs')
+      writeFileSync(
+        preloadPath,
+        "import { readFileSync } from 'node:fs'\nglobalThis.fetch = async () => new Response(readFileSync(process.env.POSTVERIFY_TEST_BYTES), { status: 200 })\n",
+      )
+      const bytesPath = path.join(root, 'artifact-bytes.bin')
+      const linuxCatalog = (bytes: Buffer): string => {
+        const artifact = {
+          id: 'linux-amd64' as const,
+          name: 'monitoring-agent-linux-amd64',
+          platform: 'linux' as const,
+          architecture: 'amd64' as const,
+          checksum: createHash('sha256').update(bytes).digest('hex'),
+          sizeBytes: bytes.byteLength,
+          url: 'https://example.invalid/releases/monitoring-agent-linux-amd64',
+        }
+        const assetPayload = {
+          schemaVersion: 1,
+          generatedAt: 1,
+          releases: [
+            {
+              ...entry,
+              version: '0.9.0',
+              releaseId: 'agent-0.9.0-abcdef123456',
+              platforms: ['linux'],
+              architectures: ['amd64'],
+              artifacts: [artifact],
+            },
+          ],
+        }
+        const assetEnvelope: ReleaseCatalogEnvelope = {
+          schemaVersion: 1,
+          payload: assetPayload,
+          signature: signPayload(assetPayload, keys.privateKey),
+          signingKeyId: signingKeyIdFor(keys.publicKey),
+        }
+        const catalog = path.join(root, `asset-catalog-${bytes.byteLength}.json`)
+        writeFileSync(catalog, `${JSON.stringify(assetEnvelope, null, 2)}\n`)
+        return catalog
+      }
+      const assetArgs = (catalog: string) => [
+        'bun',
+        '--preload',
+        preloadPath,
+        path.join(import.meta.dir, '..', 'scripts/release-postverify.ts'),
+        '--component',
+        'agent',
+        '--version',
+        '0.9.0',
+        '--catalog',
+        catalog,
+        '--public-key',
+        publicKeyPath,
+        '--check-assets',
+      ]
+      writeFileSync(bytesPath, linuxBytes)
+      const validAsset = Bun.spawnSync(assetArgs(linuxCatalog(linuxBytes)), {
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: { ...process.env, POSTVERIFY_TEST_BYTES: bytesPath },
+      })
+      expect(validAsset.exitCode).toBe(0)
+      expect(validAsset.stdout.toString()).toContain('with anonymous artifact downloads')
+
+      const peBytes = syntheticPeBytes()
+      writeFileSync(bytesPath, peBytes)
+      const invalidAsset = Bun.spawnSync(assetArgs(linuxCatalog(peBytes)), {
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: { ...process.env, POSTVERIFY_TEST_BYTES: bytesPath },
+      })
+      expect(invalidAsset.exitCode).not.toBe(0)
+      expect(invalidAsset.stderr.toString()).toContain('not a valid ELF64 executable')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('removes the server staging directory when a release build fails', async () => {
+    const keys = identityPair()
+    const root = makeTempDir('monitoring-release-stage-')
+    try {
+      const sourceRoot = path.join(root, 'source')
+      mkdirSync(path.join(sourceRoot, 'apps/server/src'), { recursive: true })
+      mkdirSync(path.join(sourceRoot, 'apps/agent'), { recursive: true })
+      writeFileSync(path.join(sourceRoot, 'apps/server/src/index.ts'), '// test placeholder\n')
+      writeFileSync(
+        path.join(sourceRoot, 'version.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          server: '0.9.9',
+          agent: '0.9.0',
+          api: 'v1',
+          agentProtocol: 1,
+          databaseMigration: '0017_windows_disk_metrics',
+          releaseCatalogSchema: 1,
+          releaseManifestSchema: 1,
+        }),
+      )
+      const outputRoot = path.join(root, 'output')
+      await expect(
+        buildServerRelease({
+          root: sourceRoot,
+          outputRoot,
+          version: '0.9.9',
+          channel: 'stable',
+          commit: 'abcdef1234567890',
+          epochSeconds: 1_767_225_600,
+          timestampIso: new Date(1_767_225_600 * 1000).toISOString(),
+          signingKey: keys.privateKey,
+          notes: 'staging cleanup test',
+          skipBuild: true,
+        }),
+      ).rejects.toThrow(/Server bundle is missing/)
+      const releaseDirectory = path.join(outputRoot, 'server', '0.9.9')
+      expect(existsSync(path.join(releaseDirectory, '.staging'))).toBe(false)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('release version sync and migration journal validation', () => {
+  test('release:prepare updates version.json and version.go atomically and detects drift', async () => {
+    const root = makeTempDir('monitoring-release-prepare-')
+    try {
+      writeVersionFixture(root)
+      expect(validateVersionManifestConsistency(root)).toEqual([])
+      expect(resolveAgentBuildVersion(root)).toBe('0.9.0')
+      expect(readAgentBuildVersion(root)).toBe('0.9.0')
+
+      const dryRun = await prepareRelease({
+        component: 'agent',
+        bumpOrVersion: 'patch',
+        root,
+        dryRun: true,
+        allowDirty: true,
+      })
+      expect(dryRun.version).toBe('0.9.1')
+      expect(dryRun.wroteVersion).toBe(false)
+      expect(dryRun.wroteGoVersion).toBe(false)
+      expect(JSON.parse(readFileSync(path.join(root, 'version.json'), 'utf8')).agent).toBe('0.9.0')
+      expect(readAgentBuildVersion(root)).toBe('0.9.0')
+
+      const agentPrepared = await prepareRelease({
+        component: 'agent',
+        bumpOrVersion: 'patch',
+        root,
+        allowDirty: true,
+      })
+      expect(agentPrepared.version).toBe('0.9.1')
+      expect(agentPrepared.wroteVersion).toBe(true)
+      expect(agentPrepared.wroteGoVersion).toBe(true)
+      expect(JSON.parse(readFileSync(path.join(root, 'version.json'), 'utf8'))).toMatchObject({
+        server: '0.4.0',
+        agent: '0.9.1',
+        api: 'v1',
+        agentProtocol: 1,
+        databaseMigration: '0001_current',
+      })
+      expect(
+        readFileSync(path.join(root, 'apps/agent/internal/buildinfo/version.go'), 'utf8'),
+      ).toContain('var Version = "0.9.1"')
+      expect(
+        readdirSync(path.join(root, 'apps/agent/internal/buildinfo')).filter((name) =>
+          name.includes('.tmp-'),
+        ),
+      ).toEqual([])
+      expect(validateVersionManifestConsistency(root)).toEqual([])
+      expect(resolveAgentBuildVersion(root)).toBe('0.9.1')
+
+      const serverRoot = makeTempDir('monitoring-release-prepare-server-')
+      try {
+        writeVersionFixture(serverRoot, { agentVersion: '0.9.1' })
+        const serverPrepared = await prepareRelease({
+          component: 'server',
+          bumpOrVersion: 'minor',
+          root: serverRoot,
+          allowDirty: true,
+        })
+        expect(serverPrepared.version).toBe('0.5.0')
+        expect(serverPrepared.wroteVersion).toBe(true)
+        expect(serverPrepared.wroteGoVersion).toBe(false)
+        expect(readAgentBuildVersion(serverRoot)).toBe('0.9.1')
+        expect(
+          JSON.parse(readFileSync(path.join(serverRoot, 'version.json'), 'utf8')),
+        ).toMatchObject({
+          server: '0.5.0',
+          agent: '0.9.1',
+        })
+      } finally {
+        rmSync(serverRoot, { recursive: true, force: true })
+      }
+
+      const driftRoot = makeTempDir('monitoring-release-drift-')
+      try {
+        writeVersionFixture(driftRoot, { agentVersion: '0.9.0', goVersion: '0.8.0' })
+        expect(validateVersionManifestConsistency(driftRoot).join('\n')).toMatch(
+          /version\.json agent \(0\.9\.0\) does not match .*version\.go \(0\.8\.0\)/,
+        )
+        expect(() => resolveAgentBuildVersion(driftRoot)).toThrow(/Agent version drift/)
+        await expect(
+          prepareRelease({
+            component: 'agent',
+            bumpOrVersion: 'patch',
+            root: driftRoot,
+            allowDirty: true,
+          }),
+        ).rejects.toThrow(/does not match/)
+      } finally {
+        rmSync(driftRoot, { recursive: true, force: true })
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('migration journal validation rejects malformed, non-increasing and future timestamps', async () => {
+    const root = makeTempDir('monitoring-release-journal-')
+    try {
+      writeVersionFixture(root)
+      expect(validateMigrationJournal(root, 10_000_000)).toEqual([])
+      const journalPath = path.join(root, 'packages/database/migrations/meta/_journal.json')
+      const writeJournal = (entries: unknown) =>
+        writeFileSync(journalPath, `${JSON.stringify({ version: '7', entries })}\n`)
+
+      writeJournal([
+        { idx: 0, version: '6', when: 5_000, tag: '0000_a' },
+        { idx: 1, version: '6', when: 5_000, tag: '0001_current' },
+      ])
+      expect(validateMigrationJournal(root, 10_000_000).join('\n')).toMatch(/strictly increasing/)
+
+      writeJournal([
+        { idx: 0, version: '6', when: 10_000_000 + 300_001, tag: '0000_a' },
+        { idx: 1, version: '6', when: 10_000_000 + 600_000, tag: '0001_current' },
+      ])
+      expect(validateMigrationJournal(root, 10_000_000, 300_000).join('\n')).toMatch(
+        /in the future/,
+      )
+      // Exactly at the tolerance boundary is accepted as clock-skew tolerance.
+      expect(validateMigrationJournal(root, 10_000_000 + 300_000, 300_000).join('\n')).not.toMatch(
+        /in the future/,
+      )
+
+      writeJournal([
+        { idx: 0, version: '6', when: 5_000, tag: '0000_a' },
+        { idx: 2, version: '6', when: 6_000 },
+      ])
+      const malformed = validateMigrationJournal(root, 10_000_000).join('\n')
+      expect(malformed).toMatch(/idx 2/)
+      expect(malformed).toMatch(/missing or invalid tag/)
+
+      writeJournal('not-an-array')
+      expect(validateMigrationJournal(root, 10_000_000).join('\n')).toMatch(
+        /non-empty entries array/,
+      )
+      writeFileSync(journalPath, '{not json')
+      expect(validateMigrationJournal(root, 10_000_000).join('\n')).toMatch(/not valid JSON/)
+      rmSync(journalPath)
+      expect(validateMigrationJournal(root, 10_000_000).join('\n')).toMatch(/journal is missing/)
+
+      // Future journal timestamps fail both doctor and release:prepare.
+      writeVersionFixture(root, {
+        journal: {
+          version: '7',
+          entries: [
+            { idx: 0, version: '6', when: 5_000, tag: '0000_a' },
+            {
+              idx: 1,
+              version: '6',
+              when: Date.now() + 600_000,
+              tag: '0001_current',
+            },
+          ],
+        },
+      })
+      expect(validateVersionManifestConsistency(root).join('\n')).toMatch(/in the future/)
+      const checks = runReleaseDoctor(root)
+      const manifestCheck = checks.find((check) => check.name === 'version-manifest')
+      expect(manifestCheck?.status).toBe('ok')
+      const journalCheck = checks.find((check) => check.name === 'migration-journal')
+      expect(journalCheck?.status).toBe('fail')
+      expect(journalCheck?.detail).toMatch(/in the future/)
+      await expect(
+        prepareRelease({
+          component: 'server',
+          bumpOrVersion: 'minor',
+          root,
+          allowDirty: true,
+        }),
+      ).rejects.toThrow(/in the future/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('rejects release notes exceeding the 4000-character limit', () => {
+    const base = '# Rackonte Agent 1.0.0\n\nAgent rollout, upgrade and deploy guidance.\n\n'
+    const atLimit = `${base}${'a'.repeat(4000 - base.length)}`
+    const overLimit = `${atLimit}a`
+    expect(atLimit.length).toBe(4000)
+    expect(validateReleaseNotes('agent', '1.0.0', atLimit)).toEqual({ valid: true, errors: [] })
+    const validation = validateReleaseNotes('agent', '1.0.0', overLimit)
+    expect(validation.valid).toBe(false)
+    expect(validation.errors.join('\n')).toMatch(/too long \(4001 characters; maximum 4000\)/)
+  })
+
+  test('current release notes exist and validate', () => {
+    const manifest = loadVersionManifest()
+    for (const component of ['server', 'agent'] as const) {
+      const version = manifest[component]
+      const notesPath = path.join(
+        import.meta.dir,
+        '..',
+        'release-notes',
+        `${component}-${version}.md`,
+      )
+      expect(existsSync(notesPath)).toBe(true)
+      const text = readFileSync(notesPath, 'utf8')
+      expect(validateReleaseNotes(component, version, text).valid).toBe(true)
+      // Dry-run/development builds prepend the development marker; current
+      // notes must still fit the server's 4000-character embedded limit.
+      expect(text.length + DEVELOPMENT_BUILD_NOTES_PREFIX.length).toBeLessThanOrEqual(
+        MAX_RELEASE_NOTES_LENGTH,
+      )
+    }
+  })
+
+  test('release:build rejects embedded notes exceeding the server 4000-character limit before writing artifacts', async () => {
+    const keys = identityPair()
+    const root = makeTempDir('monitoring-release-notes-limit-')
+    try {
+      const commit = 'abcdef1234567890abcdef1234567890abcdef12'
+      const epochSeconds = 1_767_225_600
+      const timestampIso = new Date(epochSeconds * 1000).toISOString()
+      const agentOut = path.join(root, 'agent-out')
+      const agentBase = {
+        outputRoot: agentOut,
+        version: '1.0.0',
+        channel: 'stable' as const,
+        commit,
+        epochSeconds,
+        timestampIso,
+        signingKey: keys.privateKey,
+      }
+      await expect(
+        buildAgentRelease({
+          ...agentBase,
+          notes: 'x'.repeat(MAX_RELEASE_NOTES_LENGTH + 1),
+        }),
+      ).rejects.toThrow(
+        /Release notes for agent 1\.0\.0 exceed the server limit of 4000 characters.*4001 characters/,
+      )
+      expect(existsSync(agentOut)).toBe(false)
+
+      // The development-build prefix is part of the embedded notes and counts
+      // toward the limit even when the source notes themselves are <= 4000.
+      await expect(
+        buildAgentRelease({
+          ...agentBase,
+          allowDirty: true,
+          notes: 'x'.repeat(MAX_RELEASE_NOTES_LENGTH - DEVELOPMENT_BUILD_NOTES_PREFIX.length + 1),
+        }),
+      ).rejects.toThrow(/development-build prefix.*shorten the source notes by at least 1/)
+      expect(existsSync(agentOut)).toBe(false)
+
+      const serverOut = path.join(root, 'server-out')
+      await expect(
+        buildServerRelease({
+          outputRoot: serverOut,
+          version: '1.0.0',
+          channel: 'stable',
+          commit,
+          epochSeconds,
+          timestampIso,
+          signingKey: keys.privateKey,
+          notes: 'y'.repeat(MAX_RELEASE_NOTES_LENGTH + 1),
+          skipBuild: true,
+        }),
+      ).rejects.toThrow(
+        /Release notes for server 1\.0\.0 exceed the server limit of 4000 characters.*catalog notes.*catalog upgradeNotes/,
+      )
+      expect(existsSync(serverOut)).toBe(false)
+
+      expect(() =>
+        validateEmbeddedReleaseNotes('agent', '1.0.0', [
+          { label: 'manifest linux/amd64 notes', value: 'z'.repeat(MAX_RELEASE_NOTES_LENGTH) },
+        ]),
+      ).not.toThrow()
+      expect(() =>
+        validateEmbeddedReleaseNotes('agent', '1.0.0', [
+          { label: 'manifest linux/amd64 notes', value: 'z'.repeat(MAX_RELEASE_NOTES_LENGTH + 1) },
+        ]),
+      ).toThrow(/4001 characters/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('release command argument handling', () => {

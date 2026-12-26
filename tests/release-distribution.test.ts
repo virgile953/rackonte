@@ -1012,7 +1012,49 @@ test('catalog publication script creates branch, preserves entries and is idempo
   ])
   expect(duplicate.exitCode).toBe(0)
   expect(runGit(['--git-dir', bare, 'rev-parse', 'gh-pages'], dir)).toBe(before)
+  const preflightArgs = (releaseDir: string) => [
+    'bun',
+    'run',
+    join(import.meta.dir, '..', 'scripts/release-catalog-publish.ts'),
+    '--component',
+    'server',
+    '--version',
+    '0.2.1',
+    '--release-dir',
+    releaseDir,
+    '--container-digest',
+    `sha256:${'c'.repeat(64)}`,
+    '--key-file',
+    keyFile,
+    '--trusted-keys',
+    keysFile,
+    '--repo-root',
+    work,
+    '--preflight-only',
+  ]
+  const validPreflight = Bun.spawnSync(preflightArgs(serverDir), {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  expect(validPreflight.exitCode).toBe(0)
+  expect(validPreflight.stdout.toString()).toContain('release already published')
+  // Workflows run server preflight before the image digest is known.
+  const digestlessPreflight = Bun.spawnSync(
+    preflightArgs(serverDir).filter(
+      (arg, index, args) =>
+        arg !== '--container-digest' && args[index - 1] !== '--container-digest',
+    ),
+    { stdout: 'pipe', stderr: 'pipe' },
+  )
+  expect(digestlessPreflight.exitCode).toBe(0)
+  expect(digestlessPreflight.stdout.toString()).toContain('release already published')
   const mutated = await makeReleaseDir('server', '0.2.1', 'e'.repeat(64))
+  const mutatedPreflight = Bun.spawnSync(preflightArgs(mutated), {
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  expect(mutatedPreflight.exitCode).not.toBe(0)
+  expect(mutatedPreflight.stderr.toString()).toContain('immutable release')
   const conflict = publish([
     '--component',
     'server',
@@ -1407,13 +1449,20 @@ test('Windows agent build scripts and workflows cover cross-build, native CI and
   )
   expect(buildScript).toContain('build windows amd64 ".exe"')
   expect(buildScript).toContain('SHA256SUMS')
+  expect(buildScript).toContain('go version -m "$output"')
+  expect(buildScript).toContain('GOOS=$platform')
+  expect(buildScript).toContain('4d5a*')
   const makefile = fs.readFileSync(join(root, 'apps/agent/Makefile'), 'utf8')
   expect(makefile).toContain('build-windows')
   expect(makefile).toContain('build-linux')
   expect(makefile).toContain('build-all')
+  expect(makefile).toContain('COMMIT="$(COMMIT)"')
+  expect(makefile).toContain('BUILD_TIMESTAMP="$(BUILD_TIMESTAMP)"')
   const agentBuild = fs.readFileSync(join(root, 'scripts/build-agent.ts'), 'utf8')
   expect(agentBuild).toContain(`monitoring-agent-\${version}-windows-amd64.exe`)
   expect(agentBuild).toContain("platform: 'windows'")
+  expect(agentBuild).toContain('resolveAgentBuildVersion(root)')
+  expect(agentBuild).toContain('channelForVersion(version)')
   const releaseBuild = fs.readFileSync(join(root, 'scripts/lib/release-build.ts'), 'utf8')
   expect(releaseBuild).toContain(`monitoring-agent-windows-\${architecture}.exe`)
   expect(releaseBuild).toContain('AGENT_RELEASE_TARGETS')
@@ -1423,6 +1472,7 @@ test('Windows agent build scripts and workflows cover cross-build, native CI and
   expect(releaseVerify).toContain("platform ?? 'linux'")
   const postverify = fs.readFileSync(join(root, 'scripts/release-postverify.ts'), 'utf8')
   expect(postverify).toContain('validateWindowsPeBytes')
+  expect(postverify).toContain('validateLinuxElfBytes')
   expect(postverify).toContain('No Microsoft Authenticode')
 
   const ci = fs.readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')
@@ -1435,6 +1485,9 @@ test('Windows agent build scripts and workflows cover cross-build, native CI and
   expect(ci).toContain('install-rackonte.ps1')
   expect(ci).toContain('System.Management.Automation.Language.Parser')
   expect(ci).toContain('release:build --component agent')
+  expect(ci).toContain("$channel = if ($version -match '-') { 'beta' } else { 'stable' }")
+  expect(ci).toContain('--ephemeral-key --allow-dirty')
+  expect(ci).not.toContain('RELEASE_SIGNING_PRIVATE_KEY')
   expect(ci).toContain('release:verify')
   expect(ci).toContain('monitoring-agent-windows-amd64.exe')
   expect(ci).toContain('monitoring-agent-go-"*"-windows-amd64.exe')

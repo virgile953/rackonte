@@ -5,13 +5,13 @@ APP_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 build: build-all
 
 build-all:
-	VERSION="$(VERSION)" ./scripts/build.sh all
+	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_TIMESTAMP="$(BUILD_TIMESTAMP)" ./scripts/build.sh all
 
 build-linux:
-	VERSION="$(VERSION)" ./scripts/build.sh linux
+	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_TIMESTAMP="$(BUILD_TIMESTAMP)" ./scripts/build.sh linux
 
 build-windows:
-	VERSION="$(VERSION)" ./scripts/build.sh windows
+	VERSION="$(VERSION)" COMMIT="$(COMMIT)" BUILD_TIMESTAMP="$(BUILD_TIMESTAMP)" ./scripts/build.sh windows
 
 test:
 	go test ./...

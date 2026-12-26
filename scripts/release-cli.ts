@@ -4,13 +4,10 @@ import { rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { OFFICIAL_DISTRIBUTION, releaseTagFor } from '../packages/shared/src/distribution.ts'
-import type {
-  ReleaseCatalogEnvelope,
-  ReleaseCatalogPayload,
-} from '../packages/shared/src/releases.ts'
 import {
   channelForVersion,
   flagString,
+  goVersionSatisfies,
   loadVersionManifest,
   parseCliArgs,
   publicKeyFromPrivate,
@@ -24,13 +21,13 @@ import {
   validateVersionInput,
   verifyPayloadSignature,
   workingTreeClean,
-  writeChecksums,
 } from './lib/release.ts'
 import {
   type BuildOptions,
   buildAgentRelease,
   buildServerRelease,
   readCatalogEnvelope,
+  resignReleaseCatalog,
 } from './lib/release-build.ts'
 import {
   containerImagesForEntry,
@@ -39,7 +36,7 @@ import {
 } from './lib/release-catalog.ts'
 import { runReleaseDoctor } from './lib/release-doctor.ts'
 import { releaseNotesPath, validateReleaseNotes } from './lib/release-notes.ts'
-import { prepareRelease } from './lib/release-prepare.ts'
+import { prepareRelease, validateVersionManifestConsistency } from './lib/release-prepare.ts'
 import {
   releaseDirectoriesFromPath,
   verifyReleaseDirectory,
@@ -104,6 +101,12 @@ function verifyToolchain(component: 'server' | 'agent'): void {
     const goVersion = Bun.spawnSync(['go', 'version'], { stdout: 'pipe', stderr: 'pipe' })
     if (goVersion.exitCode !== 0) {
       throw new Error('Go >= 1.27 is required to build agent releases (go was not found on PATH)')
+    }
+    const detected = goVersion.stdout.toString().trim()
+    if (!goVersionSatisfies(detected, 1, 27)) {
+      throw new Error(
+        `Go >= 1.27 is required to build agent releases (found: ${detected || 'unknown Go version'})`,
+      )
     }
   }
   if (component === 'server' && !existsSync(join(ROOT, 'node_modules'))) {
@@ -179,29 +182,13 @@ async function manifestCommand(flags: Map<string, string | true>): Promise<void>
   const directory = resolve(
     requireFlag(flags, 'release', 'release:manifest requires --release <release-directory>'),
   )
-  const catalogPath = join(directory, 'release-catalog.json')
-  if (!existsSync(catalogPath)) {
-    throw new Error(`No existing release catalog found at ${catalogPath}; run release:build first`)
-  }
-  const envelope = await readCatalogEnvelope(catalogPath)
   const signing = resolveSigningPrivateKey(signingEnvironment(flags), {
     allowEphemeral: false,
     keyName: 'RELEASE_SIGNING_PRIVATE_KEY',
   })
-  const { signPayload } = await import('./lib/release.ts')
-  const payload: ReleaseCatalogPayload = envelope.payload
-  const next: ReleaseCatalogEnvelope = {
-    schemaVersion: envelope.schemaVersion,
-    payload,
-    signature: signPayload(payload, signing.key),
-    signingKeyId: envelope.signingKeyId,
-  }
-  await writeFile(catalogPath, `${JSON.stringify(next, null, 2)}\n`)
-  const files = (await import('./lib/release.ts')).walkFiles
-  const list = (await files(directory)).map((file) => file.slice(directory.length + 1))
-  await writeChecksums(directory, list)
+  const next = await resignReleaseCatalog(directory, signing.key)
   console.log(
-    `release: manifest refreshed for ${payload.releases[0]?.component}@${payload.releases[0]?.version}`,
+    `release: manifest refreshed for ${next.payload.releases[0]?.component}@${next.payload.releases[0]?.version} (signingKeyId=${next.signingKeyId})`,
   )
 }
 
@@ -283,21 +270,18 @@ try {
         const outDir = isolatedOutputFlag(flags, join(ROOT, 'dist/releases'))
         await writeFile(join(outDir, 'test-public-key.pem'), publicKey)
       }
-      const verifyKey = resolveVerificationPublicKey(
-        Bun.env,
-        flagString(flags, 'public-key') ?? flagString(flags, 'key'),
-      )
-      if (verifyKey || ephemeral) {
-        for (const directory of directories) {
-          const result = await verifyReleaseDirectory(directory, {
-            publicKey: verifyKey ?? publicKey,
-            allowUnsigned: Boolean(flags.get('allow-unsigned')) || ephemeral,
-          })
-          console.log(`release: verified ${result.component}@${result.version}`)
-        }
-      } else {
-        console.warn(
-          'release: verify skipped because no trusted verification public key was provided',
+      const verificationKey =
+        resolveVerificationPublicKey(
+          Bun.env,
+          flagString(flags, 'public-key') ?? flagString(flags, 'key'),
+        ) ?? publicKey
+      for (const directory of directories) {
+        const result = await verifyReleaseDirectory(directory, {
+          publicKey: verificationKey,
+          allowUnsigned: Boolean(flags.get('allow-unsigned')) || ephemeral,
+        })
+        console.log(
+          `release: verified ${result.component}@${result.version} catalogSigned=${result.catalogSigned} legacyManifestSigned=${result.legacyManifestSigned ?? 'n/a'}`,
         )
       }
       break
@@ -338,7 +322,7 @@ try {
         allowDirty: Boolean(flags.get('allow-dirty')) || Boolean(flags.get('dry-run')),
       })
       console.log(
-        `release: ${result.component} ${result.currentVersion} -> ${result.version} (${result.channel}) tag=${result.tag}${flags.get('dry-run') ? ' [dry-run]' : ''}`,
+        `release: ${result.component} ${result.currentVersion} -> ${result.version} (${result.channel}) tag=${result.tag}${result.wroteGoVersion ? ' version.go updated' : ''}${flags.get('dry-run') ? ' [dry-run]' : ''}`,
       )
       console.log(
         `release: notes ${result.notesPath}${result.wroteNotes ? ' (draft created)' : ''}`,
@@ -351,7 +335,7 @@ try {
     }
     case 'validate': {
       const manifest = loadVersionManifest()
-      const errors: string[] = []
+      const errors: string[] = validateVersionManifestConsistency()
       const tag = flagString(flags, 'tag')
       let components: Array<'server' | 'agent'> = selectedComponents(flags)
       if (tag) {

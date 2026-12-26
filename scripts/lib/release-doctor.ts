@@ -4,13 +4,14 @@ import { OFFICIAL_DISTRIBUTION } from '../../packages/shared/src/distribution.ts
 import {
   AGENT_RELEASE_TARGETS,
   formatReleaseTarget,
+  goVersionSatisfies,
   loadVersionManifest,
   ROOT,
   resolveGit,
   SERVER_RELEASE_TARGETS,
 } from './release.ts'
-import { listMissingReleaseNotes } from './release-notes.ts'
-import { validateVersionManifestConsistency } from './release-prepare.ts'
+import { listMissingReleaseNotes, releaseNotesPath, validateReleaseNotes } from './release-notes.ts'
+import { validateMigrationJournal, validateVersionManifestConsistency } from './release-prepare.ts'
 
 export interface DoctorCheck {
   name: string
@@ -32,13 +33,21 @@ export function runReleaseDoctor(root = ROOT): DoctorCheck[] {
   const checks: DoctorCheck[] = []
   const add = (name: string, status: DoctorCheck['status'], detail: string) =>
     checks.push({ name, status, detail })
-  const manifestErrors = validateVersionManifestConsistency(root)
+  const manifestErrors = validateVersionManifestConsistency(root, { checkJournal: false })
   add(
     'version-manifest',
     manifestErrors.length ? 'fail' : 'ok',
     manifestErrors.length
       ? manifestErrors.join('; ')
-      : 'version.json is consistent with migrations and protocol',
+      : 'version.json, migrations and agent version.go are consistent',
+  )
+  const journalErrors = validateMigrationJournal(root)
+  add(
+    'migration-journal',
+    journalErrors.length ? 'fail' : 'ok',
+    journalErrors.length
+      ? journalErrors.join('; ')
+      : 'Migration journal entries parse with strictly increasing, non-future timestamps',
   )
   const manifest = loadVersionManifest(root)
   add(
@@ -73,11 +82,25 @@ export function runReleaseDoctor(root = ROOT): DoctorCheck[] {
     status ? 'Working tree has uncommitted changes' : 'Clean',
   )
   add('tool-bun', commandAvailable('bun') ? 'ok' : 'fail', `bun ${Bun.version}`)
-  add(
-    'tool-go',
-    commandAvailable('go') ? 'ok' : 'warn',
-    commandAvailable('go') ? 'go available' : 'Go is required for agent builds',
-  )
+  if (commandAvailable('go')) {
+    const detected = Bun.spawnSync(['go', 'version'], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+      .stdout.toString()
+      .trim()
+    if (goVersionSatisfies(detected, 1, 27)) {
+      add('tool-go', 'ok', `${detected || 'go available'} (agent builds require Go >= 1.27)`)
+    } else {
+      add(
+        'tool-go',
+        'fail',
+        `${detected || 'unknown Go version'} is older than required Go >= 1.27 for agent builds`,
+      )
+    }
+  } else {
+    add('tool-go', 'warn', 'Go is required for agent builds')
+  }
   add(
     'tool-gh',
     commandAvailable('gh') ? 'ok' : 'warn',
@@ -150,6 +173,23 @@ export function runReleaseDoctor(root = ROOT): DoctorCheck[] {
     missingNotes.length
       ? `Missing notes for current versions: ${missingNotes.join(', ')}`
       : 'Release notes exist for current versions',
+  )
+  const currentNotesErrors: string[] = []
+  for (const [component, version] of [
+    ['server', manifest.server],
+    ['agent', manifest.agent],
+  ] as const) {
+    const notesPath = releaseNotesPath(component, version, root)
+    if (!existsSync(notesPath)) continue
+    const validation = validateReleaseNotes(component, version, readFileSync(notesPath, 'utf8'))
+    currentNotesErrors.push(...validation.errors.map((error) => `${component}: ${error}`))
+  }
+  add(
+    'release-notes-content',
+    currentNotesErrors.length ? 'fail' : 'ok',
+    currentNotesErrors.length
+      ? currentNotesErrors.join('; ')
+      : 'Current release notes are complete and within the 4000-character limit',
   )
   add(
     'distribution',

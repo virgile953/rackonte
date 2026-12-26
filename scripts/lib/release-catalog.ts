@@ -102,6 +102,31 @@ export function validateCatalogConsistency(envelope: ReleaseCatalogEnvelope): st
     if (entry.channel === 'beta' && !entry.version.includes('-')) {
       errors.push(`Stable version ${key} cannot use the beta channel`)
     }
+    const protocolRange = (entry as { protocolRange?: unknown }).protocolRange
+    if (entry.component === 'agent') {
+      if (protocolRange === null || protocolRange === undefined) {
+        errors.push(`${key} agent release must include a protocolRange`)
+      }
+    }
+    if (protocolRange !== null && protocolRange !== undefined) {
+      if (typeof protocolRange !== 'object' || Array.isArray(protocolRange)) {
+        errors.push(`${key} has an invalid protocolRange`)
+      } else {
+        const { minimum, maximum } = protocolRange as { minimum?: unknown; maximum?: unknown }
+        if (
+          typeof minimum !== 'number' ||
+          !Number.isInteger(minimum) ||
+          minimum < 1 ||
+          typeof maximum !== 'number' ||
+          !Number.isInteger(maximum) ||
+          maximum < minimum
+        ) {
+          errors.push(
+            `${key} has an invalid protocolRange (minimum ${String(minimum)}, maximum ${String(maximum)})`,
+          )
+        }
+      }
+    }
     if (!Array.isArray(entry.platforms) || !entry.platforms.length) {
       errors.push(`${key} has no platforms`)
     }

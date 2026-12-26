@@ -6,7 +6,7 @@ package buildinfo
 // signed release manifest. Release builds may override it with:
 //
 //	go build -ldflags "-X github.com/virgile953/rackonte/apps/agent/internal/buildinfo.Version=..."
-var Version = "0.8.0"
+var Version = "0.9.0"
 
 // Commit and BuildTimestamp are optional metadata injected by release builds.
 var Commit = ""
