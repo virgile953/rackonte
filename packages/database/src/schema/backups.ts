@@ -13,6 +13,8 @@ export const backups = sqliteTable(
     createdAt: ms('created_at').notNull().default(nowSql),
     verifiedAt: ms('verified_at'),
     error: text('error'),
+    s3Key: text('s3_key'),
+    s3Error: text('s3_error'),
   },
   (t) => [index('backups_time_idx').on(t.createdAt)],
 )

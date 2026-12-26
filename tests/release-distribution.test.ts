@@ -197,7 +197,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     JSON.stringify({
       server: '0.2.0',
       agentProtocol: 1,
-      databaseMigration: '0012_provisioning_keys',
+      databaseMigration: '0013_backup_s3',
     }),
   )
   mkdirSync(join(root, 'releases'), { recursive: true })
@@ -250,7 +250,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     JSON.stringify({
       server: '0.2.1',
       agentProtocol: 1,
-      databaseMigration: '0012_provisioning_keys',
+      databaseMigration: '0013_backup_s3',
     }),
   )
   const archivePath = join(dir, 'monitoring-server-linux-amd64.tar.gz')
@@ -281,7 +281,7 @@ test('coordinator independently prepares and verifies a dashboard-approved relea
     ],
     minimumServerVersion: '0.2.1',
     protocolRange: null,
-    databaseMigration: '0012_provisioning_keys',
+    databaseMigration: '0013_backup_s3',
     upgradeNotes: 'Back up the database before upgrading.',
     rollbackNotes: 'Restore the verified backup if migration fails.',
   }
