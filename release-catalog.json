@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1798324793682,
+    "generatedAt": 1798369737819,
     "releases": [
       {
         "component": "agent",
@@ -106,6 +106,64 @@
         },
         "databaseMigration": null,
         "upgradeNotes": "# Rackonte Agent 0.9.0\n\nAgent 0.9.0 adds native Windows (`amd64`) support alongside Linux `amd64`/`arm64`; protocol `1`/API `v1` unchanged.\n\n## Added\n\n- Native `monitoring-agent-windows-amd64.exe` shares the `agent.json` schema and protocol `1` contract with Linux; Linux paths/systemd are unchanged.\n- Windows services `RackonteAgent` (default `NT SERVICE\\RackonteAgent`) and `RackonteAgentUpdater` (LocalSystem helper). CLI adds `service install|start|stop|restart|status|uninstall [--purge]`, `doctor [--json]`, stdin-only `enroll`, `--check-config`, `--version`.\n- Native Windows collectors: CPU, memory, disk I/O, network, filesystems, processes, hardware and read-only SCM services (existing `systemd` key). Disk I/O uses `IOCTL_DISK_PERFORMANCE` with locale-independent PDH `PhysicalDisk(*)` fallback and split read/write IOPS, latency, activity and queue length. Additive metadata covers interface details, filesystem labels and commit memory (migrations `0016`, `0017`).\n- Collector states add `supported`/`reason` codes. Windows supports every key except `updates`; unavailable collectors report explicit reasons without fabricated zeros or warning loops.\n- Optional integrations: native ICMP latency, iPerf3 in kill-on-close Job Objects, Docker named pipe, Tailscale discovery, optional `nvidia-smi` GPU and best-effort LibreHardwareMonitor WMI temperatures. Nothing is auto-installed.\n- Protected `agent.json` ACLs, atomic replacement, hidden children, rotated redacted logs, Event Log source `RackonteAgent` and secret-free doctor output.\n- Capability-gated `agent_update.v1` and `self_uninstall`: strict requests, Ed25519 metadata plus SHA-256/size/version/platform/arch checks, helper-only verified snapshots/backups, single local-failure restore, confirmation-timeout handling and explicit rollback. Remote management is off by default.\n- Signed `/install.ps1` installer validates TLS, signed metadata and checksums, installs protected services (LocalSystem fallback requires explicit opt-in), enrolls via stdin and preserves identity/configuration. No Authenticode signature is claimed; release tooling, not the installer, validates PE32+ structure.\n\n## Compatibility and limitations\n\n- Targets: Linux `amd64`/`arm64`, Windows `amd64`; protocol `1`; API `v1`. Windows requires Server `0.5.0+` and migration `0017_windows_disk_metrics`; existing protocol-1 Linux agents remain compatible.\n- Windows OS package updates are unsupported (`updates`: `supported=false, reason=unsupported-platform`). Windows ARM64, Linux apt/systemd/SSH actions and arbitrary service control are unavailable. SMART is unavailable; GPU/temperature/Docker/Tailscale/iPerf3 require existing providers or executables.\n- Remote Windows update/rollback/self-uninstall require the operational helper, capabilities, per-machine remote management and local policy allowing remote management.\n- Validation/limitations are in `docs/windows-agent.md` and `docs/limitations.md`. Verify the released checksum before rollout.\n\n## Upgrade and rollback\n\n- Linux: deploy signed `0.9.0` artifacts via rollout or SSH provisioning; identity, credentials and configuration are preserved.\n- Windows: install on Server `0.5.0+` with the signed installer or upgrade via `agent_update.v1`; preserve `%ProgramData%\\Rackonte\\Agent\\agent.json` and verify `monitoring-agent.exe --version` reports `0.9.0` and matches the signed checksum.\n- Enable per-machine remote management only where needed; keep `localRestrictions.disableRemoteManagement` for local-only control. Confirm telemetry, collector states, services, logs and optional integrations in the dashboard and `monitoring-agent doctor`.\n- Retain verified Linux `0.8.0` and prior Windows `0.9.x` artifacts. Linux can roll back via rollout; Windows requires a retained verified Windows release or signed reinstall. Rolling back removes remote Windows update/self-uninstall while local monitoring continues.\n",
+        "rollbackNotes": "Roll back through the existing rollout mechanism to a previously verified agent release.",
+        "signingKeyId": "ed25519:d29560bdd9437f40"
+      },
+      {
+        "component": "agent",
+        "version": "0.9.1",
+        "channel": "stable",
+        "releaseId": "agent-0.9.1-d6d789495da5",
+        "publishedAt": 1798369629000,
+        "sourceRevision": "d6d789495da598aa255fcdf28c9ecf2333e6629e",
+        "notes": "# Rackonte Agent 0.9.1\n\nAgent 0.9.1 fixes Windows service failure detection; API `v1` and protocol `1` are unchanged.\n\n## Fixed\n\n- Windows services stopped with `ERROR_SERVICE_NEVER_STARTED (1077)` are no longer reported as failed. They remain in the service inventory with their stopped state, and only genuine failures trigger `service-failed` incidents.\n- `ERROR_SERVICE_SPECIFIC_ERROR (1066)` counts as a failure only when the service-specific exit code is nonzero. Clean stops (`0`), disabled services (`1058`), not-active services (`1062`), and unrelated service-specific exit codes no longer mark a service failed.\n\n## Compatibility and limitations\n\n- Windows agent features require Server `0.5.0+`; no server release or database migration is included.\n- Linux `amd64`/`arm64` and Windows `amd64` targets are unchanged; existing protocol-1 agents remain compatible.\n- Windows service inventory still uses the existing `systemd` collector key.\n\n## Upgrade and rollback\n\n- Roll out the signed Windows `amd64` agent `0.9.1` artifact to affected machines and verify `monitoring-agent.exe --version` reports `0.9.1` and matches the published SHA-256. Existing identity and configuration are preserved. Linux `0.9.1` is unchanged from `0.9.0` and does not require rollout.\n- If needed, roll back Windows machines to the retained, verified `0.9.0` artifact. Service inventory and monitoring continue normally during rollback.\n",
+        "platforms": [
+          "linux",
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-agent-linux-amd64-amd64",
+            "name": "monitoring-agent-linux-amd64",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "e9e46403ceaa5f6b43a69d2c750bef200b80f7323a2232fb64ce11e0ac8f9d20",
+            "sizeBytes": 8401056,
+            "artifactFile": "monitoring-agent-linux-amd64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.1/monitoring-agent-linux-amd64"
+          },
+          {
+            "id": "monitoring-agent-linux-arm64-arm64",
+            "name": "monitoring-agent-linux-arm64",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "f105d0f6ea926f8812f56fbed2e1a66d9a9e236972ec0ebb6bfbc6be1502e395",
+            "sizeBytes": 7733408,
+            "artifactFile": "monitoring-agent-linux-arm64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.1/monitoring-agent-linux-arm64"
+          },
+          {
+            "id": "monitoring-agent-windows-amd64.exe-amd64",
+            "name": "monitoring-agent-windows-amd64.exe",
+            "platform": "windows",
+            "architecture": "amd64",
+            "checksum": "ac2272377d9871b0570f92ad2b30d59dc388b898537a5cb54160b96f4d6a3021",
+            "sizeBytes": 9543680,
+            "artifactFile": "monitoring-agent-windows-amd64.exe",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.1/monitoring-agent-windows-amd64.exe"
+          }
+        ],
+        "minimumServerVersion": null,
+        "protocolRange": {
+          "minimum": 1,
+          "maximum": 1
+        },
+        "databaseMigration": null,
+        "upgradeNotes": "# Rackonte Agent 0.9.1\n\nAgent 0.9.1 fixes Windows service failure detection; API `v1` and protocol `1` are unchanged.\n\n## Fixed\n\n- Windows services stopped with `ERROR_SERVICE_NEVER_STARTED (1077)` are no longer reported as failed. They remain in the service inventory with their stopped state, and only genuine failures trigger `service-failed` incidents.\n- `ERROR_SERVICE_SPECIFIC_ERROR (1066)` counts as a failure only when the service-specific exit code is nonzero. Clean stops (`0`), disabled services (`1058`), not-active services (`1062`), and unrelated service-specific exit codes no longer mark a service failed.\n\n## Compatibility and limitations\n\n- Windows agent features require Server `0.5.0+`; no server release or database migration is included.\n- Linux `amd64`/`arm64` and Windows `amd64` targets are unchanged; existing protocol-1 agents remain compatible.\n- Windows service inventory still uses the existing `systemd` collector key.\n\n## Upgrade and rollback\n\n- Roll out the signed Windows `amd64` agent `0.9.1` artifact to affected machines and verify `monitoring-agent.exe --version` reports `0.9.1` and matches the published SHA-256. Existing identity and configuration are preserved. Linux `0.9.1` is unchanged from `0.9.0` and does not require rollout.\n- If needed, roll back Windows machines to the retained, verified `0.9.0` artifact. Service inventory and monitoring continue normally during rollback.\n",
         "rollbackNotes": "Roll back through the existing rollout mechanism to a previously verified agent release.",
         "signingKeyId": "ed25519:d29560bdd9437f40"
       },
@@ -821,10 +879,10 @@
         ]
       }
     ],
-    "generation": 11,
+    "generation": 12,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "7aef892af9b1a48b66802675c6b2d24e32cdfe2466ae60461d515b7a16c81e3f"
+    "previousGenerationSha256": "393ae7e5d460abd35920508366f64ab0362be20f6a0283878ff6acc0aa6f1692"
   },
-  "signature": "QgYRfVK2ZmSMTEPt4ttNisaSBCSbVVxQz35229h2iv5toMBD0oMmKPzPl4ED1UC7uFeUy0ePhheZttWXn0GaCg==",
+  "signature": "s08+kTNZZtBv934QvVQUFGL2EmNXBck3+GG8fW/GNLNZLAamfFUCqFJEPO00B5nVdQj8KuXsCwpYvhb4uPcHDg==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
