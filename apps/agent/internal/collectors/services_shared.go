@@ -27,10 +27,11 @@ const (
 	scmStartManual    = 3
 	scmStartDisabled  = 4
 
-	scmErrorServiceDisabled    = 1058
-	scmErrorServiceNotActive   = 1062
-	scmErrorServiceSpecific    = 1066
-	maxWindowsServiceInventory = 512
+	scmErrorServiceDisabled      = 1058
+	scmErrorServiceNotActive     = 1062
+	scmErrorServiceSpecificError = 1066
+	scmErrorServiceNeverStarted  = 1077
+	maxWindowsServiceInventory   = 512
 )
 
 // windowsServiceRecord is the privacy-safe subset of an SCM service entry and
@@ -92,19 +93,22 @@ func mapWindowsServiceStartType(startType uint32, known bool) *string {
 }
 
 // windowsServiceFailed reports a stopped service with a non-benign failure
-// exit code. Cleanly stopped services (0), never-started services
-// (ERROR_SERVICE_NOT_ACTIVE) and disabled services are not failures.
+// exit code. Clean stops (0), services that were never started
+// (ERROR_SERVICE_NOT_ACTIVE or ERROR_SERVICE_NEVER_STARTED) and disabled
+// services are not failures. ERROR_SERVICE_SPECIFIC_ERROR is only a failure
+// when the service supplied a nonzero service-specific exit code.
 func windowsServiceFailed(state, win32ExitCode, serviceSpecificExitCode uint32) bool {
 	if state != scmServiceStopped {
 		return false
 	}
-	if serviceSpecificExitCode != 0 {
+	switch win32ExitCode {
+	case 0, scmErrorServiceNotActive, scmErrorServiceDisabled, scmErrorServiceNeverStarted:
+		return false
+	case scmErrorServiceSpecificError:
+		return serviceSpecificExitCode != 0
+	default:
 		return true
 	}
-	if win32ExitCode == 0 || win32ExitCode == scmErrorServiceNotActive || win32ExitCode == scmErrorServiceDisabled {
-		return false
-	}
-	return true
 }
 
 func windowsServiceDescription(displayName, description string) *string {

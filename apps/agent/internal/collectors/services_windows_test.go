@@ -18,7 +18,7 @@ func TestWindowsServicesUsesInjectableSCMEnumeration(t *testing.T) {
 		called = true
 		return []windowsServiceRecord{
 			{Name: "RackonteAgent", DisplayName: "Rackonte Agent", State: scmServiceRunning, StartType: scmStartAutomatic, StartTypeKnown: true, PID: 77},
-			{Name: "BrokenSvc", DisplayName: "Broken", State: scmServiceStopped, Win32ExitCode: scmErrorServiceSpecific, ServiceSpecificExitCode: 9},
+			{Name: "BrokenSvc", DisplayName: "Broken", State: scmServiceStopped, Win32ExitCode: scmErrorServiceSpecificError, ServiceSpecificExitCode: 9},
 		}, nil
 	}
 	set := &Set{}

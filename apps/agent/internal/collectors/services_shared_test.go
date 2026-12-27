@@ -43,23 +43,33 @@ func TestWindowsServiceStateAndStartupMapping(t *testing.T) {
 }
 
 func TestWindowsServiceFailureMapping(t *testing.T) {
-	if windowsServiceFailed(scmServiceRunning, 1, 1) {
-		t.Fatal("running service must not be failed")
+	tests := []struct {
+		name                    string
+		state                   uint32
+		win32ExitCode           uint32
+		serviceSpecificExitCode uint32
+		want                    bool
+	}{
+		{name: "running", state: scmServiceRunning, win32ExitCode: 1, serviceSpecificExitCode: 1, want: false},
+		{name: "start pending", state: scmServiceStartPending, win32ExitCode: 1, serviceSpecificExitCode: 1, want: false},
+		{name: "continue pending", state: scmServiceContinuePending, win32ExitCode: 1, serviceSpecificExitCode: 1, want: false},
+		{name: "stopped clean", state: scmServiceStopped, win32ExitCode: 0, serviceSpecificExitCode: 0, want: false},
+		{name: "stopped service not active", state: scmServiceStopped, win32ExitCode: scmErrorServiceNotActive, serviceSpecificExitCode: 0, want: false},
+		{name: "stopped disabled", state: scmServiceStopped, win32ExitCode: scmErrorServiceDisabled, serviceSpecificExitCode: 0, want: false},
+		{name: "stopped never started", state: scmServiceStopped, win32ExitCode: scmErrorServiceNeverStarted, serviceSpecificExitCode: 0, want: false},
+		{name: "never started ignores unrelated specific code", state: scmServiceStopped, win32ExitCode: scmErrorServiceNeverStarted, serviceSpecificExitCode: 42, want: false},
+		{name: "disabled ignores unrelated specific code", state: scmServiceStopped, win32ExitCode: scmErrorServiceDisabled, serviceSpecificExitCode: 42, want: false},
+		{name: "service specific error", state: scmServiceStopped, win32ExitCode: scmErrorServiceSpecificError, serviceSpecificExitCode: 42, want: true},
+		{name: "service specific error without specific code", state: scmServiceStopped, win32ExitCode: scmErrorServiceSpecificError, serviceSpecificExitCode: 0, want: false},
+		{name: "ordinary exit code", state: scmServiceStopped, win32ExitCode: 1, serviceSpecificExitCode: 0, want: true},
+		{name: "ordinary exit code ignores specific code", state: scmServiceStopped, win32ExitCode: 5, serviceSpecificExitCode: 42, want: true},
 	}
-	if windowsServiceFailed(scmServiceStopped, 0, 0) {
-		t.Fatal("clean stop must not be failed")
-	}
-	if windowsServiceFailed(scmServiceStopped, scmErrorServiceNotActive, 0) {
-		t.Fatal("ERROR_SERVICE_NOT_ACTIVE must not be failed")
-	}
-	if windowsServiceFailed(scmServiceStopped, scmErrorServiceDisabled, 0) {
-		t.Fatal("disabled service must not be failed")
-	}
-	if !windowsServiceFailed(scmServiceStopped, scmErrorServiceSpecific, 42) {
-		t.Fatal("service-specific exit code should be failed")
-	}
-	if !windowsServiceFailed(scmServiceStopped, 1, 0) {
-		t.Fatal("nonzero exit code should be failed")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := windowsServiceFailed(test.state, test.win32ExitCode, test.serviceSpecificExitCode); got != test.want {
+				t.Fatalf("windowsServiceFailed(%d, %d, %d) = %v, want %v", test.state, test.win32ExitCode, test.serviceSpecificExitCode, got, test.want)
+			}
+		})
 	}
 }
 
@@ -93,7 +103,7 @@ func TestMapWindowsServiceFields(t *testing.T) {
 		State:                   scmServiceStopped,
 		StartType:               scmStartManual,
 		StartTypeKnown:          true,
-		Win32ExitCode:           scmErrorServiceSpecific,
+		Win32ExitCode:           scmErrorServiceSpecificError,
 		ServiceSpecificExitCode: 7,
 	})
 	if !failed.Failed || failed.SubState != "exit:1066:7" || failed.ActiveState != "stopped" {
@@ -102,6 +112,21 @@ func TestMapWindowsServiceFields(t *testing.T) {
 	noConfig := mapWindowsService(windowsServiceRecord{Name: "NoConfig", State: scmServiceStopped})
 	if noConfig.UnitFileState != nil || noConfig.Description != nil || noConfig.SubState != "stopped" || noConfig.Failed {
 		t.Fatalf("no config service = %+v", noConfig)
+	}
+	neverStarted := mapWindowsService(windowsServiceRecord{
+		Name:                    "wuauserv",
+		DisplayName:             "Windows Update",
+		State:                   scmServiceStopped,
+		StartType:               scmStartManual,
+		StartTypeKnown:          true,
+		Win32ExitCode:           scmErrorServiceNeverStarted,
+		ServiceSpecificExitCode: 0,
+	})
+	if neverStarted.Failed || neverStarted.ActiveState != "stopped" || neverStarted.SubState != "stopped" {
+		t.Fatalf("never-started service = %+v", neverStarted)
+	}
+	if neverStarted.Name != "wuauserv" || neverStarted.UnitFileState == nil || *neverStarted.UnitFileState != "manual" {
+		t.Fatalf("never-started inventory = %+v", neverStarted)
 	}
 }
 
