@@ -289,6 +289,13 @@ export function ManualInstall() {
               {installCommand}
             </code>
             {platform === 'windows' ? (
+              <p className="mt-1 text-[10px] text-muted-foreground">
+                Paste directly into an elevated Windows PowerShell 5.1 or PowerShell 7+ session. It
+                downloads to a fresh unique temp file and only runs the installer after a successful
+                download; a failed download cleans up and never runs an older temp script.
+              </p>
+            ) : null}
+            {platform === 'windows' ? (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Button asChild size="sm" variant="outline">
                   <a href={installerUrl} download="install-rackonte.ps1">

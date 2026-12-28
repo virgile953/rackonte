@@ -19,6 +19,10 @@ import {
   resolveDeploymentEligibility,
 } from '../apps/server/src/services/software-updates/compatibility.ts'
 import {
+  buildInstallCommand,
+  windowsInstallCommand as webWindowsInstallCommand,
+} from '../apps/web/src/features/provisioning/install-commands.ts'
+import {
   agentCommands,
   agentConfigurationMachines,
   agentReleases,
@@ -36,6 +40,10 @@ import {
   type ReleaseCatalogArtifact,
   type ReleaseCatalogEntry,
 } from '../packages/protocol/src/index.ts'
+import {
+  windowsPowerShellInstallCommand,
+  windowsPowerShellUninstallCommand,
+} from '../packages/shared/src/install-commands.ts'
 import { createTestSigningIdentity, MockReleaseRepository } from './helpers/mock-release-repo.ts'
 import { createTestContext, enrollMachine, type TestContext } from './helpers.ts'
 
@@ -1334,6 +1342,15 @@ describe('Windows release catalog, availability and downloads', () => {
     expect(script).toContain('platform=windows&arch=')
     expect(script).toContain('RackonteAgent')
     expect(script).toContain('Get-FileHash')
+    expect(script).toContain("New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')")
+    expect(script).toContain(
+      "New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')",
+    )
+    expect(script).toContain('Get-AgentServiceVirtualSidString')
+    expect(script).not.toMatch(/NTAccount\s*\(/i)
+    expect(script).not.toContain('New-Object System.Security.Principal.NTAccount')
+    expect(script).not.toContain("BUILTIN\\Administrators'")
+    expect(script).not.toContain("NT SERVICE\\RackonteAgent')")
     expect(script).not.toContain('Set-ExecutionPolicy')
     expect(script).not.toContain('ServerCertificateValidationCallback')
     expect(script).not.toMatch(/\biex\b|Invoke-Expression/i)
@@ -1363,14 +1380,27 @@ describe('Windows release catalog, availability and downloads', () => {
     expect(windows.architectures).toEqual(['amd64'])
     const configuredBase = context.services.config.appUrl.replace(/\/+$/, '')
     const configuredAgent = context.services.config.agentPublicUrl.replace(/\/+$/, '')
+    expect(windows.installCommand).toBe(
+      windowsPowerShellInstallCommand(configuredBase, configuredAgent),
+    )
     expect(windows.installCommand).toContain('/install.ps1')
-    expect(windows.installCommand).toContain('-ExecutionPolicy Bypass')
-    expect(windows.installCommand).toContain("Join-Path $env:TEMP 'install-rackonte.ps1'")
+    expect(windows.installCommand).toContain('-UseBasicParsing -Uri ')
+    expect(windows.installCommand).toContain('-ErrorAction Stop')
+    expect(windows.installCommand).toContain("[guid]::NewGuid().ToString('N')")
+    expect(windows.installCommand).toContain('try { Invoke-WebRequest')
+    expect(windows.installCommand).toContain('} finally { Remove-Item -LiteralPath $p')
+    expect(windows.installCommand).toContain(
+      '& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p -ServerUrl',
+    )
+    expect(windows.installCommand).not.toMatch(/powershell(?:\.exe)?\s+-NoProfile[^\r\n]*-Command/i)
+    expect(windows.installCommand).not.toContain("Join-Path $env:TEMP 'install-rackonte.ps1'")
     expect(windows.installCommand).toContain(`-ServerUrl '${configuredBase}'`)
     if (configuredAgent !== configuredBase) {
       expect(windows.installCommand).toContain(`-AgentUrl '${configuredAgent}'`)
     }
+    expect(windows.uninstallCommand).toBe(windowsPowerShellUninstallCommand())
     expect(windows.uninstallCommand).toContain('service uninstall --purge')
+    expect(windows.uninstallCommand).not.toContain('powershell -NoProfile -Command')
 
     const sameOriginContext = contextWithCleanup({
       appUrl: 'https://monitor.example.com/',
@@ -1388,8 +1418,11 @@ describe('Windows release catalog, availability and downloads', () => {
       platforms: Array<{ platform: string; installCommand: string }>
     }
     const sameOriginWindows = sameOriginInfo.platforms.find((item) => item.platform === 'windows')!
+    expect(sameOriginWindows.installCommand).toBe(
+      windowsPowerShellInstallCommand('https://monitor.example.com'),
+    )
     expect(sameOriginWindows.installCommand).toContain(
-      "Invoke-WebRequest -UseBasicParsing 'https://monitor.example.com/install.ps1'",
+      "-Uri 'https://monitor.example.com/install.ps1'",
     )
     expect(sameOriginWindows.installCommand).toContain("-ServerUrl 'https://monitor.example.com'")
     expect(sameOriginWindows.installCommand).not.toContain('-AgentUrl')
@@ -1410,14 +1443,55 @@ describe('Windows release catalog, availability and downloads', () => {
       platforms: Array<{ platform: string; installCommand: string }>
     }
     const splitWindows = splitOriginInfo.platforms.find((item) => item.platform === 'windows')!
+    expect(splitWindows.installCommand).toBe(
+      windowsPowerShellInstallCommand(
+        "https://monitor.example.com/base's/",
+        "https://agents.example.com/a'b/",
+      ),
+    )
     expect(splitWindows.installCommand).toContain(
-      "Invoke-WebRequest -UseBasicParsing 'https://monitor.example.com/base''s/install.ps1'",
+      "-Uri 'https://monitor.example.com/base''s/install.ps1'",
     )
     expect(splitWindows.installCommand).toContain(
       "-ServerUrl 'https://monitor.example.com/base''s'",
     )
     expect(splitWindows.installCommand).toContain("-AgentUrl 'https://agents.example.com/a''b'")
-    expect(splitWindows.installCommand).toContain('-ExecutionPolicy Bypass')
+    expect(splitWindows.installCommand).toContain(
+      '& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p',
+    )
+  })
+
+  test('Windows onboarding command is native PowerShell and never runs a stale temp installer', () => {
+    const base = "https://monitor.example.com/base's/"
+    const command = buildInstallCommand({
+      platform: 'windows',
+      baseUrl: base,
+      token: 'enr_windows_secret_token',
+    })
+    expect(command).toBe(webWindowsInstallCommand(base))
+    expect(command).toBe(windowsPowerShellInstallCommand(base))
+    expect(command).not.toContain('enr_windows_secret_token')
+    expect(command).not.toMatch(/powershell(?:\.exe)?\s+-NoProfile[^\r\n]*-Command/i)
+    expect(command).toContain(
+      "$p = Join-Path ([System.IO.Path]::GetTempPath()) ('install-rackonte-' + [guid]::NewGuid().ToString('N') + '.ps1')",
+    )
+    expect(command).toContain(
+      "try { Invoke-WebRequest -UseBasicParsing -Uri 'https://monitor.example.com/base''s/install.ps1' -OutFile $p -ErrorAction Stop",
+    )
+    expect(command).toContain(
+      "if (-not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item -LiteralPath $p).Length -le 0) { throw 'Installer download failed or returned an empty file.' }",
+    )
+    expect(command).toContain(
+      "& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p -ServerUrl 'https://monitor.example.com/base''s'",
+    )
+    expect(command).toContain(
+      '} finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }',
+    )
+    expect(command.indexOf('try { Invoke-WebRequest')).toBeLessThan(
+      command.indexOf('& powershell.exe'),
+    )
+    expect(command.indexOf('& powershell.exe')).toBeLessThan(command.indexOf('} finally {'))
+    expect(command).not.toContain("Join-Path $env:TEMP 'install-rackonte.ps1'")
   })
 })
 

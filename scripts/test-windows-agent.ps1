@@ -1762,6 +1762,41 @@ function Wait-ServiceRunning {
     return $svc
 }
 
+function Get-ServiceAccountSidString {
+    param([string]$Account)
+    if ([string]::IsNullOrWhiteSpace($Account)) { return '' }
+    $trimmed = $Account.Trim()
+    if ($trimmed -match '^S-1-[0-9-]+$') { return $trimmed }
+    try {
+        return (New-Object System.Security.Principal.NTAccount($trimmed)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        return ''
+    }
+}
+
+function Get-AgentServiceVirtualSidString {
+    $sha1 = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::Unicode.GetBytes('RACKONTEAGENT')
+        $hash = $sha1.ComputeHash($bytes)
+    } finally {
+        $sha1.Dispose()
+    }
+    $parts = New-Object System.Collections.Generic.List[string]
+    for ($index = 0; $index -lt 5; $index++) {
+        $parts.Add([string][BitConverter]::ToUInt32($hash, $index * 4))
+    }
+    return 'S-1-5-80-' + ($parts -join '-')
+}
+
+function Test-ServiceAccountMatches {
+    param([string]$ActualAccount, [string]$InvariantName, [string]$ExpectedSid)
+    if ([string]::IsNullOrWhiteSpace($ActualAccount)) { return $false }
+    if ($ActualAccount.Trim() -ieq $InvariantName) { return $true }
+    $actualSid = Get-ServiceAccountSidString $ActualAccount
+    return (-not [string]::IsNullOrWhiteSpace($actualSid)) -and ($actualSid -ieq $ExpectedSid)
+}
+
 function Assert-ServiceRegistration {
     param($Context, [string]$ExpectedBinarySha256 = '')
     $svc = Get-Service -Name 'RackonteAgent' -ErrorAction SilentlyContinue
@@ -1779,16 +1814,19 @@ function Assert-ServiceRegistration {
     Assert-Contains ([string]$cim.PathName) 'run' 'service command line contains run'
     Assert-Contains ([string]$helperCim.PathName) $Context.BinaryPath 'helper binary path'
     $startName = [string]$cim.StartName
-    if ($startName -ine 'NT SERVICE\RackonteAgent') {
+    if (-not (Test-ServiceAccountMatches -ActualAccount $startName -InvariantName 'NT SERVICE\RackonteAgent' -ExpectedSid (Get-AgentServiceVirtualSidString))) {
         throw ('RackonteAgent must run as the least-privilege virtual service account NT SERVICE\RackonteAgent; LocalSystem or another account is a failure (got: ' + $startName + ')')
     }
-    Assert-Equal ([string]$helperCim.StartName) 'LocalSystem' 'helper service account'
+    $helperStartName = [string]$helperCim.StartName
+    if (-not (Test-ServiceAccountMatches -ActualAccount $helperStartName -InvariantName 'LocalSystem' -ExpectedSid 'S-1-5-18')) {
+        throw ('RackonteAgentUpdater must run as LocalSystem; got: ' + $helperStartName)
+    }
     Assert-FileExists $Context.BinaryPath 'installed agent binary'
     $installedHash = Get-FileSha256Hex $Context.BinaryPath
     $expectedSha = $ExpectedBinarySha256
     if ([string]::IsNullOrWhiteSpace($expectedSha)) { $expectedSha = $script:ArtifactSha256 }
     Assert-Equal $installedHash $expectedSha 'installed binary matches artifact SHA-256'
-    return [pscustomobject]@{ AgentStartName = $startName; HelperStartName = [string]$helperCim.StartName }
+    return [pscustomobject]@{ AgentStartName = $startName; HelperStartName = $helperStartName }
 }
 
 function Wait-MachineOnline {
@@ -2618,8 +2656,8 @@ function Invoke-ServiceRebootAutostartVerify {
     $helperCim = Get-CimInstance Win32_Service -Filter "Name='RackonteAgentUpdater'" -ErrorAction Stop
     Assert-Equal ([string]$cim.StartMode) 'Auto' 'RackonteAgent startup mode Automatic'
     Assert-Equal ([string]$helperCim.StartMode) 'Auto' 'RackonteAgentUpdater startup mode Automatic'
-    Assert-Equal ([string]$cim.StartName) 'NT SERVICE\RackonteAgent' 'RackonteAgent virtual service account after reboot'
-    Assert-Equal ([string]$helperCim.StartName) 'LocalSystem' 'RackonteAgentUpdater LocalSystem account after reboot'
+    Assert-True (Test-ServiceAccountMatches -ActualAccount ([string]$cim.StartName) -InvariantName 'NT SERVICE\RackonteAgent' -ExpectedSid (Get-AgentServiceVirtualSidString)) 'RackonteAgent virtual service account after reboot'
+    Assert-True (Test-ServiceAccountMatches -ActualAccount ([string]$helperCim.StartName) -InvariantName 'LocalSystem' -ExpectedSid 'S-1-5-18') 'RackonteAgentUpdater LocalSystem account after reboot'
     $binaryPath = Join-Path $script:ProductInstallDir 'monitoring-agent.exe'
     Assert-FileExists $binaryPath 'installed binary after reboot'
     Assert-Equal (Get-FileSha256Hex $binaryPath) $expectedHash 'installed binary hash preserved across reboot'

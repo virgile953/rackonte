@@ -3,6 +3,10 @@ import { enrollmentTokens } from '@monitoring/database'
 import { type EnrollmentRequest, EnrollmentRequestSchema } from '@monitoring/protocol'
 import { PROTOCOL_VERSION } from '@monitoring/shared'
 import { hashToken } from '@monitoring/shared/crypto.ts'
+import {
+  windowsPowerShellInstallCommand,
+  windowsPowerShellUninstallCommand,
+} from '@monitoring/shared/install-commands.ts'
 import { compareSemVer, isSemVer } from '@monitoring/shared/semver.ts'
 import { eq } from 'drizzle-orm'
 import type { Hono } from 'hono'
@@ -321,13 +325,14 @@ export function registerEnrollmentRoutes(app: Hono<AppEnv>, deps: AppDependencie
   app.get('/api/v1/agents/install-info', requireAuth(), (c) => {
     const base = config.appUrl.replace(/\/+$/, '')
     const agentUrl = config.agentPublicUrl.replace(/\/+$/, '') || base
-    const powerShellLiteral = (value: string) => `'${value.replace(/'/g, "''")}'`
     const linuxInstallCommand = `curl -fsSL '${base}/install.sh?token=<ENROLLMENT_TOKEN>' | sudo sh`
     const linuxUninstallCommand =
       'sudo systemctl disable --now monitoring-agent.service rackonte-agent-uninstall.path && sudo rm -f /etc/systemd/system/monitoring-agent.service /etc/systemd/system/rackonte-agent.service /etc/systemd/system/rackonte-agent-uninstall.service /etc/systemd/system/rackonte-agent-uninstall.path /usr/local/bin/monitoring-agent /usr/local/bin/rackonte-agent && sudo rm -rf /etc/monitoring-agent /var/lib/monitoring-agent /usr/local/lib/rackonte-agent && sudo systemctl daemon-reload && sudo userdel monitoring-agent'
-    const agentUrlArgument = agentUrl !== base ? ` -AgentUrl ${powerShellLiteral(agentUrl)}` : ''
-    const windowsInstallCommand = `powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = Join-Path $env:TEMP 'install-rackonte.ps1'; Invoke-WebRequest -UseBasicParsing ${powerShellLiteral(`${base}/install.ps1`)} -OutFile $p; & $p -ServerUrl ${powerShellLiteral(base)}${agentUrlArgument}"`
-    const windowsUninstallCommand = `powershell -NoProfile -Command "& (Join-Path (Join-Path (Join-Path $env:ProgramFiles 'Rackonte') 'Agent') 'monitoring-agent.exe') service uninstall --purge"`
+    const windowsInstallCommand = windowsPowerShellInstallCommand(
+      base,
+      agentUrl !== base ? agentUrl : null,
+    )
+    const windowsUninstallCommand = windowsPowerShellUninstallCommand()
     return c.json({
       appUrl: base,
       agentUrl: config.agentPublicUrl,

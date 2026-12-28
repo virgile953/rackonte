@@ -1,3 +1,5 @@
+import { windowsPowerShellInstallCommand } from '@monitoring/shared/install-commands.ts'
+
 export type InstallPlatform = 'linux' | 'windows'
 
 export interface PlatformInstallInfoLike {
@@ -36,8 +38,7 @@ export function linuxInstallCommand(baseUrl: string, token: string): string {
  * from a protected -EnrollmentTokenFile.
  */
 export function windowsInstallCommand(baseUrl: string): string {
-  const base = trimBaseUrl(baseUrl)
-  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "$p = Join-Path $env:TEMP 'install-rackonte.ps1'; Invoke-WebRequest -UseBasicParsing '${base}/install.ps1' -OutFile $p; & $p -ServerUrl '${base}'"`
+  return windowsPowerShellInstallCommand(trimBaseUrl(baseUrl))
 }
 
 export function platformInstallInfo(
@@ -118,7 +119,8 @@ export const PLATFORM_INSTALL_GUIDANCE: Record<
       'Open PowerShell as Administrator (Windows PowerShell 5.1 or PowerShell 7+); elevation is required for install, upgrade and uninstall.',
     steps: [
       'Create a short-lived enrollment token below.',
-      'Open an elevated PowerShell on the Windows machine and run the copyable command (it downloads the public /install.ps1 installer; no token is placed in the command).',
+      'Open an elevated Windows PowerShell 5.1 or PowerShell 7+ session on the Windows machine and paste the native PowerShell command (no nested powershell -Command quoting; no token is placed in the command).',
+      'The command downloads /install.ps1 to a fresh unique temp file and starts it only after the download succeeds. A failed or empty download cleans up and never runs an older temp installer.',
       'When the installer prompts, paste the enrollment token; input is hidden and the token is passed to the agent over stdin only.',
       'The installer verifies signed release metadata and SHA-256, installs monitoring-agent.exe under Program Files, registers RackonteAgent and RackonteAgentUpdater, enrolls and verifies connectivity.',
     ],
@@ -129,7 +131,7 @@ export const PLATFORM_INSTALL_GUIDANCE: Record<
     ],
     troubleshooting: [
       'Confirm the machine can reach the server URL over outbound HTTPS and WebSocket; no inbound port is needed.',
-      'Verify you used an elevated PowerShell, the server URL uses trusted TLS, and the token has not expired or been used.',
+      'Verify you used an elevated Windows PowerShell 5.1 or PowerShell 7+ session, the server URL uses trusted TLS, and the token has not expired or been used.',
       'Check the Windows services and logs under %ProgramData%\\Rackonte\\Agent\\logs\\agent.log; re-running the installer is idempotent and preserves identity.',
       'For unattended installs use -EnrollmentTokenFile with a protected file readable only by the installing administrator; never pass tokens as arguments or in URLs.',
     ],

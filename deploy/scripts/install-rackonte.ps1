@@ -905,11 +905,7 @@ function Resolve-AclOwnerSid {
     try {
         return ([System.Security.Principal.SecurityIdentifier]([string]$owner)).Value
     } catch { }
-    try {
-        return (New-Object System.Security.Principal.NTAccount([string]$owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value
-    } catch {
-        throw "Unable to resolve the owner of $Path ($owner): $($_.Exception.Message). Run elevated and repair ownership to SYSTEM/Administrators."
-    }
+    throw "Unable to resolve the owner SID of $Path ($owner). Run elevated and repair ownership to SYSTEM/Administrators or Administrateurs."
 }
 
 function Assert-TrustedOwner {
@@ -1521,18 +1517,17 @@ function Set-ProtectedDirectoryAcl {
     $inherit = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
     $propagate = [System.Security.AccessControl.PropagationFlags]::None
     $allow = [System.Security.AccessControl.AccessControlType]::Allow
-    $system = New-Object System.Security.Principal.NTAccount('SYSTEM')
-    $admins = New-Object System.Security.Principal.NTAccount('BUILTIN\Administrators')
+    # Use well-known SIDs instead of localized account names: account-name
+    # resolution fails with IdentityNotMappedException on non-English Windows.
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
     $acl.SetOwner($admins)
     $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $inherit, $propagate, $allow)))
     $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, $propagate, $allow)))
-    try {
-        $service = New-Object System.Security.Principal.NTAccount('NT SERVICE\RackonteAgent')
-        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($service, $ServiceRights, $inherit, $propagate, $allow)))
-    } catch {
-        # The virtual service account resolves after service registration; the
-        # agent CLI grants its ACL during service install.
-    }
+    # The RackonteAgent virtual service account SID is derived from the service
+    # name (locale-independent), matching Get-AgentServiceVirtualSidString.
+    $service = New-Object System.Security.Principal.SecurityIdentifier((Get-AgentServiceVirtualSidString))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($service, $ServiceRights, $inherit, $propagate, $allow)))
     try {
         Set-Acl -LiteralPath $Path -AclObject $acl
     } catch {
@@ -1554,17 +1549,17 @@ function Set-ProtectedBinaryAcl {
     $allow = [System.Security.AccessControl.AccessControlType]::Allow
     $inherit = [System.Security.AccessControl.InheritanceFlags]::None
     $propagate = [System.Security.AccessControl.PropagationFlags]::None
-    $system = New-Object System.Security.Principal.NTAccount('SYSTEM')
-    $admins = New-Object System.Security.Principal.NTAccount('BUILTIN\Administrators')
+    # Use well-known SIDs instead of localized account names: account-name
+    # resolution fails with IdentityNotMappedException on non-English Windows.
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
     $acl.SetOwner($admins)
     $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($system, 'FullControl', $inherit, $propagate, $allow)))
     $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($admins, 'FullControl', $inherit, $propagate, $allow)))
-    try {
-        $service = New-Object System.Security.Principal.NTAccount('NT SERVICE\RackonteAgent')
-        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($service, $ServiceRights, $inherit, $propagate, $allow)))
-    } catch {
-        # Resolved/added by the agent CLI after service registration.
-    }
+    # The RackonteAgent virtual service account SID is derived from the service
+    # name (locale-independent), matching Get-AgentServiceVirtualSidString.
+    $service = New-Object System.Security.Principal.SecurityIdentifier((Get-AgentServiceVirtualSidString))
+    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($service, $ServiceRights, $inherit, $propagate, $allow)))
     try {
         Set-Acl -LiteralPath $Path -AclObject $acl
     } catch {

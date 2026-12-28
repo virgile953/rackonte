@@ -20,15 +20,28 @@ claimed or required.
 
 ## Install with an enrollment token
 
-Fetch the generic public installer from the server and run it with the server
-URL; the enrollment token is entered at a hidden prompt (or supplied from a
-protected file for unattended installs):
+Paste the following native PowerShell command into an elevated Windows
+PowerShell 5.1 or PowerShell 7+ session; the enrollment token is entered at a
+hidden prompt (or supplied from a protected file for unattended installs):
 
 ```powershell
-$p = Join-Path $env:TEMP 'install-rackonte.ps1'
-Invoke-WebRequest -UseBasicParsing 'https://monitoring.example.com/install.ps1' -OutFile $p
-powershell -NoProfile -ExecutionPolicy Bypass -File $p -ServerUrl 'https://monitoring.example.com'
+$p = Join-Path ([System.IO.Path]::GetTempPath()) ('install-rackonte-' + [guid]::NewGuid().ToString('N') + '.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri 'https://monitoring.example.com/install.ps1' -OutFile $p -ErrorAction Stop; if (-not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item -LiteralPath $p).Length -le 0) { throw 'Installer download failed or returned an empty file.' }; & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p -ServerUrl 'https://monitoring.example.com' } finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
 ```
+
+The command is native PowerShell rather than `powershell -Command "…"`, so
+`$p`, `$env` variables and paths are not expanded by the parent shell. It
+downloads to a fresh unique temporary file, stops on HTTP/download errors
+(`-ErrorAction Stop`) or an empty file, and removes the temporary file in
+`finally`; a failed download never executes a stale `install-rackonte.ps1`
+left in `%TEMP%`. The child `powershell.exe -File` invocation applies
+`-ExecutionPolicy Bypass` only to the downloaded installer process, so it works
+with the default execution policy in both Windows PowerShell 5.1 and
+PowerShell 7+ without changing machine policy.
+
+The onboarding UI generates the same command with the configured server URL and
+an optional `-AgentUrl` for split listener deployments; its uninstall command is
+also native PowerShell (`& (Join-Path ... 'monitoring-agent.exe') service
+uninstall --purge`).
 
 Or run the repository copy directly:
 
@@ -78,7 +91,10 @@ What the installer does:
    signed metadata, verifies size and SHA-256, and re-verifies the staged
    binary inside the protected install directory before replacing anything.
 5. Creates protected directories with inheritance disabled and restricted
-   DACLs. SYSTEM and Administrators retain full control; `NT SERVICE\RackonteAgent`
+   DACLs using locale-independent well-known SIDs (`S-1-5-18` for SYSTEM and
+   `S-1-5-32-544` for Built-in Administrators) and the deterministic service SID
+   for `RackonteAgent`; no localized account names are resolved when applying
+   ACLs. SYSTEM and Administrators retain full control; `NT SERVICE\RackonteAgent`
    receives only read/execute on `%ProgramFiles%\Rackonte\Agent` (the
    LocalSystem `RackonteAgentUpdater` helper is the sole executable writer) and
    on `agent.json` and its protected parent directory. Only the fixed

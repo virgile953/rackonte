@@ -596,6 +596,69 @@ func TestWindowsProtectPrivilegedFileAppliesProtectedDACL(t *testing.T) {
 	}
 }
 
+func TestWindowsServiceAccountNameMatchingResolvesLocalizedNamesBySID(t *testing.T) {
+	for _, account := range []string{ServiceAccountName, `NT SERVICE\RackonteAgent`} {
+		if !IsAgentVirtualServiceAccountName(account) {
+			t.Fatalf("agent virtual account %q was not recognized", account)
+		}
+		if IsLocalSystemServiceAccountName(account) {
+			t.Fatalf("agent virtual account %q was misclassified as LocalSystem", account)
+		}
+	}
+	for _, account := range []string{"LocalSystem", `NT AUTHORITY\SYSTEM`} {
+		if !IsLocalSystemServiceAccountName(account) {
+			t.Fatalf("LocalSystem account %q was not recognized", account)
+		}
+		if IsAgentVirtualServiceAccountName(account) {
+			t.Fatalf("LocalSystem account %q was misclassified as the agent service account", account)
+		}
+	}
+	systemSID, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localizedName, domain, _, err := systemSID.LookupAccount("")
+	if err != nil || strings.TrimSpace(localizedName) == "" {
+		t.Fatalf("resolve localized LocalSystem account name: name=%q domain=%q err=%v", localizedName, domain, err)
+	}
+	qualified := localizedName
+	if strings.TrimSpace(domain) != "" {
+		qualified = domain + `\` + localizedName
+	}
+	for _, candidate := range []string{localizedName, qualified} {
+		if !IsLocalSystemServiceAccountName(candidate) {
+			t.Fatalf("localized LocalSystem account %q was not recognized by SID lookup", candidate)
+		}
+	}
+	for _, account := range []string{"", `NT SERVICE\SomethingElse`, `NT AUTHORITY\SYSTEM`} {
+		if account == `NT AUTHORITY\SYSTEM` {
+			continue
+		}
+		if IsAgentVirtualServiceAccountName(account) || IsLocalSystemServiceAccountName(account) {
+			t.Fatalf("unexpected account %q was recognized", account)
+		}
+	}
+}
+
+func TestWindowsTrustedAccountAndOwnerSIDChecksUseDerivedServiceSID(t *testing.T) {
+	agentSID, err := AgentServiceAccountSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isAgentServiceSID(agentSID) {
+		t.Fatalf("derived agent SID %s was not recognized", agentSID.String())
+	}
+	found := false
+	for _, sid := range trustedAccountSIDs() {
+		if sid.Equals(agentSID) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("trustedAccountSIDs does not include derived agent SID %s", agentSID.String())
+	}
+}
+
 func TestWindowsPerformanceMonitorUsersMembershipSeam(t *testing.T) {
 	previous := localGroupAddMember
 	t.Cleanup(func() { localGroupAddMember = previous })

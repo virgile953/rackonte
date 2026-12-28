@@ -66,7 +66,7 @@ func HelperOperational() (bool, string) {
 		return false, "helper service is not running (state: " + status.State + ")"
 	}
 	account := strings.TrimSpace(status.Account)
-	if !strings.EqualFold(account, platform.HelperServiceAccountName) && !strings.EqualFold(account, `NT AUTHORITY\SYSTEM`) {
+	if !platform.IsLocalSystemServiceAccountName(account) {
 		return false, "helper service account is not LocalSystem: " + account
 	}
 	configPath, commandErr := validateHelperServiceCommand(status.Binary, platform.InstallBinaryPath())

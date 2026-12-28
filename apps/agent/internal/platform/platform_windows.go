@@ -137,12 +137,10 @@ func trustedAccountSIDs() []*windows.SID {
 	}
 	add(windows.CreateWellKnownSid(windows.WinLocalSystemSid))
 	add(windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid))
-	if agentSID, _, _, err := windows.LookupSID("", ServiceAccountName); err == nil {
-		add(agentSID, nil)
-	}
 	// Virtual service accounts (NT SERVICE\<name>) are derived deterministically
 	// from the uppercased UTF-16LE service name, so ACLs can include the service
-	// SID even before the service is registered or resolvable.
+	// SID even before the service is registered or resolvable. Never resolve
+	// the fixed "NT SERVICE\..." name through localized account lookups.
 	if derived, err := virtualServiceSID(ServiceName); err == nil {
 		add(derived, nil)
 	}
@@ -254,13 +252,8 @@ func isAgentServiceSID(sid *windows.SID) bool {
 	if sid == nil {
 		return false
 	}
-	if derived, err := virtualServiceSID(ServiceName); err == nil && sid.Equals(derived) {
-		return true
-	}
-	if resolved, _, _, err := windows.LookupSID("", ServiceAccountName); err == nil && sid.Equals(resolved) {
-		return true
-	}
-	return false
+	derived, err := virtualServiceSID(ServiceName)
+	return err == nil && sid.Equals(derived)
 }
 
 // agentWritablePathCheck is a seam for Windows tests to exercise path-aware

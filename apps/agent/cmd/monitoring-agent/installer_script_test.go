@@ -45,6 +45,9 @@ func TestWindowsInstallerScriptSecurityInvariants(t *testing.T) {
 		"ReparsePoint",
 		"AreAccessRulesProtected",
 		"Set-ProtectedBinaryAcl",
+		"New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')",
+		"New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')",
+		"Get-AgentServiceVirtualSidString",
 		"Initialize-InstallerLog",
 		"[System.IO.FileMode]::CreateNew",
 		"Wait-RackonteUninstallCompletion",
@@ -63,9 +66,13 @@ func TestWindowsInstallerScriptSecurityInvariants(t *testing.T) {
 		"Invoke-Expression",
 		"-SkipCertificateCheck",
 		"?token=",
+		"NTAccount(",
+		"NTAccount '",
+		"BUILTIN\\Administrators'",
+		"NT SERVICE\\RackonteAgent')",
 	} {
 		if strings.Contains(script, forbidden) {
-			t.Errorf("installer script contains forbidden construction %q", forbidden)
+			t.Errorf("installer script contains forbidden localized-account construction %q", forbidden)
 		}
 	}
 	if regexp.MustCompile(`(?i)\biex\b`).MatchString(script) {

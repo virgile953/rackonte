@@ -14,6 +14,10 @@ for Windows use the PowerShell installer and native service workflow in
 - On Linux a systemd service account is created by the installer; root is only needed for
   installation. On Windows the installer registers the native `RackonteAgent` service (virtual
   `NT SERVICE\RackonteAgent` account where available) and elevated `RackonteAgentUpdater` helper.
+  Windows onboarding generates a native PowerShell command for elevated Windows PowerShell 5.1 or
+  PowerShell 7+; it downloads `/install.ps1` to a fresh temp file and only runs it after a
+  successful download. Windows ACLs and identity checks use well-known SIDs so localized Windows
+  installations (for example French) work without English account names.
 - `iperf3`/`iperf3.exe` is required only on machines that run speedtests; Windows also accepts a
   local `iperf3Path` and searches trusted locations/`PATH`. It is never auto-downloaded.
 - Docker monitoring is optional. Linux installer access is disabled by default and never grants

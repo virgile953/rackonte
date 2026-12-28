@@ -153,6 +153,12 @@ test('platform helpers normalize OS identity and gate capabilities without OS in
   expect(windowsCommand).toContain('/install.ps1')
   expect(windowsCommand).toContain("-ServerUrl 'https://monitor.example.test'")
   expect(windowsCommand).not.toContain('enr_windows_secret_token')
+  expect(windowsCommand).not.toMatch(/powershell(?:\.exe)?\s+-NoProfile[^\r\n]*-Command/i)
+  expect(windowsCommand).toContain(
+    '& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p -ServerUrl',
+  )
+  expect(windowsCommand).toContain('try { Invoke-WebRequest')
+  expect(windowsCommand).toContain('} finally { Remove-Item -LiteralPath $p')
 })
 
 test('manual enrollment offers Windows PowerShell onboarding with secure token handling', async ({
@@ -187,8 +193,15 @@ test('manual enrollment offers Windows PowerShell onboarding with secure token h
 
   const commandBlock = page.getByTestId('install-command')
   await expect(commandBlock).toContainText('/install.ps1')
+  await expect(commandBlock).toContainText("-Uri 'http://127.0.0.1:4173/install.ps1'")
   await expect(commandBlock).toContainText("-ServerUrl 'http://127.0.0.1:4173'")
+  await expect(commandBlock).toContainText("[guid]::NewGuid().ToString('N')")
+  await expect(commandBlock).toContainText(
+    '& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p',
+  )
+  await expect(commandBlock).not.toContainText('-Command')
   await expect(commandBlock).not.toContainText('enr_')
+  await expect(page.getByText(/downloads to a fresh unique temp file/i)).toBeVisible()
   await expect(
     page.getByRole('link', { name: /Download installer script \(install\.ps1\)/ }),
   ).toHaveAttribute('href', '/install.ps1')

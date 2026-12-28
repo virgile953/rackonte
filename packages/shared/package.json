@@ -11,6 +11,7 @@
     "./distribution.ts": "./src/distribution.ts",
     "./env.ts": "./src/env.ts",
     "./format.ts": "./src/format.ts",
+    "./install-commands.ts": "./src/install-commands.ts",
     "./interfaces.ts": "./src/interfaces.ts",
     "./redact.ts": "./src/redact.ts",
     "./releases.ts": "./src/releases.ts",

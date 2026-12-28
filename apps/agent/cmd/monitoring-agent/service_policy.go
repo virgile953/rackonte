@@ -22,21 +22,11 @@ const (
 var serviceInstallAllowLocalSystemFallback bool
 
 func isAgentVirtualServiceAccount(account string) bool {
-	trimmed := strings.TrimSpace(account)
-	if trimmed == "" {
-		return false
-	}
-	return strings.EqualFold(trimmed, platform.ServiceAccountName) ||
-		strings.EqualFold(trimmed, `NT SERVICE\`+platform.ServiceName)
+	return platform.IsAgentVirtualServiceAccountName(account)
 }
 
 func isPrivilegedServiceAccount(account string) bool {
-	trimmed := strings.TrimSpace(account)
-	if trimmed == "" {
-		return false
-	}
-	return strings.EqualFold(trimmed, platform.HelperServiceAccountName) ||
-		strings.EqualFold(trimmed, `NT AUTHORITY\SYSTEM`)
+	return platform.IsLocalSystemServiceAccountName(account)
 }
 
 // serviceAccountWarning returns a non-empty diagnostic when the agent service
