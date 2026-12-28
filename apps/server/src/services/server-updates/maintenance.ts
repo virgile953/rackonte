@@ -20,57 +20,151 @@ const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
 } as const
 
+const THEME_SCRIPT = `
+(() => {
+  const media = window.matchMedia('(prefers-color-scheme: dark)');
+  function apply() {
+    let stored = 'system';
+    try { stored = localStorage.getItem('monitoring-theme') || 'system'; } catch {}
+    const dark = stored === 'dark' || (stored === 'system' && media.matches);
+    document.documentElement.classList.toggle('dark', dark);
+    document.documentElement.classList.toggle('light', !dark);
+  }
+  apply();
+  if (media.addEventListener) media.addEventListener('change', apply);
+})();
+`
+
+const RACKY_MARK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="9" y="40" width="46" height="17" rx="5" fill="#498efa"/>
+  <rect x="13" y="43" width="38" height="11" rx="3" fill="#162844"/>
+  <path d="M18 49H23L26 44L30 53L33 47H40" fill="none" stroke="#62d9ff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="49" cy="48.5" r="2" fill="#c3b4ff"/>
+  <path d="M200 301Q66 301 25 218L44 216L18 186L43 181Q56 77 176 57L159 36Q193 36 207 49L238 28L233 58Q347 82 357 181L382 186L356 216L375 218Q334 301 200 301Z" transform="translate(12 2) scale(0.1)" fill="#849fc0" stroke="#101c33" stroke-width="32" stroke-linejoin="round"/>
+  <path d="M40 232Q69 202 108 208Q158 218 175 159Q200 95 225 159Q242 218 292 208Q331 202 360 232Q312 297 200 296Q88 297 40 232" transform="translate(12 2) scale(0.1)" fill="#fff7e7"/>
+  <path d="M191 194C179 116 113 115 74 164L51 195L70 193C78 253 163 251 191 194" transform="translate(12 2) scale(0.1)" fill="#293954"/>
+  <path d="M209 194C221 116 287 115 326 164L349 195L330 193C322 253 237 251 209 194" transform="translate(12 2) scale(0.1)" fill="#293954"/>
+  <circle cx="23" cy="19" r="2.2" fill="#fff7e7"/>
+  <circle cx="40" cy="19" r="2.2" fill="#fff7e7"/>
+  <circle cx="22.2" cy="18.2" r="0.9" fill="#0b1427"/>
+  <circle cx="39.2" cy="18.2" r="0.9" fill="#0b1427"/>
+</svg>`
+const RACKY_MARK_URI = `data:image/svg+xml,${encodeURIComponent(RACKY_MARK_SVG)}`
+
+// Mirrors the dashboard design tokens in apps/web/src/styles.css.
 const STYLE = `
-:root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; }
-* { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-  background: radial-gradient(circle at top, color-mix(in srgb, #f97316 14%, transparent), transparent 45%), #f7f5f2;
-  color: #1c1917; }
-@media (prefers-color-scheme: dark) {
-  body { background: radial-gradient(circle at top, color-mix(in srgb, #fb923c 16%, transparent), transparent 45%), #121110; color: #fafaf9; }
-  .card { background: #1c1a18; border-color: #2e2a27; box-shadow: 0 24px 70px rgb(0 0 0 / 45%); }
-  .muted { color: #a8a29e; }
-  .track { background: #2e2a27; }
-  .step { color: #a8a29e; }
-  .step[data-state="done"] { color: #fafaf9; }
-  .pill { background: #2e2a27; }
+:root {
+  color-scheme: light;
+  --radius: 0.5rem;
+  --background: oklch(0.99 0 0);
+  --foreground: oklch(0.15 0.01 260);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.15 0.01 260);
+  --primary: oklch(0.55 0.16 250);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.96 0.005 260);
+  --secondary-foreground: oklch(0.2 0.01 260);
+  --muted: oklch(0.96 0.005 260);
+  --muted-foreground: oklch(0.5 0.01 260);
+  --destructive: oklch(0.58 0.2 25);
+  --border: oklch(0.9 0.005 260);
+  --ring: oklch(0.55 0.16 250);
+  --success: oklch(0.6 0.15 150);
+  --warning: oklch(0.72 0.15 75);
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
 }
-.card { width: min(100%, 560px); border: 1px solid #e7e5e4; border-radius: 20px; background: #fffdfb;
-  box-shadow: 0 24px 70px rgb(28 25 23 / 10%); padding: 32px; }
-.brand { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
-.mark { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 12px;
-  background: linear-gradient(145deg, #fb923c, #ea580c); color: white; font-weight: 800; font-size: 20px; }
-.brand-name { font-size: 18px; font-weight: 750; letter-spacing: -0.02em; }
-.brand-sub { font-size: 12px; color: #78716c; }
-.muted { color: #78716c; font-size: 14px; line-height: 1.55; }
-h1 { font-size: 24px; line-height: 1.2; letter-spacing: -0.03em; margin: 0 0 8px; }
-.detail { margin: 0 0 24px; min-height: 44px; }
-.progress-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; font-weight: 600; }
-.track { height: 10px; border-radius: 999px; background: #e7e5e4; overflow: hidden; }
-.bar { height: 100%; width: 10%; border-radius: inherit; background: linear-gradient(90deg, #fb923c, #ea580c);
+:root.dark {
+  color-scheme: dark;
+  --background: oklch(0.13 0.005 260);
+  --foreground: oklch(0.93 0.005 260);
+  --card: oklch(0.16 0.006 260);
+  --card-foreground: oklch(0.93 0.005 260);
+  --primary: oklch(0.68 0.15 250);
+  --primary-foreground: oklch(0.14 0.01 260);
+  --secondary: oklch(0.21 0.008 260);
+  --secondary-foreground: oklch(0.92 0.005 260);
+  --muted: oklch(0.21 0.008 260);
+  --muted-foreground: oklch(0.65 0.01 260);
+  --destructive: oklch(0.65 0.2 25);
+  --border: oklch(0.26 0.008 260);
+  --ring: oklch(0.68 0.15 250);
+  --success: oklch(0.7 0.15 150);
+  --warning: oklch(0.78 0.14 75);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+::selection { background: color-mix(in srgb, var(--primary) 25%, transparent); }
+.shell { width: min(100%, 28rem); }
+.brand { display: flex; flex-direction: column; align-items: center; gap: 2px; margin-bottom: 20px; text-align: center; }
+.mark { width: 56px; height: 56px; margin-bottom: 4px; }
+.brand-name { font-size: 14px; font-weight: 600; line-height: 1.2; }
+.brand-sub { font-size: 11px; color: var(--muted-foreground); }
+.card { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card);
+  color: var(--card-foreground); padding: 16px; }
+h1 { margin: 0 0 4px; font-size: 16px; font-weight: 600; line-height: 1.3; letter-spacing: -0.01em; }
+.detail { margin: 0; min-height: 36px; font-size: 12px; line-height: 1.5; color: var(--muted-foreground); }
+.progress-row { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin: 16px 0 6px; font-size: 12px; font-weight: 500; line-height: 1.3; }
+#percent { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.track { height: 8px; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.bar { height: 100%; width: 10%; border-radius: inherit; background: var(--primary);
   transition: width 500ms ease; position: relative; overflow: hidden; }
 .bar[data-active="true"]::after { content: ""; position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 35%), transparent);
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 30%), transparent);
   animation: shimmer 1.8s linear infinite; }
 @keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-.steps { list-style: none; padding: 0; margin: 28px 0 0; display: grid; gap: 12px; }
-.step { display: flex; align-items: center; gap: 10px; font-size: 14px; color: #a8a29e; }
-.step-dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; opacity: 0.35; flex: none; }
-.step[data-state="done"] { color: #1c1917; }
-.step[data-state="done"] .step-dot { opacity: 1; background: #16a34a; }
-.step[data-state="current"] { color: #ea580c; font-weight: 650; }
-.step[data-state="current"] .step-dot { opacity: 1; background: #ea580c; box-shadow: 0 0 0 4px rgb(234 88 12 / 15%); }
-.status-line { display: flex; justify-content: space-between; gap: 12px; margin-top: 24px; font-size: 12px; }
-.pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 999px; background: #f5f5f4; font-weight: 600; }
-.notice { margin-top: 20px; padding: 12px 14px; border-radius: 10px; font-size: 13px; line-height: 1.5;
-  border: 1px solid #e7e5e4; background: #fafaf9; }
-.notice[data-tone="warn"] { border-color: #fdba74; background: #fff7ed; color: #9a3412; }
-.notice[data-tone="error"] { border-color: #fca5a5; background: #fef2f2; color: #991b1b; }
-.notice[data-tone="ok"] { border-color: #86efac; background: #f0fdf4; color: #166534; }
-button { margin-top: 20px; width: 100%; padding: 10px 14px; border-radius: 10px; border: 1px solid #d6d3d1;
-  background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
-button:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
-@media (prefers-reduced-motion: reduce) { .bar { transition: none; } .bar::after { animation: none; } }
+.steps { list-style: none; padding: 0; margin: 16px 0 0; display: grid; gap: 8px;
+  font-size: 12px; line-height: 1.4; }
+.step { display: flex; align-items: center; gap: 8px; color: var(--muted-foreground); }
+.step-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: 0.35; flex: none; }
+.step[data-state="done"] { color: var(--foreground); }
+.step[data-state="done"] .step-dot { opacity: 1; background: var(--success); }
+.step[data-state="current"] { color: var(--primary); font-weight: 600; }
+.step[data-state="current"] .step-dot { opacity: 1; background: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 20%, transparent); }
+.status-line { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  margin-top: 16px; color: var(--muted-foreground); font-size: 11px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px;
+  border-radius: calc(var(--radius) - 2px); background: var(--secondary); color: var(--secondary-foreground);
+  font-family: var(--font-mono); font-size: 11px; font-weight: 500; line-height: 1.4; }
+#elapsed { font-variant-numeric: tabular-nums; }
+.notice { margin-top: 16px; padding: 10px 12px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: color-mix(in srgb, var(--muted) 40%, var(--card));
+  color: var(--foreground); font-size: 12px; line-height: 1.5; }
+.notice[data-tone="warn"] { border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--warning); }
+.notice[data-tone="error"] { border-color: color-mix(in srgb, var(--destructive) 40%, transparent);
+  background: color-mix(in srgb, var(--destructive) 10%, transparent); color: var(--destructive); }
+.notice[data-tone="ok"] { border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  background: color-mix(in srgb, var(--success) 10%, transparent); color: var(--success); }
+button { margin-top: 16px; width: 100%; height: 32px; padding: 0 12px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid transparent; border-radius: calc(var(--radius) - 2px);
+  background: var(--primary); color: var(--primary-foreground);
+  font: inherit; font-size: 14px; font-weight: 500; line-height: 1; cursor: pointer;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.05); transition: background-color 150ms ease; }
+button:hover { background: color-mix(in srgb, var(--primary) 90%, transparent); }
+button:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 40%, transparent); }
+@media (prefers-reduced-motion: reduce) {
+  .bar { transition: none; }
+  .bar::after { animation: none; }
+  button { transition: none; }
+}
 `
 
 const SCRIPT = `
@@ -163,40 +257,42 @@ function html(progress: UpdateProgress): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Updating Rackonte</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%23ea580c'/%3E%3Ctext x='16' y='23' text-anchor='middle' font-size='20' font-family='sans-serif' font-weight='700' fill='white'%3ER%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="${RACKY_MARK_URI}">
+<script>${THEME_SCRIPT}</script>
 <style>${STYLE}</style>
 </head>
 <body>
-<main class="card">
-  <div class="brand">
-    <div class="mark" aria-hidden="true">R</div>
-    <div>
-      <div class="brand-name">Rackonte</div>
-      <div class="brand-sub">Server maintenance</div>
+<main class="shell">
+  <header class="brand">
+    <img class="mark" src="${RACKY_MARK_URI}" alt="" width="56" height="56">
+    <div class="brand-name">Rackonte</div>
+    <div class="brand-sub">Server maintenance</div>
+  </header>
+  <section class="card" aria-labelledby="title">
+    <h1 id="title">Updating Rackonte</h1>
+    <p id="detail" class="detail">Preparing maintenance session…</p>
+    <div class="progress-row">
+      <span>Update progress</span>
+      <span id="percent">10%</span>
     </div>
-  </div>
-  <h1 id="title">Updating Rackonte</h1>
-  <p id="detail" class="muted detail">Preparing maintenance session…</p>
-  <div class="progress-row">
-    <span>Update progress</span>
-    <span id="percent">10%</span>
-  </div>
-  <div id="progress" class="track" role="progressbar" aria-label="Server update progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="10">
-    <div id="bar" class="bar" data-active="true"></div>
-  </div>
-  <ol class="steps" aria-label="Update stages">
-    <li class="step" data-state="pending"><span class="step-dot"></span>Preparing release</li>
-    <li class="step" data-state="pending"><span class="step-dot"></span>Backing up database</li>
-    <li class="step" data-state="pending"><span class="step-dot"></span>Activating release</li>
-    <li class="step" data-state="pending"><span class="step-dot"></span>Checking health</li>
-  </ol>
-  <div class="status-line muted">
-    <span id="stage-pill" class="pill">Maintenance</span>
-    <span id="elapsed"></span>
-  </div>
-  <div id="notice" class="notice" data-tone="info">The application is temporarily offline while the update runs. This page refreshes automatically.</div>
-  <button id="retry" type="button">Reload page</button>
+    <div id="progress" class="track" role="progressbar" aria-label="Server update progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="10">
+      <div id="bar" class="bar" data-active="true"></div>
+    </div>
+    <ol class="steps" aria-label="Update stages">
+      <li class="step" data-state="pending"><span class="step-dot"></span>Preparing release</li>
+      <li class="step" data-state="pending"><span class="step-dot"></span>Backing up database</li>
+      <li class="step" data-state="pending"><span class="step-dot"></span>Activating release</li>
+      <li class="step" data-state="pending"><span class="step-dot"></span>Checking health</li>
+    </ol>
+    <div class="status-line">
+      <span id="stage-pill" class="pill">Maintenance</span>
+      <span id="elapsed"></span>
+    </div>
+    <div id="notice" class="notice" data-tone="info">The application is temporarily offline while the update runs. This page refreshes automatically.</div>
+    <button id="retry" type="button">Reload page</button>
+  </section>
 </main>
 <script>
 ${SCRIPT.replace('__INITIAL_PROGRESS__', initial)}
