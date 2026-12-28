@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1798459024467,
+    "generatedAt": 1798459918930,
     "releases": [
       {
         "component": "agent",
@@ -1151,12 +1151,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.5.3",
+        "channel": "stable",
+        "releaseId": "server-0.5.3-ab49da126ee0",
+        "publishedAt": 1798459216000,
+        "sourceRevision": "ab49da126ee0bf04f11075b70462a92d8ae6b628",
+        "notes": "# Rackonte Server 0.5.3\n\nServer 0.5.3 updates the standalone server-update maintenance page to match the Rackonte dashboard theme. No database migration is required; protocol/API `v1` and schema `0018_latency_rollup_transport` are unchanged.\n\n## Improved\n\n- The maintenance page served by the native update coordinator while the server is offline now uses the application's light/dark design tokens and theme handling (honors the dashboard's stored `monitoring-theme` preference and system color scheme), neutral card surfaces, blue primary progress bar/buttons, Rackonte branding and the same muted typography/status pills as the rest of the app.\n- Existing progress behavior is preserved: live stage/title/detail text, percent and accessible progressbar, ordered preparation steps, status notices, elapsed timer, automatic reload when the server returns, and `/api/v1/update-progress` polling. Reduced-motion support is retained.\n- The standalone maintenance page still applies its restrictive CSP (`default-src 'none'`) and requires no external assets or credentials.\n\n## Compatibility\n\n- Server `0.5.3`; Agent `0.9.1+` (Agent `0.9.3` recommended for the complete Windows localization fixes); protocol `1`/API `v1` unchanged.\n- No new database migration; existing Linux and Windows agents remain compatible. Includes the Server 0.5.2 Windows installer/onboarding fixes and 0.5.1 changes.\n\n## Upgrade instructions\n\n- Back up the SQLite database first. Update to `0.5.3` through the native coordinator, Docker Compose or Dokploy as usual; no schema migration runs. Restart workers with the same release.\n- Verify `/api/v1/health` reports `0.5.3` and `/api/v1/ready` is okay. During a test update the browser should briefly show the themed maintenance page with Rackonte branding, app light/dark colors and automatic reload. Confirm `/install.ps1` still matches `deploy/scripts/install-rackonte.ps1`.\n\n## Rollback considerations\n\n- Roll back to `0.5.0`, `0.5.1` or `0.5.2` without a database restore because the schema is unchanged. Preserve the pre-upgrade backup. The maintenance page is served by the coordinator built from the active release, so rolling back restores the previous standalone page.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "f29a95f20b664172eae1d0111f255881fc8c717ac10433b79ae73e171bf90cdc",
+            "sizeBytes": 1774257,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.5.3/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "826e8efc4f6277dfedf5ed57e5e58c388d02717b347b7a7d5162c0458eea8672",
+            "sizeBytes": 1774272,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.5.3/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.5.3",
+        "protocolRange": null,
+        "databaseMigration": "0018_latency_rollup_transport",
+        "upgradeNotes": "# Rackonte Server 0.5.3\n\nServer 0.5.3 updates the standalone server-update maintenance page to match the Rackonte dashboard theme. No database migration is required; protocol/API `v1` and schema `0018_latency_rollup_transport` are unchanged.\n\n## Improved\n\n- The maintenance page served by the native update coordinator while the server is offline now uses the application's light/dark design tokens and theme handling (honors the dashboard's stored `monitoring-theme` preference and system color scheme), neutral card surfaces, blue primary progress bar/buttons, Rackonte branding and the same muted typography/status pills as the rest of the app.\n- Existing progress behavior is preserved: live stage/title/detail text, percent and accessible progressbar, ordered preparation steps, status notices, elapsed timer, automatic reload when the server returns, and `/api/v1/update-progress` polling. Reduced-motion support is retained.\n- The standalone maintenance page still applies its restrictive CSP (`default-src 'none'`) and requires no external assets or credentials.\n\n## Compatibility\n\n- Server `0.5.3`; Agent `0.9.1+` (Agent `0.9.3` recommended for the complete Windows localization fixes); protocol `1`/API `v1` unchanged.\n- No new database migration; existing Linux and Windows agents remain compatible. Includes the Server 0.5.2 Windows installer/onboarding fixes and 0.5.1 changes.\n\n## Upgrade instructions\n\n- Back up the SQLite database first. Update to `0.5.3` through the native coordinator, Docker Compose or Dokploy as usual; no schema migration runs. Restart workers with the same release.\n- Verify `/api/v1/health` reports `0.5.3` and `/api/v1/ready` is okay. During a test update the browser should briefly show the themed maintenance page with Rackonte branding, app light/dark colors and automatic reload. Confirm `/install.ps1` still matches `deploy/scripts/install-rackonte.ps1`.\n\n## Rollback considerations\n\n- Roll back to `0.5.0`, `0.5.1` or `0.5.2` without a database restore because the schema is unchanged. Preserve the pre-upgrade backup. The maintenance page is served by the coordinator built from the active release, so rolling back restores the previous standalone page.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.5.3",
+            "digest": "sha256:638518be9c5fd277d695229360b15b4481dc3f7ea7ff647e9527756e54b51139",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.5",
+            "digest": "sha256:638518be9c5fd277d695229360b15b4481dc3f7ea7ff647e9527756e54b51139",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:638518be9c5fd277d695229360b15b4481dc3f7ea7ff647e9527756e54b51139",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 16,
+    "generation": 17,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "084f1b4ef57e143edc0a618f0c4d959d176f7fd665e1570956e1d67105d1979c"
+    "previousGenerationSha256": "561ff58ea1cd51aeefc1f6562eeefccde456e591544e8b48a375598de44b532a"
   },
-  "signature": "IRzJOg3S4af0NZ3dZnIKGMN41O4Rie14Uvt8XWxbyWfLI+k81u93QtRK5mluW2G9CFDC3W37E6gpgNiM2pw1Dg==",
+  "signature": "LoBh2LHawNoGPNSsrMsm4QaINoBVejN2zmBf+kPCVx3QFNFwH4ia0cIPqfvQBPaqRIYAOwIJWs3fpyUKcKHwDg==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
