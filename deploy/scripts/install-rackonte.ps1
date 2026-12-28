@@ -898,6 +898,14 @@ function Resolve-AclOwnerSid {
     param($Acl, [string]$Path)
     $owner = $Acl.Owner
     if ($null -eq $owner) { throw "Unable to resolve the owner of $Path." }
+    # Ask the ACL object for its owner directly as a SID so no localized
+    # account-name lookup is required (PowerShell exposes Owner as a string).
+    try {
+        $sidOwner = $Acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+        if ($sidOwner -is [System.Security.Principal.SecurityIdentifier] -and -not [string]::IsNullOrWhiteSpace($sidOwner.Value)) {
+            return $sidOwner.Value
+        }
+    } catch { }
     if ($owner -is [System.Security.Principal.SecurityIdentifier]) { return $owner.Value }
     if ($owner -is [System.Security.Principal.IdentityReference]) {
         return $owner.Translate([System.Security.Principal.SecurityIdentifier]).Value
@@ -905,7 +913,13 @@ function Resolve-AclOwnerSid {
     try {
         return ([System.Security.Principal.SecurityIdentifier]([string]$owner)).Value
     } catch { }
-    throw "Unable to resolve the owner SID of $Path ($owner). Run elevated and repair ownership to SYSTEM/Administrators or Administrateurs."
+    # Last-resort fallback translates only the actual owner name read from the
+    # ACL (never a hardcoded English account name) to its SID.
+    try {
+        return (New-Object System.Security.Principal.NTAccount([string]$owner)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } catch {
+        throw "Unable to resolve the owner SID of $Path ($owner): $($_.Exception.Message). Run elevated and repair ownership to SYSTEM/Administrators or Administrateurs."
+    }
 }
 
 function Assert-TrustedOwner {
@@ -1835,7 +1849,20 @@ function Install-RackonteAgent {
         $script:Token = $token
     }
 
-    $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ('rackonte-install-' + [Guid]::NewGuid().ToString('N'))
+    $workDirBase = [System.IO.Path]::GetTempPath()
+    if (Test-SharedSystemDirectory -Path $workDirBase) {
+        # Windows 11/Server SYSTEM contexts can return C:\Windows\SystemTemp
+        # (or another shared system directory). Use a protected dedicated
+        # Rackonte temp root so the work directory can be safely ACL-locked.
+        $programDataRoot = [Environment]::GetEnvironmentVariable('ProgramData')
+        if ([string]::IsNullOrWhiteSpace($programDataRoot)) {
+            $programDataRoot = Join-Path $env:SystemDrive 'ProgramData'
+        }
+        $workDirBase = Join-Path (Join-Path $programDataRoot 'Rackonte') 'InstallerTemp'
+        Set-ProtectedDirectoryAcl $workDirBase 'ReadAndExecute'
+        Write-InstallerLog "Using dedicated installer temp root $workDirBase"
+    }
+    $workDir = Join-Path $workDirBase ('rackonte-install-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $workDir | Out-Null
     $artifactFile = Join-Path $workDir 'monitoring-agent.exe'
     $stagedBinary = Join-Path $script:InstallDir 'monitoring-agent.exe.new'
