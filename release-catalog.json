@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1798457582306,
+    "generatedAt": 1798458313294,
     "releases": [
       {
         "component": "agent",
@@ -222,6 +222,64 @@
         },
         "databaseMigration": null,
         "upgradeNotes": "# Rackonte Agent 0.9.2\n\nAgent 0.9.2 improves Windows localization compatibility for service identity diagnostics and checks. Protocol `1` and Linux behavior are unchanged.\n\n## Fixed\n\n- Windows agent, privileged `RackonteAgentUpdater` helper and service diagnostics recognize `LocalSystem` and the `RackonteAgent` virtual service account by resolving observed SCM account names to the well-known SYSTEM SID (`S-1-5-18`) and deterministic service SID (`S-1-5-80-…`), not only hardcoded English spellings. This keeps helper/service warnings and checks correct on French and other localized Windows installations while preserving least-privilege enforcement and explicit LocalSystem fallback opt-in.\n- Trusted owner/account SID validation no longer resolves the fixed `NT SERVICE\\RackonteAgent` name through localized account lookups; it uses the derived service SID. Performance Monitor Users membership continues to resolve the localized group name from `S-1-5-32-558`.\n- Installer/onboarding changes ship with Server `0.5.1`: the Windows onboarding command is native PowerShell (safe paste in Windows PowerShell 5.1 and PowerShell 7+, unique temp download with failure cleanup), and the served `/install.ps1` uses well-known SIDs (`S-1-5-18`, `S-1-5-32-544`) for ACLs. Windows installation requires Server `0.5.0+`; use Server `0.5.1+` for the localization and onboarding fixes.\n\n## Compatibility\n\n- Stable; protocol `1`; Linux `amd64`/`arm64` behavior unchanged; Windows `amd64` only.\n- Compatible with Server `0.5.0+`; Server `0.5.1+` provides the fixed `/install.ps1` and onboarding command.\n\n## Upgrade instructions\n\n- Deploy Agent `0.9.2` through signed release artifacts and normal Windows helper/installer upgrades; preserve existing machine identity and local configuration. Verify Windows services `RackonteAgent` (virtual service account) and `RackonteAgentUpdater` (LocalSystem), fresh telemetry and `doctor` diagnostics.\n- On localized Windows, re-run the Server `0.5.1+` `/install.ps1` (or native onboarding command) to verify protected ACLs/ownership, upgrade/rollback and uninstallation.\n\n## Rollback considerations\n\n- Roll back to the retained verified Agent `0.9.1` artifact through the supported helper/installer rollback path; identity and configuration are preserved. Server `0.5.1` remains compatible with Agent `0.9.1`.\n",
+        "rollbackNotes": "Roll back through the existing rollout mechanism to a previously verified agent release.",
+        "signingKeyId": "ed25519:d29560bdd9437f40"
+      },
+      {
+        "component": "agent",
+        "version": "0.9.3",
+        "channel": "stable",
+        "releaseId": "agent-0.9.3-58bdda928478",
+        "publishedAt": 1798457847000,
+        "sourceRevision": "58bdda928478bb64101f07875a2a68e2ff8e2ff0",
+        "notes": "# Rackonte Agent 0.9.3\n\nAgent 0.9.3 fixes Windows helper path validation for drive-qualified paths and includes the Windows localization compatibility improvements from Agent 0.9.2. Protocol `1` and Linux behavior are unchanged.\n\n## Fixed\n\n- Windows updater/helper path validation (`rejectReparsePath`) now keeps the root separator when walking a drive volume (`C:\\...`) instead of constructing a drive-relative path such as `C:Users`. This prevents false `path component is not a directory` failures for protected helper files, update state, rollback, and uninstall on Windows temp/profile paths and fixes the Windows Go test suite.\n- Includes Agent 0.9.2's locale-independent Windows service account checks: Windows agent, `RackonteAgentUpdater` helper and diagnostics recognize `LocalSystem` and `RackonteAgent` virtual accounts by SID (`S-1-5-18` and the deterministic service SID), and trusted owner checks use the derived service SID without localized name lookups. Server `0.5.1+` provides the related `/install.ps1` well-known SID ACL fix and native PowerShell onboarding command.\n\n## Compatibility\n\n- Stable; protocol `1`; Linux `amd64`/`arm64` unchanged; Windows `amd64`.\n- Compatible with Server `0.5.0+`; use Server `0.5.1+` for the Windows onboarding/localization fixes.\n\n## Upgrade instructions\n\n- Deploy Agent `0.9.3` through the signed release artifacts and normal Windows helper/installer upgrade path; existing machine identity and local configuration are preserved. Verify `RackonteAgent` (virtual service account), `RackonteAgentUpdater` (LocalSystem), fresh telemetry and `doctor` diagnostics.\n- On Windows, re-run the Server `0.5.1+` onboarding command/installer to validate protected ACLs, upgrade/rollback and uninstallation on localized Windows.\n\n## Rollback considerations\n\n- Roll back to the retained verified Agent `0.9.2` or `0.9.1` artifact through the supported helper/installer path; identity and configuration are preserved. Server `0.5.1` remains compatible with both.\n",
+        "platforms": [
+          "linux",
+          "windows"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-agent-linux-amd64-amd64",
+            "name": "monitoring-agent-linux-amd64",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "f5bcdfc5c3bdedcd7dab9f485177970c11d742afad4f987938384b61c279267b",
+            "sizeBytes": 8401056,
+            "artifactFile": "monitoring-agent-linux-amd64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.3/monitoring-agent-linux-amd64"
+          },
+          {
+            "id": "monitoring-agent-linux-arm64-arm64",
+            "name": "monitoring-agent-linux-arm64",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "9ef930968489de3487310c304486b72d1a0957b07c4a9851dac3a9468ec03030",
+            "sizeBytes": 7733408,
+            "artifactFile": "monitoring-agent-linux-arm64",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.3/monitoring-agent-linux-arm64"
+          },
+          {
+            "id": "monitoring-agent-windows-amd64.exe-amd64",
+            "name": "monitoring-agent-windows-amd64.exe",
+            "platform": "windows",
+            "architecture": "amd64",
+            "checksum": "0d09dd4d35dd4dd15cbc9c1a1c48a7b27b9c9715f60b46958d674ac5d4ca6433",
+            "sizeBytes": 9544704,
+            "artifactFile": "monitoring-agent-windows-amd64.exe",
+            "url": "https://github.com/virgile953/rackonte/releases/download/agent-v0.9.3/monitoring-agent-windows-amd64.exe"
+          }
+        ],
+        "minimumServerVersion": null,
+        "protocolRange": {
+          "minimum": 1,
+          "maximum": 1
+        },
+        "databaseMigration": null,
+        "upgradeNotes": "# Rackonte Agent 0.9.3\n\nAgent 0.9.3 fixes Windows helper path validation for drive-qualified paths and includes the Windows localization compatibility improvements from Agent 0.9.2. Protocol `1` and Linux behavior are unchanged.\n\n## Fixed\n\n- Windows updater/helper path validation (`rejectReparsePath`) now keeps the root separator when walking a drive volume (`C:\\...`) instead of constructing a drive-relative path such as `C:Users`. This prevents false `path component is not a directory` failures for protected helper files, update state, rollback, and uninstall on Windows temp/profile paths and fixes the Windows Go test suite.\n- Includes Agent 0.9.2's locale-independent Windows service account checks: Windows agent, `RackonteAgentUpdater` helper and diagnostics recognize `LocalSystem` and `RackonteAgent` virtual accounts by SID (`S-1-5-18` and the deterministic service SID), and trusted owner checks use the derived service SID without localized name lookups. Server `0.5.1+` provides the related `/install.ps1` well-known SID ACL fix and native PowerShell onboarding command.\n\n## Compatibility\n\n- Stable; protocol `1`; Linux `amd64`/`arm64` unchanged; Windows `amd64`.\n- Compatible with Server `0.5.0+`; use Server `0.5.1+` for the Windows onboarding/localization fixes.\n\n## Upgrade instructions\n\n- Deploy Agent `0.9.3` through the signed release artifacts and normal Windows helper/installer upgrade path; existing machine identity and local configuration are preserved. Verify `RackonteAgent` (virtual service account), `RackonteAgentUpdater` (LocalSystem), fresh telemetry and `doctor` diagnostics.\n- On Windows, re-run the Server `0.5.1+` onboarding command/installer to validate protected ACLs, upgrade/rollback and uninstallation on localized Windows.\n\n## Rollback considerations\n\n- Roll back to the retained verified Agent `0.9.2` or `0.9.1` artifact through the supported helper/installer path; identity and configuration are preserved. Server `0.5.1` remains compatible with both.\n",
         "rollbackNotes": "Roll back through the existing rollout mechanism to a previously verified agent release.",
         "signingKeyId": "ed25519:d29560bdd9437f40"
       },
@@ -1016,10 +1074,10 @@
         ]
       }
     ],
-    "generation": 14,
+    "generation": 15,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "3391cbad74d28acd3dbc497a97ec77086732896fe6e93d35480b20b6548f787c"
+    "previousGenerationSha256": "8ead27bcc153205d748bda76a17aa92807a9983e073b49c3399aa0d00155f7c8"
   },
-  "signature": "i66BAVQ20v6xdypqp5FCxRCbbTTvyfQTR7UyuSYKgxms/qS0UwOjfbgyEeQ1lP+hC1gLST4IlsD7pzIYKPfQAA==",
+  "signature": "Slm1YM52rGKmFwWY7v4vY9nZOh80a49cz28xOxaPGodPIhEnLbOjo1QXTwm1Cjb5qbuEGEb7sSv6+durR3e4Bg==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
