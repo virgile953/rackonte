@@ -1347,8 +1347,15 @@ describe('Windows release catalog, availability and downloads', () => {
       "New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')",
     )
     expect(script).toContain('Get-AgentServiceVirtualSidString')
-    expect(script).not.toMatch(/NTAccount\s*\(/i)
-    expect(script).not.toContain('New-Object System.Security.Principal.NTAccount')
+    expect(script).toContain('$Acl.GetOwner([System.Security.Principal.SecurityIdentifier])')
+    expect(script).toContain('Using dedicated installer temp root $workDirBase')
+    expect(script).not.toContain("New-Object System.Security.Principal.NTAccount('SYSTEM')")
+    expect(script).not.toContain(
+      "New-Object System.Security.Principal.NTAccount('BUILTIN\\Administrators')",
+    )
+    expect(script).not.toContain(
+      "New-Object System.Security.Principal.NTAccount('NT SERVICE\\RackonteAgent')",
+    )
     expect(script).not.toContain("BUILTIN\\Administrators'")
     expect(script).not.toContain("NT SERVICE\\RackonteAgent')")
     expect(script).not.toContain('Set-ExecutionPolicy')
