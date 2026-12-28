@@ -304,11 +304,16 @@ func rejectReparsePath(path string) error {
 	if current == "" {
 		current = string(filepath.Separator)
 	}
-	for _, part := range parts {
+	// Keep a trailing separator on drive-volume roots (C:\) so the first
+	// component does not become a drive-relative path such as C:Users.
+	if !strings.HasSuffix(current, string(filepath.Separator)) {
+		current += string(filepath.Separator)
+	}
+	for index, part := range parts {
 		if part == "" {
 			continue
 		}
-		if current == "" || current == string(filepath.Separator) {
+		if index == 0 {
 			current = current + part
 		} else {
 			current = filepath.Join(current, part)
