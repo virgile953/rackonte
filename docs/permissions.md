@@ -36,11 +36,22 @@ insufficient-role caller never reaches availability checks.
 ## Route policy inventory
 
 `tests/route-policy.ts` classifies every HTTP path/method with one of: `public`,
-`auth-handler`, `enrollment-token`, `upgrade-only`, `authenticated`, `admin`, `admin-fresh`.
-`tests/route-inventory.test.ts` and `tests/routes.test.ts` verify the inventory and runtime
-authorization (anonymous, viewer, admin, stale admin, fresh admin). There are 138 classified routes.
-When adding a route, update the canonical inventory; an unclassified route fails the architecture
-tests.
+`auth-handler`, `mcp-bearer`, `mcp-oauth`, `enrollment-token`, `upgrade-only`, `authenticated`,
+`admin`, `admin-fresh`. `tests/route-inventory.test.ts` and `tests/routes.test.ts` verify the
+inventory and runtime authorization (anonymous, viewer, admin, stale admin, fresh admin, MCP bearer
+and OAuth protocol endpoints). When adding a route, update the canonical inventory; an unclassified
+route fails the architecture tests.
+
+## MCP permissions
+
+The MCP server at `/mcp` uses bearer tokens rather than dashboard session cookies. A static
+`MCP_API_TOKEN` acts as `MCP_TOKEN_ROLE` (`admin` or `viewer`). OAuth tokens issued to ChatGPT or
+other OAuth clients act as the authorizing dashboard user's current role; admin 2FA requirements
+apply. Viewers can call read tools (`list_machines`, `get_machine_details`, `get_machine_usage`,
+`list_backups`, and `get_logs` without audit scope). Administrator tools are
+`create_enrollment_token`, `create_backup`, `refresh_latency_probes` and audit/all-scope
+`get_logs`. Mutating tools are denied in demonstration mode and record audit events. See
+[mcp.md](mcp.md).
 
 ## Operating modes and availability
 

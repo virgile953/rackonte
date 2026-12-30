@@ -10,6 +10,8 @@
 export type RoutePolicy =
   | 'public'
   | 'auth-handler'
+  | 'mcp-bearer'
+  | 'mcp-oauth'
   | 'enrollment-token'
   | 'authenticated'
   | 'admin'
@@ -24,6 +26,18 @@ export const ROUTE_POLICIES: Readonly<Record<string, RoutePolicy>> = {
   // Better Auth owns the credential and session protocol.
   'GET /api/auth/*': 'auth-handler',
   'POST /api/auth/*': 'auth-handler',
+
+  // MCP server: bearer-authenticated JSON-RPC and OAuth 2.1 protocol endpoints.
+  'GET /mcp': 'mcp-bearer',
+  'POST /mcp': 'mcp-bearer',
+  'GET /.well-known/oauth-protected-resource': 'mcp-oauth',
+  'GET /.well-known/oauth-protected-resource/mcp': 'mcp-oauth',
+  'GET /.well-known/oauth-authorization-server': 'mcp-oauth',
+  'POST /api/mcp/oauth/register': 'mcp-oauth',
+  'GET /api/mcp/oauth/authorize': 'mcp-oauth',
+  'POST /api/mcp/oauth/authorize': 'mcp-oauth',
+  'POST /api/mcp/oauth/token': 'mcp-oauth',
+  'POST /api/mcp/oauth/revoke': 'mcp-oauth',
 
   // Public liveness and installation entry points.
   'GET /api/v1/health': 'public',

@@ -25,6 +25,7 @@ import { registerIncidentRoutes } from './modules/incidents/routes.ts'
 import { registerLatencyRoutes } from './modules/latency/routes.ts'
 import { registerMachineManagementRoutes } from './modules/machines/management-routes.ts'
 import { registerMachineRoutes } from './modules/machines/routes.ts'
+import { registerMcpRoutes } from './modules/mcp/routes.ts'
 import { registerMonitoringRoutes } from './modules/monitoring/routes.ts'
 import { registerMonitorRoutes } from './modules/monitors/routes.ts'
 import { registerNotificationRoutes } from './modules/notifications/routes.ts'
@@ -83,6 +84,7 @@ export function createApp(input: {
 
   registerHealthRoutes(app, deps)
   registerAuthenticationRoutes(app, deps)
+  registerMcpRoutes(app, deps)
   registerEnrollmentRoutes(app, deps)
 
   app.use('/api/v1/*', requireAuth())

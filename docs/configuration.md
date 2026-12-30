@@ -80,6 +80,9 @@ file/directory type at startup.
 | `OIDC_ALLOW_SIGNUP`    | bool   | `false`                | Automatically create viewer accounts on first SSO sign-in. When false, existing local accounts with matching verified emails are linked.                                                           |
 | `OIDC_ADMIN_GROUPS`    | list   | empty                  | Groups mapped to the `admin` role. When set, every SSO sign-in syncs the role (matching groups → admin, everyone else → viewer). When empty, local roles are left unchanged.                       |
 | `OIDC_GROUPS_CLAIM`    | string | `groups`               | Claim in the ID token/userinfo response containing group names.                                                                                                                                    |
+| `MCP_ENABLED`          | bool   | `false`                | Enable the authenticated MCP server at `/mcp` and its OAuth endpoints. See [mcp.md](mcp.md).                                                                                                       |
+| `MCP_API_TOKEN`        | secret | unset                  | Optional static bearer token for OpenCode/automation; minimum 16 characters.                                                                                                                       |
+| `MCP_TOKEN_ROLE`       | enum   | `admin`                | Role granted by the static MCP token: `admin` or `viewer`.                                                                                                                                         |
 
 OpenID Connect providers such as Authentik, Keycloak or Dex are configured through OIDC discovery. Set
 `OIDC_ENABLED=true`, the discovery URL, client ID/secret, and register
@@ -102,6 +105,14 @@ and bans apply immediately. Persisted **Settings → Authentication** values:
 Sign-out revokes the session and closes matching dashboard WebSocket connections. Dashboard
 WebSockets and active agent connections are also closed when sessions or machine credentials are
 revoked.
+
+### MCP server
+
+Set `MCP_ENABLED=true` to expose the authenticated MCP endpoint at `APP_URL/mcp` for ChatGPT
+connectors (OAuth 2.1 with PKCE) and OpenCode (static bearer token or OAuth). `MCP_API_TOKEN` is
+optional and grants `MCP_TOKEN_ROLE` (`admin` by default; set `viewer` for read-only automation).
+ChatGPT OAuth tokens inherit the authorizing dashboard user's role. See [mcp.md](mcp.md) for the
+tool list, OpenCode configuration snippet, OAuth endpoints and security notes.
 
 ## Backups and retention
 

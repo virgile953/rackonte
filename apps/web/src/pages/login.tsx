@@ -65,10 +65,17 @@ function describeSsoError(error: string | null): string | null {
   return 'Single sign-on failed. Please try again or sign in with your password.'
 }
 
+function safeNextPath(): string {
+  const raw = new URLSearchParams(window.location.search).get('next')
+  if (raw?.startsWith('/') !== true || raw.startsWith('//') || raw.includes('\\')) return '/'
+  return raw
+}
+
 function LoginPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const isMobile = useIsMobile()
+  const [nextPath] = useState(safeNextPath)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [passwordVisible, setPasswordVisible] = useState(false)
@@ -125,6 +132,10 @@ function LoginPage() {
       const session = await fetchSession()
       if (!session) throw new Error('Session was not established')
       setReaction({ kind: 'success', key: Date.now() })
+      if (nextPath !== '/') {
+        window.location.assign(nextPath)
+        return
+      }
       await navigate({ to: '/' })
     },
     onError: (error: Error) => {
@@ -138,9 +149,12 @@ function LoginPage() {
       const origin = window.location.origin
       const result = await authRequest<{ url?: string }>('/sign-in/social', {
         provider: providerId,
-        callbackURL: `${origin}/`,
-        newUserCallbackURL: `${origin}/`,
-        errorCallbackURL: `${origin}/login`,
+        callbackURL: `${origin}${nextPath}`,
+        newUserCallbackURL: `${origin}${nextPath}`,
+        errorCallbackURL:
+          nextPath === '/'
+            ? `${origin}/login`
+            : `${origin}/login?next=${encodeURIComponent(nextPath)}`,
         disableRedirect: true,
       })
       if (!result.url) throw new Error('Single sign-on could not be started')

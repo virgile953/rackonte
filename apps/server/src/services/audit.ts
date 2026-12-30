@@ -37,10 +37,18 @@ export class AuditService {
     }
   }
 
-  list(limit = 100, before?: number, action?: string): AuditEventDTO[] {
+  list(
+    limit = 100,
+    before?: number,
+    action?: string,
+    filter?: { since?: number; targetType?: string; targetId?: string },
+  ): AuditEventDTO[] {
     const conditions = []
     if (before) conditions.push(sql`${auditEvents.at} < ${before}`)
+    if (filter?.since) conditions.push(sql`${auditEvents.at} >= ${filter.since}`)
     if (action) conditions.push(eq(auditEvents.action, action))
+    if (filter?.targetType) conditions.push(eq(auditEvents.targetType, filter.targetType))
+    if (filter?.targetId) conditions.push(eq(auditEvents.targetId, filter.targetId))
     const rows = this.db
       .select()
       .from(auditEvents)

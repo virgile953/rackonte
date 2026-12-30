@@ -109,10 +109,21 @@ export function privateNetworkGate(config: AppConfig) {
       '/api/v1/agents/enroll',
       '/api/v1/agents/download',
       '/api/v1/agents/release-manifest',
+      '/api/v1/auth/providers',
       '/install.sh',
       '/install.ps1',
     ]
-    if (agentPaths.includes(path)) return next()
+    const mcpPaths = [
+      '/mcp',
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-protected-resource/mcp',
+      '/.well-known/oauth-authorization-server',
+      '/api/mcp/oauth/register',
+      '/api/mcp/oauth/authorize',
+      '/api/mcp/oauth/token',
+      '/api/mcp/oauth/revoke',
+    ]
+    if (agentPaths.includes(path) || mcpPaths.includes(path)) return next()
     const ip = c.get('clientIp')
     if (!isPrivateAddress(ip)) {
       return c.json(

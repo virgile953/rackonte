@@ -24,6 +24,7 @@ export function registerSystemRoutes(app: Hono<AppEnv>, deps: AppDependencies): 
         agentUpdates: config.managementEnabled,
         speedtests: config.speedtestEnabled,
         syntheticMonitors: true,
+        mcp: config.mcp.enabled,
       },
     }),
   )

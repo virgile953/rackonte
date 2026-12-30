@@ -42,7 +42,7 @@ interface TableSnapshot {
 }
 
 const PRE_PHASE_9_MIGRATION_COUNT = 14
-const TOTAL_MIGRATION_COUNT = 19
+const TOTAL_MIGRATION_COUNT = 20
 const LEGACY_NOW = 1_790_000_000_000
 
 function quoteIdentifier(name: string): string {

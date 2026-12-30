@@ -69,7 +69,7 @@ describe('database migrations', () => {
       ])
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(migrationCount(handle.sqlite)).toBe(20)
 
       const stored = handle.sqlite
         .query("SELECT value FROM app_settings WHERE key = 'general'")
@@ -82,7 +82,7 @@ describe('database migrations', () => {
       expect(integrity.integrity_check).toBe('ok')
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(migrationCount(handle.sqlite)).toBe(20)
     } finally {
       closeDatabase(handle)
     }
@@ -110,7 +110,7 @@ describe('database migrations', () => {
       )
 
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(migrationCount(handle.sqlite)).toBe(20)
       const release = handle.sqlite
         .query('SELECT platform FROM agent_releases WHERE id = ?')
         .get('release-old') as { platform: string }
@@ -174,7 +174,7 @@ describe('database migrations', () => {
         ['release-win', '0.9.0', 'amd64', 'windows', 'a'.repeat(64), 10, 1, now, '/tmp/win.exe'],
       )
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(migrationCount(handle.sqlite)).toBe(20)
       handle.sqlite.run(
         'INSERT INTO agent_update_jobs (id, machine_id, release_id, version, operation, platform, arch, checksum, size_bytes, state, download_expires_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
@@ -275,7 +275,7 @@ describe('database migrations', () => {
         .query('SELECT * FROM latency_rollups ORDER BY transport, method, bucket')
         .all()
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(migrationCount(handle.sqlite)).toBe(20)
       expect(
         handle.sqlite
           .query('SELECT * FROM latency_rollups ORDER BY transport, method, bucket')
@@ -352,9 +352,9 @@ describe('database migrations', () => {
     const handle = openDatabase(path.join(directory, 'fresh.sqlite'))
     try {
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(migrationCount(handle.sqlite)).toBe(20)
       runMigrations(handle.db)
-      expect(migrationCount(handle.sqlite)).toBe(19)
+      expect(migrationCount(handle.sqlite)).toBe(20)
     } finally {
       closeDatabase(handle)
     }

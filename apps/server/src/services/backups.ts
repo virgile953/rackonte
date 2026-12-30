@@ -120,6 +120,34 @@ export class BackupService {
     return full
   }
 
+  /**
+   * Starts a manual backup without waiting for the worker and integrity
+   * verification to finish. Useful for long-running interfaces such as MCP
+   * tools where the caller can poll `list()` for the final state.
+   */
+  startManual(trigger: 'manual' | 'scheduled' = 'manual'): BackupDTO {
+    if (this.running) {
+      throw new BackupActionError(409, 'backup_in_progress', 'A backup is already in progress')
+    }
+    this.running = true
+    const id = crypto.randomUUID()
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const path = join(this.config.backupsDir, `monitoring-${stamp}.sqlite`)
+    const now = Date.now()
+    try {
+      this.db.insert(backups).values({ id, path, status: 'pending', trigger, createdAt: now }).run()
+    } catch (error) {
+      this.running = false
+      throw error
+    }
+    const pending = mapBackup(this.row(id))
+    void this.runBackup(id, path, trigger).catch(() => {
+      // runBackup records the failed state and raises the incident; callers
+      // observe it through list()/get().
+    })
+    return pending
+  }
+
   async create(trigger: 'manual' | 'scheduled' = 'manual'): Promise<BackupDTO> {
     if (this.running) throw new Error('A backup is already in progress')
     this.running = true

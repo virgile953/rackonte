@@ -34,8 +34,14 @@ server host is serious. The following boundaries are intentional.
 - Administrator and read-only viewer roles. Sensitive operations also require a session younger than
   24 hours (`reauth_required`); the dashboard displays a reauthentication banner prompting sign-out
   and sign-in. See `docs/permissions.md` for the route and action matrix.
+- Optional MCP server (`MCP_ENABLED=true`) authenticates `/mcp` with a static bearer token
+  (`MCP_API_TOKEN`, role `MCP_TOKEN_ROLE`) or OAuth 2.1 authorization-code flow with dynamic client
+  registration, PKCE S256, short-lived access tokens, rotating refresh tokens, hashed token/code
+  storage, consent through the dashboard session and role/2FA checks matching dashboard accounts.
+  Tool calls are audited; demo mode blocks mutating tools. See `docs/mcp.md`.
 - A private-network gate rejects dashboard/API requests from non-private addresses when
-  `DASHBOARD_PUBLIC=false`. Health, token-gated agent enrollment and downloads are exempt.
+  `DASHBOARD_PUBLIC=false`. Health, token-gated agent enrollment, downloads and credential-gated MCP
+  endpoints are exempt.
 
 Recommended: keep the dashboard on Tailscale, require 2FA for admins, and do not publish the agent
 hostname broadly.

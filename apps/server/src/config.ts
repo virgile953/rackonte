@@ -28,6 +28,12 @@ export interface OidcConfig {
   groupsClaim: string
 }
 
+export interface McpConfig {
+  enabled: boolean
+  apiToken?: string
+  tokenRole: 'admin' | 'viewer'
+}
+
 export interface AppConfig {
   env: 'development' | 'test' | 'production'
   isProduction: boolean
@@ -48,6 +54,7 @@ export interface AppConfig {
   machineTokenPepper: string
   encryptionKey: string
   oidc: OidcConfig
+  mcp: McpConfig
   trustedOrigins: string[]
   dashboardPublic: boolean
   trustedProxies: string[]
@@ -287,6 +294,12 @@ function validateConfig(config: AppConfig, role: ConfigRole = 'server'): AppConf
       throw new ConfigError('OIDC_GROUPS_CLAIM must not be empty')
     }
   }
+  if (config.mcp.apiToken !== undefined && config.mcp.apiToken.length < 16) {
+    throw new ConfigError('MCP_API_TOKEN must be at least 16 characters when set')
+  }
+  if (!['admin', 'viewer'].includes(config.mcp.tokenRole)) {
+    throw new ConfigError('MCP_TOKEN_ROLE must be admin or viewer')
+  }
   if (role === 'server') {
     assertExistingPathType(config.backupsDir, 'BACKUP_DIR', 'directory')
     assertWritableDirectory(config.backupsDir, 'BACKUP_DIR')
@@ -397,6 +410,11 @@ export function createConfig(
       allowSignup: envBool('OIDC_ALLOW_SIGNUP', false),
       adminGroups: parseCommaList(optionalEnv('OIDC_ADMIN_GROUPS')),
       groupsClaim: optionalEnv('OIDC_GROUPS_CLAIM')?.trim() || 'groups',
+    },
+    mcp: {
+      enabled: envBool('MCP_ENABLED', false),
+      apiToken: optionalEnv('MCP_API_TOKEN')?.trim() || undefined,
+      tokenRole: (optionalEnv('MCP_TOKEN_ROLE')?.trim() || 'admin') as McpConfig['tokenRole'],
     },
     trustedOrigins: [...new Set(trustedOrigins)],
     dashboardPublic: envBool('DASHBOARD_PUBLIC', false),

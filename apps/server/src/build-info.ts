@@ -20,7 +20,7 @@ const FALLBACK_VERSION: VersionManifest = {
   agent: '0.9.0',
   api: 'v1',
   agentProtocol: 1,
-  databaseMigration: '0018_latency_rollup_transport',
+  databaseMigration: '0019_mcp_oauth',
   releaseCatalogSchema: 1,
   releaseManifestSchema: 1,
 }

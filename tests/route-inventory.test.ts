@@ -119,7 +119,16 @@ beforeAll(() => {
   // Exercise route authorization independently of the default monitoring-only
   // operating mode so configuration denials do not mask middleware behavior.
   context = createTestContext({ operatingMode: 'provisioning' })
-  const config = { ...context.services.config, dashboardPublic: true }
+  const config = {
+    ...context.services.config,
+    dashboardPublic: true,
+    mcp: {
+      ...context.services.config.mcp,
+      enabled: true,
+      apiToken: 'test-mcp-api-token-1234567890',
+      tokenRole: 'admin' as const,
+    },
+  }
   apps = new Map(
     [ANONYMOUS, VIEWER, ADMIN, STALE_ADMIN, FRESH_ADMIN].map((actor) => [
       actor,
@@ -162,7 +171,7 @@ describe('HTTP route inventory', () => {
     const unclassified = registered.filter((route) => !classified.includes(route))
     const stale = classified.filter((route) => !registered.includes(route))
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] })
-    expect(registered.length).toBe(173)
+    expect(registered.length).toBe(183)
   })
 
   test('agent listener surface is documented explicitly', () => {
@@ -228,6 +237,27 @@ describe('HTTP authorization matrix', () => {
     })
     const windowsInstaller = await call(ANONYMOUS, { method: 'GET', path: '/install.ps1' })
     expect(windowsInstaller.status).toBe(200)
+  })
+
+  test('MCP bearer endpoints reject anonymous callers', async () => {
+    for (const probe of routesWithPolicy('mcp-bearer')) {
+      const anonymous = await call(ANONYMOUS, probe)
+      expect({ path: probe.path, status: anonymous.status, code: anonymous.code }).toEqual({
+        path: probe.path,
+        status: 401,
+        code: 'unauthorized',
+      })
+    }
+  })
+
+  test('MCP OAuth protocol endpoints are served without dashboard sessions', async () => {
+    for (const probe of routesWithPolicy('mcp-oauth')) {
+      const anonymous = await call(ANONYMOUS, probe)
+      expect({ path: probe.path, serverError: anonymous.status >= 500 }).toEqual({
+        path: probe.path,
+        serverError: false,
+      })
+    }
   })
 
   test('better-auth handler stays reachable without a dashboard session', async () => {

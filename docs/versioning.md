@@ -4,14 +4,14 @@
 independently versioned components so a frontend change does not force a new agent build and an
 agent collector fix does not force a server release.
 
-| Component                                  | Owner                                                                                                | Current value                   |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------- |
-| Monitoring server and dashboard            | `version.json` → `server`; builds/releases may override with an explicit version                     | `0.5.0`                         |
-| Monitoring agent                           | `version.json` → `agent` and `apps/agent/internal/buildinfo/version.go` (kept in sync and validated) | `0.9.0`                         |
-| REST API                                   | `version.json` → `api`                                                                               | `v1`                            |
-| Agent protocol                             | `version.json` → `agentProtocol` and `@monitoring/shared` `PROTOCOL_VERSION`                         | `1`                             |
-| Database migration lineage                 | `version.json` → `databaseMigration` and `packages/database/migrations`                              | `0018_latency_rollup_transport` |
-| Release catalog / artifact manifest schema | `version.json` → `releaseCatalogSchema` / `releaseManifestSchema`                                    | `1`                             |
+| Component                                  | Owner                                                                                                | Current value    |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ---------------- |
+| Monitoring server and dashboard            | `version.json` → `server`; builds/releases may override with an explicit version                     | `0.5.0`          |
+| Monitoring agent                           | `version.json` → `agent` and `apps/agent/internal/buildinfo/version.go` (kept in sync and validated) | `0.9.0`          |
+| REST API                                   | `version.json` → `api`                                                                               | `v1`             |
+| Agent protocol                             | `version.json` → `agentProtocol` and `@monitoring/shared` `PROTOCOL_VERSION`                         | `1`              |
+| Database migration lineage                 | `version.json` → `databaseMigration` and `packages/database/migrations`                              | `0019_mcp_oauth` |
+| Release catalog / artifact manifest schema | `version.json` → `releaseCatalogSchema` / `releaseManifestSchema`                                    | `1`              |
 
 Server `0.5.0` and agent `0.9.0` are the first versions carrying native Windows support. Published
 catalog entries `server@0.3.6`, `server@0.4.0` (backup row actions) and `agent@0.8.0` are immutable

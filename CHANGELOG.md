@@ -9,6 +9,10 @@ This file records implementation milestones rather than replacing per-release no
 
 ## Unreleased
 
+- Authenticated MCP server at `/mcp` for ChatGPT connectors (OAuth 2.1 dynamic client registration,
+  PKCE, consent through the dashboard session, refresh/revocation) and OpenCode (static bearer token
+  or OAuth), with tools for machine listing/details/usage averages, logs, enrollment tokens, backups
+  and latency refreshes. Adds migration `0019_mcp_oauth`.
 - Optional environment-configured OIDC single sign-on (Authentik-compatible) with
   discovery-based ID token verification, login-page provider discovery, account linking,
   optional signup provisioning and group-to-role mapping.
