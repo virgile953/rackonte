@@ -9,6 +9,9 @@ This file records implementation milestones rather than replacing per-release no
 
 ## Unreleased
 
+- Optional environment-configured OIDC single sign-on (Authentik-compatible) with
+  discovery-based ID token verification, login-page provider discovery, account linking,
+  optional signup provisioning and group-to-role mapping.
 - Native Windows agent support (Phase 9): Go agent builds for Windows `amd64` (CGO-free) alongside
   Linux `amd64`/`arm64`, with native collectors for CPU, memory/commit/pagefile, volumes, physical
   disks, network adapters, processes (limited info, no debug privileges), read-only Windows services

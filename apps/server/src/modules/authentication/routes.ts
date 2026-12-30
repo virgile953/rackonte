@@ -1,5 +1,6 @@
 import type { Hono } from 'hono'
 import { requireAuth } from '../../auth/middleware.ts'
+import { getPublicOidcProviders } from '../../auth/oidc.ts'
 import type { AppEnv } from '../../auth/types.ts'
 import { ApiError } from '../../http/errors.ts'
 import type { AppDependencies } from '../../http/types.ts'
@@ -9,6 +10,10 @@ export function registerAuthenticationRoutes(app: Hono<AppEnv>, deps: AppDepende
 
   // Better Auth owns its routes (sign-in, session, 2FA, admin user management).
   app.on(['GET', 'POST'], '/api/auth/*', (c) => auth.handler(c.req.raw))
+
+  app.get('/api/v1/auth/providers', (c) => {
+    return c.json({ providers: getPublicOidcProviders(deps.config.oidc) })
+  })
 
   app.get('/api/v1/auth/me', requireAuth(), (c) => {
     const session = c.get('session')

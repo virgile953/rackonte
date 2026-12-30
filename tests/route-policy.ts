@@ -35,6 +35,7 @@ export const ROUTE_POLICIES: Readonly<Record<string, RoutePolicy>> = {
   'GET /install.ps1': 'public',
 
   // Any authenticated user, including viewers.
+  'GET /api/v1/auth/providers': 'public',
   'GET /api/v1/auth/me': 'authenticated',
   'POST /api/v1/auth/logout': 'authenticated',
   'GET /api/v1/agents/install-info': 'authenticated',

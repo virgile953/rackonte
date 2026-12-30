@@ -1,7 +1,7 @@
 import { PRODUCT } from '@monitoring/shared'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createRoute, useNavigate } from '@tanstack/react-router'
-import { EyeIcon, EyeOffIcon, Loader2Icon, LockKeyholeIcon } from 'lucide-react'
+import { EyeIcon, EyeOffIcon, Loader2Icon, LockKeyholeIcon, ShieldCheckIcon } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import type { RackyReaction } from '@/components/branding/racky'
@@ -11,7 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { fetchSession, queryKeys } from '@/lib/api'
+import { fetchAuthProviders, fetchSession, queryKeys } from '@/lib/api'
 import { rootRoute } from '@/routes/root'
 
 interface AuthError {
@@ -50,6 +50,21 @@ export const loginRoute = createRoute({
 
 type LoginField = 'email' | 'password' | 'code' | null
 
+function describeSsoError(error: string | null): string | null {
+  if (!error) return null
+  const normalized = error.toLowerCase().replaceAll('_', ' ')
+  if (normalized === 'access denied' || normalized.includes('cancelled')) {
+    return 'Single sign-on was cancelled.'
+  }
+  if (normalized.includes('signup disabled')) {
+    return 'Single sign-on succeeded, but no Rackonte account is provisioned for this identity. Ask an administrator to create one or enable OIDC sign-up.'
+  }
+  if (normalized.includes('account not linked')) {
+    return 'An existing account uses this email but could not be linked automatically. Ask an administrator to check the account.'
+  }
+  return 'Single sign-on failed. Please try again or sign in with your password.'
+}
+
 function LoginPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -61,6 +76,16 @@ function LoginPage() {
   const [focusedField, setFocusedField] = useState<LoginField>(null)
   const [twoFactorMode, setTwoFactorMode] = useState<'totp' | 'backup' | null>(null)
   const [reaction, setReaction] = useState<{ kind: RackyReaction; key: number } | null>(null)
+  const [ssoError] = useState(() =>
+    describeSsoError(new URLSearchParams(window.location.search).get('error')),
+  )
+  const providersQuery = useQuery({
+    queryKey: queryKeys.authProviders,
+    queryFn: fetchAuthProviders,
+    staleTime: 60_000,
+    retry: false,
+  })
+  const providers = providersQuery.data?.providers ?? []
   const twoFactor = twoFactorMode !== null
   const privacyPose = !twoFactor
     ? focusedField === 'password' || passwordVisible
@@ -108,13 +133,34 @@ function LoginPage() {
     },
   })
 
+  const ssoLogin = useMutation({
+    mutationFn: async (providerId: string) => {
+      const origin = window.location.origin
+      const result = await authRequest<{ url?: string }>('/sign-in/social', {
+        provider: providerId,
+        callbackURL: `${origin}/`,
+        newUserCallbackURL: `${origin}/`,
+        errorCallbackURL: `${origin}/login`,
+        disableRedirect: true,
+      })
+      if (!result.url) throw new Error('Single sign-on could not be started')
+      window.location.assign(result.url)
+    },
+    onError: (error: Error) => {
+      setReaction({ kind: 'failure', key: Date.now() })
+      toast.error(error.message)
+    },
+  })
+
+  const pending = login.isPending || ssoLogin.isPending
+
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background px-4 py-5">
       <div className="w-full max-w-sm">
         <div className="mb-5 flex flex-col items-center text-center">
           <RackyBrand
             size={isMobile ? 112 : 156}
-            status={login.isPending ? 'checking' : 'idle'}
+            status={pending ? 'checking' : 'idle'}
             interaction={interaction}
             gaze={gaze}
             reaction={reaction?.kind ?? null}
@@ -122,7 +168,7 @@ function LoginPage() {
             label={
               privacyPose
                 ? 'Racky covers his eyes while credentials are entered'
-                : login.isPending
+                : pending
                   ? 'Racky is signing you in'
                   : 'Racky the Rackonte mascot'
             }
@@ -145,7 +191,44 @@ function LoginPage() {
                   : 'Administrator access is restricted. Sessions expire automatically.'}
             </CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="space-y-4">
+            {!twoFactor && providers.length > 0 ? (
+              <div className="space-y-3">
+                {ssoError ? (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
+                  >
+                    {ssoError}
+                  </p>
+                ) : null}
+                {providers.map((provider) => (
+                  <Button
+                    key={provider.id}
+                    type="button"
+                    variant="outline"
+                    className="w-full"
+                    disabled={pending}
+                    onClick={() => {
+                      setReaction(null)
+                      ssoLogin.mutate(provider.id)
+                    }}
+                  >
+                    {ssoLogin.isPending && ssoLogin.variables === provider.id ? (
+                      <Loader2Icon className="animate-spin" />
+                    ) : (
+                      <ShieldCheckIcon />
+                    )}
+                    Continue with {provider.name}
+                  </Button>
+                ))}
+                <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                  <div className="h-px flex-1 bg-border" />
+                  <span>or sign in with password</span>
+                  <div className="h-px flex-1 bg-border" />
+                </div>
+              </div>
+            ) : null}
             <form
               className="space-y-4"
               onSubmit={(event) => {
@@ -153,6 +236,14 @@ function LoginPage() {
                 login.mutate()
               }}
             >
+              {ssoError && (twoFactor || providers.length === 0) ? (
+                <p
+                  role="alert"
+                  className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1.5 text-xs text-destructive"
+                >
+                  {ssoError}
+                </p>
+              ) : null}
               {login.error ? (
                 <p
                   role="alert"
@@ -228,7 +319,7 @@ function LoginPage() {
                   </div>
                 </>
               )}
-              <Button type="submit" className="w-full" disabled={login.isPending}>
+              <Button type="submit" className="w-full" disabled={pending}>
                 {login.isPending ? <Loader2Icon className="animate-spin" /> : <LockKeyholeIcon />}
                 {twoFactor ? 'Verify code' : 'Sign in'}
               </Button>
@@ -264,7 +355,9 @@ function LoginPage() {
           </CardContent>
         </Card>
         <p className="mt-3 text-center text-[11px] text-muted-foreground">
-          Public registration is disabled. Access requires an administrator-created account.
+          {providers.length > 0
+            ? 'Use single sign-on or an administrator-created account.'
+            : 'Public registration is disabled. Access requires an administrator-created account.'}
         </p>
       </div>
     </div>

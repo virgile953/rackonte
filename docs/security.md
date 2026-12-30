@@ -11,6 +11,13 @@ server host is serious. The following boundaries are intentional.
 - Public registration disabled. The first administrator is bootstrapped from environment variables
   only while the user table is empty. Startup never reapplies bootstrap credentials or overwrites an
   existing administrator, and passwords are never logged or audited.
+- Optional OpenID Connect single sign-on (for example Authentik) uses OIDC discovery, PKCE and
+  verified ID tokens. The callback is `APP_URL/api/auth/callback/<providerId>`. Existing local
+  accounts are linked by matching verified email; automatic account creation is off by default
+  (`OIDC_ALLOW_SIGNUP=false`). When `OIDC_ADMIN_GROUPS` is set, group membership from the verified
+  profile is synced to the local `admin`/`viewer` role on each SSO sign-in; when unset, local roles
+  are not changed by SSO. The client secret stays in server environment configuration and is never
+  included in API responses or logs.
 - Sessions default to 7 days with renewal after 24 hours. Administrators can configure 1–365 days
   in **Settings → Authentication**; the new lifetime applies to newly issued sessions after a server
   restart. Session cookies are validated against SQLite on every request with the Better Auth cookie

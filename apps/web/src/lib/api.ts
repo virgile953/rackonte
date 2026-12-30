@@ -91,6 +91,7 @@ export const api = {
 
 export const queryKeys = {
   session: ['session'] as const,
+  authProviders: ['auth-providers'] as const,
   overview: ['overview'] as const,
   machines: ['machines'] as const,
   machine: (id: string) => ['machine', id] as const,
@@ -172,6 +173,19 @@ export async function fetchSession(): Promise<SessionResponse | null> {
     if (error instanceof ApiError && (error.status === 401 || error.status === 403)) return null
     throw error
   }
+}
+
+export interface AuthProviderInfo {
+  id: string
+  name: string
+}
+
+export interface AuthProvidersResponse {
+  providers: AuthProviderInfo[]
+}
+
+export async function fetchAuthProviders(): Promise<AuthProvidersResponse> {
+  return await api.get<AuthProvidersResponse>('/api/v1/auth/providers')
 }
 
 export interface HistoryResponse extends Omit<TelemetryHistoryDTO, 'resolution'> {

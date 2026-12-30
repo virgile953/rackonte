@@ -162,7 +162,7 @@ describe('HTTP route inventory', () => {
     const unclassified = registered.filter((route) => !classified.includes(route))
     const stale = classified.filter((route) => !registered.includes(route))
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] })
-    expect(registered.length).toBe(172)
+    expect(registered.length).toBe(173)
   })
 
   test('agent listener surface is documented explicitly', () => {

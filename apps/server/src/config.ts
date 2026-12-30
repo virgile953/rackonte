@@ -15,6 +15,19 @@ export type OperatingMode = 'monitoring' | 'managed' | 'provisioning'
 export type ConfigRole = 'server' | 'provisioner'
 export const OPERATING_MODES: readonly OperatingMode[] = ['monitoring', 'managed', 'provisioning']
 
+export interface OidcConfig {
+  enabled: boolean
+  providerId: string
+  displayName: string
+  discoveryUrl?: string
+  clientId?: string
+  clientSecret?: string
+  scopes: string[]
+  allowSignup: boolean
+  adminGroups: string[]
+  groupsClaim: string
+}
+
 export interface AppConfig {
   env: 'development' | 'test' | 'production'
   isProduction: boolean
@@ -34,6 +47,7 @@ export interface AppConfig {
   authSecret: string
   machineTokenPepper: string
   encryptionKey: string
+  oidc: OidcConfig
   trustedOrigins: string[]
   dashboardPublic: boolean
   trustedProxies: string[]
@@ -241,6 +255,38 @@ function validateConfig(config: AppConfig, role: ConfigRole = 'server'): AppConf
   if (config.deploymentAdminUrl) {
     parseUrl(config.deploymentAdminUrl, 'DEPLOYMENT_ADMIN_URL', ['http:', 'https:'])
   }
+  if (config.oidc.enabled) {
+    if (!/^[a-z0-9][a-z0-9_-]*$/.test(config.oidc.providerId)) {
+      throw new ConfigError(
+        'OIDC_PROVIDER_ID must contain lowercase letters, digits, underscores or hyphens',
+      )
+    }
+    if (!config.oidc.displayName.trim()) {
+      throw new ConfigError('OIDC_DISPLAY_NAME must not be empty')
+    }
+    if (!config.oidc.discoveryUrl) {
+      throw new ConfigError('OIDC_DISCOVERY_URL is required when OIDC_ENABLED=true')
+    }
+    const discoveryUrl = parseUrl(config.oidc.discoveryUrl, 'OIDC_DISCOVERY_URL', [
+      'http:',
+      'https:',
+    ])
+    if (discoveryUrl.protocol === 'http:' && config.isProduction) {
+      throw new ConfigError('OIDC_DISCOVERY_URL must use https in production')
+    }
+    if (!config.oidc.clientId?.trim()) {
+      throw new ConfigError('OIDC_CLIENT_ID is required when OIDC_ENABLED=true')
+    }
+    if (!config.oidc.clientSecret?.trim()) {
+      throw new ConfigError('OIDC_CLIENT_SECRET is required when OIDC_ENABLED=true')
+    }
+    if (config.oidc.scopes.length === 0) {
+      throw new ConfigError('OIDC_SCOPES must include at least one scope when OIDC_ENABLED=true')
+    }
+    if (!config.oidc.groupsClaim.trim()) {
+      throw new ConfigError('OIDC_GROUPS_CLAIM must not be empty')
+    }
+  }
   if (role === 'server') {
     assertExistingPathType(config.backupsDir, 'BACKUP_DIR', 'directory')
     assertWritableDirectory(config.backupsDir, 'BACKUP_DIR')
@@ -340,6 +386,18 @@ export function createConfig(
     authSecret,
     machineTokenPepper: optionalEnv('MACHINE_TOKEN_PEPPER') ?? authSecret,
     encryptionKey: optionalEnv('ENCRYPTION_KEY') ?? authSecret,
+    oidc: {
+      enabled: envBool('OIDC_ENABLED', false),
+      providerId: optionalEnv('OIDC_PROVIDER_ID')?.trim() || 'oidc',
+      displayName: optionalEnv('OIDC_DISPLAY_NAME')?.trim() || 'Single sign-on',
+      discoveryUrl: optionalEnv('OIDC_DISCOVERY_URL')?.trim() || undefined,
+      clientId: optionalEnv('OIDC_CLIENT_ID')?.trim() || undefined,
+      clientSecret: optionalEnv('OIDC_CLIENT_SECRET')?.trim() || undefined,
+      scopes: parseCommaList(optionalEnv('OIDC_SCOPES') ?? 'openid,profile,email'),
+      allowSignup: envBool('OIDC_ALLOW_SIGNUP', false),
+      adminGroups: parseCommaList(optionalEnv('OIDC_ADMIN_GROUPS')),
+      groupsClaim: optionalEnv('OIDC_GROUPS_CLAIM')?.trim() || 'groups',
+    },
     trustedOrigins: [...new Set(trustedOrigins)],
     dashboardPublic: envBool('DASHBOARD_PUBLIC', false),
     trustedProxies: parseCommaList(optionalEnv('TRUSTED_PROXIES') ?? '127.0.0.1,::1'),

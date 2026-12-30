@@ -60,16 +60,35 @@ file/directory type at startup.
 
 ## Authentication and first administrator
 
-| Variable               | Type   | Required           | Notes                                                                                                                                                                                              |
-| ---------------------- | ------ | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `BETTER_AUTH_SECRET`   | secret | production         | At least 32 characters. Signs dashboard sessions. Never reuse another secret.                                                                                                                      |
-| `MACHINE_TOKEN_PEPPER` | secret | recommended        | Peppers hashed agent credentials. Falls back to `BETTER_AUTH_SECRET` when unset; set a distinct value so secrets can be rotated independently. Changing it invalidates existing agent credentials. |
-| `ENCRYPTION_KEY`       | secret | recommended        | Encrypts stored integration secrets. Falls back to `BETTER_AUTH_SECRET` when unset; set a distinct value before storing secrets. Changing it can make existing encrypted settings unreadable.      |
-| `ADMIN_EMAIL`          | email  | first start        | Used only while the user table is empty.                                                                                                                                                           |
-| `ADMIN_PASSWORD`       | secret | first start        | Minimum 12 characters. Remove after the first administrator exists if you prefer.                                                                                                                  |
-| `DASHBOARD_PUBLIC`     | bool   | no (default false) | Allow non-private dashboard clients. Enable only behind a trusted TLS proxy.                                                                                                                       |
-| `TRUSTED_ORIGINS`      | list   | no                 | Extra CSRF/auth origins, comma-separated. `APP_URL` is always accepted. The Vite development origins (`localhost:5173`, `127.0.0.1:5173`) are added only outside production.                       |
-| `TRUSTED_PROXIES`      | list   | `127.0.0.1,::1`    | Proxies whose forwarding headers are trusted.                                                                                                                                                      |
+| Variable               | Type   | Required               | Notes                                                                                                                                                                                              |
+| ---------------------- | ------ | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `BETTER_AUTH_SECRET`   | secret | production             | At least 32 characters. Signs dashboard sessions. Never reuse another secret.                                                                                                                      |
+| `MACHINE_TOKEN_PEPPER` | secret | recommended            | Peppers hashed agent credentials. Falls back to `BETTER_AUTH_SECRET` when unset; set a distinct value so secrets can be rotated independently. Changing it invalidates existing agent credentials. |
+| `ENCRYPTION_KEY`       | secret | recommended            | Encrypts stored integration secrets. Falls back to `BETTER_AUTH_SECRET` when unset; set a distinct value before storing secrets. Changing it can make existing encrypted settings unreadable.      |
+| `ADMIN_EMAIL`          | email  | first start            | Used only while the user table is empty.                                                                                                                                                           |
+| `ADMIN_PASSWORD`       | secret | first start            | Minimum 12 characters. Remove after the first administrator exists if you prefer.                                                                                                                  |
+| `DASHBOARD_PUBLIC`     | bool   | no (default false)     | Allow non-private dashboard clients. Enable only behind a trusted TLS proxy.                                                                                                                       |
+| `TRUSTED_ORIGINS`      | list   | no                     | Extra CSRF/auth origins, comma-separated. `APP_URL` is always accepted. The Vite development origins (`localhost:5173`, `127.0.0.1:5173`) are added only outside production.                       |
+| `TRUSTED_PROXIES`      | list   | `127.0.0.1,::1`        | Proxies whose forwarding headers are trusted.                                                                                                                                                      |
+| `OIDC_ENABLED`         | bool   | no (default false)     | Enable OpenID Connect single sign-on. Password sign-in remains available.                                                                                                                          |
+| `OIDC_PROVIDER_ID`     | string | `oidc`                 | Lowercase identifier used in the callback path: `APP_URL/api/auth/callback/<id>`.                                                                                                                  |
+| `OIDC_DISPLAY_NAME`    | string | `Single sign-on`       | Label shown on the sign-in button.                                                                                                                                                                 |
+| `OIDC_DISCOVERY_URL`   | url    | when enabled           | OpenID Connect discovery document; HTTPS in production.                                                                                                                                            |
+| `OIDC_CLIENT_ID`       | string | when enabled           | Client ID registered in the identity provider.                                                                                                                                                     |
+| `OIDC_CLIENT_SECRET`   | secret | when enabled           | Client secret registered in the identity provider. Server-only; never returned by the API.                                                                                                         |
+| `OIDC_SCOPES`          | list   | `openid,profile,email` | Requested scopes. Add the identity provider's groups scope/claim when using role mapping.                                                                                                          |
+| `OIDC_ALLOW_SIGNUP`    | bool   | `false`                | Automatically create viewer accounts on first SSO sign-in. When false, existing local accounts with matching verified emails are linked.                                                           |
+| `OIDC_ADMIN_GROUPS`    | list   | empty                  | Groups mapped to the `admin` role. When set, every SSO sign-in syncs the role (matching groups → admin, everyone else → viewer). When empty, local roles are left unchanged.                       |
+| `OIDC_GROUPS_CLAIM`    | string | `groups`               | Claim in the ID token/userinfo response containing group names.                                                                                                                                    |
+
+OpenID Connect providers such as Authentik, Keycloak or Dex are configured through OIDC discovery. Set
+`OIDC_ENABLED=true`, the discovery URL, client ID/secret, and register
+`<APP_URL>/api/auth/callback/<OIDC_PROVIDER_ID>` as the redirect URI in the identity provider. The
+provider must include `openid` and a verified email claim. Existing local accounts are linked by
+matching verified email (the provider must be trusted, which Rackonte configures for the single
+configured OIDC provider). `OIDC_ALLOW_SIGNUP` controls automatic account creation; otherwise an
+administrator must create the user first. The local password login remains available for
+break-glass access unless users are disabled or have no credential account.
 
 Dashboard sessions default to 7 days, renew after 24 hours, and use HTTP-only cookies (`Secure`
 in production). Better Auth's cookie cache is disabled so logout, session revocation, role changes
