@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "server": "0.5.4",
+  "server": "0.5.5",
   "agent": "0.9.3",
   "api": "v1",
   "agentProtocol": 1,
-  "databaseMigration": "0018_latency_rollup_transport",
+  "databaseMigration": "0019_mcp_oauth",
   "releaseCatalogSchema": 1,
   "releaseManifestSchema": 1
 }
