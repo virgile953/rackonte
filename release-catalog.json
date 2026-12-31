@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "payload": {
     "schemaVersion": 1,
-    "generatedAt": 1798459918930,
+    "generatedAt": 1798745532299,
     "releases": [
       {
         "component": "agent",
@@ -1230,12 +1230,91 @@
             "platform": "linux"
           }
         ]
+      },
+      {
+        "component": "server",
+        "version": "0.5.5",
+        "channel": "stable",
+        "releaseId": "server-0.5.5-5a4f5f228145",
+        "publishedAt": 1798645906000,
+        "sourceRevision": "5a4f5f2281450a7446771150ba48caf16b2c60ca",
+        "notes": "# Rackonte Server 0.5.5\n\nServer 0.5.5 adds an optional authenticated MCP server at `/mcp` for AI agents such as ChatGPT connectors and OpenCode, plus migration `0019_mcp_oauth` for OAuth clients, authorization codes and tokens. Protocol/API `v1` and existing agent compatibility are unchanged.\n\n## Added\n\n- Streamable HTTP MCP endpoint (POST `/mcp`, JSON-RPC 2.0, stateless) enabled with `MCP_ENABLED=true`.\n- Static bearer token authentication (`MCP_API_TOKEN`, `MCP_TOKEN_ROLE=admin|viewer`) for OpenCode and automation.\n- OAuth 2.1 authorization-code flow with dynamic client registration, PKCE S256, consent through the dashboard login/OIDC session, hashed client secrets/codes/tokens, 1-hour access tokens, rotating 30-day refresh tokens and token revocation. Protected-resource and authorization-server metadata are served under `/.well-known/`.\n- Tools: `list_machines`, `get_machine_details` (hardware/system inventory, interfaces, services, containers, updates, events), `get_logs` (events/operations, admin audit scope), `get_machine_usage` (current CPU/memory/storage/disks/network/GPU plus 5 minute, 30 minute, 1 hour and 6 hour averages), `list_backups`, `create_backup`, `create_enrollment_token` and `refresh_latency_probes`.\n- OAuth/admin sessions inherit the user role and admin 2FA requirement; every tool call is audited as `mcp.tool.called`; mutating tools are blocked in demonstration mode.\n- Login page preserves a safe `next` path so OAuth authorization returns to the consent screen after password, TOTP or OIDC sign-in.\n\n## Compatibility\n\n- Server `0.5.5`; Agent `0.9.1+` (Agent `0.9.3` recommended); protocol `1`/API `v1` unchanged.\n- Database migration `0019_mcp_oauth` adds `mcp_oauth_clients`, `mcp_oauth_codes` and `mcp_oauth_tokens` tables only; existing data is untouched.\n\n## Upgrade instructions\n\n- Back up the SQLite database and environment file first. Update to `0.5.5` through the native coordinator, Docker Compose or Dokploy as usual; migration `0019_mcp_oauth` applies at startup and no existing tables are rewritten.\n- To enable the MCP server, set `MCP_ENABLED=true`, optionally `MCP_API_TOKEN`/`MCP_TOKEN_ROLE`, ensure `APP_URL` is the public HTTPS origin, and restart. Verify `/api/v1/health` reports `0.5.5`, `/mcp` returns `401` with `WWW-Authenticate` when unauthenticated, and `/.well-known/oauth-protected-resource` advertises `<APP_URL>/mcp`.\n\n## Rollback considerations\n\n- Roll back to `0.5.4` only with a pre-upgrade backup restore or accept leaving the additive `mcp_oauth_*` tables in place; older servers ignore them. Preserve the pre-upgrade backup and environment file. Set `MCP_ENABLED=false` to disable the endpoint without reverting the migration.\n",
+        "platforms": [
+          "linux"
+        ],
+        "architectures": [
+          "amd64",
+          "arm64"
+        ],
+        "artifacts": [
+          {
+            "id": "monitoring-server-linux-amd64.tar.gz-amd64",
+            "name": "monitoring-server-linux-amd64.tar.gz",
+            "platform": "linux",
+            "architecture": "amd64",
+            "checksum": "b4490ac0caa34d16dd24d4d03213f03a35e39438585c9a06a1921a08f8e82d12",
+            "sizeBytes": 1798048,
+            "artifactFile": "monitoring-server-linux-amd64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.5.5/monitoring-server-linux-amd64.tar.gz"
+          },
+          {
+            "id": "monitoring-server-linux-arm64.tar.gz-arm64",
+            "name": "monitoring-server-linux-arm64.tar.gz",
+            "platform": "linux",
+            "architecture": "arm64",
+            "checksum": "fa6ef185d48101e011bf15217b64be67920e7d477c12e88b05e456b6a9e2364e",
+            "sizeBytes": 1798053,
+            "artifactFile": "monitoring-server-linux-arm64.tar.gz",
+            "url": "https://github.com/virgile953/rackonte/releases/download/server-v0.5.5/monitoring-server-linux-arm64.tar.gz"
+          }
+        ],
+        "minimumServerVersion": "0.5.5",
+        "protocolRange": null,
+        "databaseMigration": "0019_mcp_oauth",
+        "upgradeNotes": "# Rackonte Server 0.5.5\n\nServer 0.5.5 adds an optional authenticated MCP server at `/mcp` for AI agents such as ChatGPT connectors and OpenCode, plus migration `0019_mcp_oauth` for OAuth clients, authorization codes and tokens. Protocol/API `v1` and existing agent compatibility are unchanged.\n\n## Added\n\n- Streamable HTTP MCP endpoint (POST `/mcp`, JSON-RPC 2.0, stateless) enabled with `MCP_ENABLED=true`.\n- Static bearer token authentication (`MCP_API_TOKEN`, `MCP_TOKEN_ROLE=admin|viewer`) for OpenCode and automation.\n- OAuth 2.1 authorization-code flow with dynamic client registration, PKCE S256, consent through the dashboard login/OIDC session, hashed client secrets/codes/tokens, 1-hour access tokens, rotating 30-day refresh tokens and token revocation. Protected-resource and authorization-server metadata are served under `/.well-known/`.\n- Tools: `list_machines`, `get_machine_details` (hardware/system inventory, interfaces, services, containers, updates, events), `get_logs` (events/operations, admin audit scope), `get_machine_usage` (current CPU/memory/storage/disks/network/GPU plus 5 minute, 30 minute, 1 hour and 6 hour averages), `list_backups`, `create_backup`, `create_enrollment_token` and `refresh_latency_probes`.\n- OAuth/admin sessions inherit the user role and admin 2FA requirement; every tool call is audited as `mcp.tool.called`; mutating tools are blocked in demonstration mode.\n- Login page preserves a safe `next` path so OAuth authorization returns to the consent screen after password, TOTP or OIDC sign-in.\n\n## Compatibility\n\n- Server `0.5.5`; Agent `0.9.1+` (Agent `0.9.3` recommended); protocol `1`/API `v1` unchanged.\n- Database migration `0019_mcp_oauth` adds `mcp_oauth_clients`, `mcp_oauth_codes` and `mcp_oauth_tokens` tables only; existing data is untouched.\n\n## Upgrade instructions\n\n- Back up the SQLite database and environment file first. Update to `0.5.5` through the native coordinator, Docker Compose or Dokploy as usual; migration `0019_mcp_oauth` applies at startup and no existing tables are rewritten.\n- To enable the MCP server, set `MCP_ENABLED=true`, optionally `MCP_API_TOKEN`/`MCP_TOKEN_ROLE`, ensure `APP_URL` is the public HTTPS origin, and restart. Verify `/api/v1/health` reports `0.5.5`, `/mcp` returns `401` with `WWW-Authenticate` when unauthenticated, and `/.well-known/oauth-protected-resource` advertises `<APP_URL>/mcp`.\n\n## Rollback considerations\n\n- Roll back to `0.5.4` only with a pre-upgrade backup restore or accept leaving the additive `mcp_oauth_*` tables in place; older servers ignore them. Preserve the pre-upgrade backup and environment file. Set `MCP_ENABLED=false` to disable the endpoint without reverting the migration.\n",
+        "rollbackNotes": "Application rollback requires restoring the pre-upgrade database backup when a newer schema migration has been applied.",
+        "signingKeyId": "ed25519:d29560bdd9437f40",
+        "containerImages": [
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.5.5",
+            "digest": "sha256:fe0ce377477f0bd0b7a26b5e8729dc98c704470bed293f995064a5569302f28f",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "0.5",
+            "digest": "sha256:fe0ce377477f0bd0b7a26b5e8729dc98c704470bed293f995064a5569302f28f",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          },
+          {
+            "registry": "ghcr.io",
+            "image": "virgile953/rackonte",
+            "tag": "latest",
+            "digest": "sha256:fe0ce377477f0bd0b7a26b5e8729dc98c704470bed293f995064a5569302f28f",
+            "architectures": [
+              "amd64",
+              "arm64"
+            ],
+            "platform": "linux"
+          }
+        ]
       }
     ],
-    "generation": 17,
+    "generation": 18,
     "distribution": "rackonte-official",
-    "previousGenerationSha256": "561ff58ea1cd51aeefc1f6562eeefccde456e591544e8b48a375598de44b532a"
+    "previousGenerationSha256": "63f70e5d787e983ac999538ca001a31446f0da634b5b52746195882c16181a0d"
   },
-  "signature": "LoBh2LHawNoGPNSsrMsm4QaINoBVejN2zmBf+kPCVx3QFNFwH4ia0cIPqfvQBPaqRIYAOwIJWs3fpyUKcKHwDg==",
+  "signature": "PQMifugMTCKmQcMIyk++RjeVI/lbKcHyhrOzel7bb/Q/Xc/IMhST04ZircDvAlF/f1OrcBxQhJjKMG+6C0qGCA==",
   "signingKeyId": "ed25519:d29560bdd9437f40"
 }
